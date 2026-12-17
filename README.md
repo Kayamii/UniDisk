@@ -184,7 +184,9 @@ docker run -d --name unidisk \
 
 Images are published to **GitHub Container Registry** (`ghcr.io/kayamii/unidisk`)
 and, if configured, **Docker Hub** (`kayamii/unidisk`) on each release, for
-`linux/amd64` and `linux/arm64`.
+`linux/amd64` and `linux/arm64`. `:latest` is the newest release; pin a version
+(e.g. `:1.0.0`) for predictable upgrades. `:main` tracks unreleased changes on
+`main` and is not meant for production.
 
 ---
 
