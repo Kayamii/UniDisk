@@ -144,7 +144,8 @@ function CreateKeyDialog({ onCreated }: { onCreated: () => void }) {
   function toggle(p: Privilege) {
     setSelected((prev) => {
       const next = new Set(prev);
-      next.has(p) ? next.delete(p) : next.add(p);
+      if (next.has(p)) next.delete(p);
+      else next.add(p);
       return next;
     });
   }
