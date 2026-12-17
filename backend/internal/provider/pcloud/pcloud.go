@@ -16,8 +16,11 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"strings"
+	"time"
 
 	"github.com/unidisk/unidisk/internal/provider"
+	"golang.org/x/oauth2"
 )
 
 // defaultHost is used when an account has no stored region (older accounts or
@@ -222,9 +225,9 @@ func (p *Provider) Download(ctx context.Context, creds map[string]string, remote
 	if err != nil {
 		return nil, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient(ctx).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("download from pcloud: %w", err)
+		return nil, fmt.Errorf("download from pcloud: %w", redactURLError(err))
 	}
 	if resp.StatusCode/100 != 2 {
 		resp.Body.Close()
@@ -251,7 +254,7 @@ func (p *Provider) Delete(ctx context.Context, creds map[string]string, remoteID
 
 // doJSON runs req and decodes the JSON body into out.
 func doJSON(req *http.Request, out any) error {
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient(req.Context()).Do(req)
 	if err != nil {
 		return redactURLError(err)
 	}
@@ -281,4 +284,97 @@ func redactURLError(err error) error {
 		redacted.URL = "(redacted)"
 	}
 	return &redacted
+}
+
+// ListFolder lists the direct children of a folder ("" = the root, pCloud
+// folder 0). pCloud files and folders have separate numeric id spaces, so
+// folders are keyed as "d<folderid>" while file ids stay plain (the value
+// Upload returns and Download takes). pCloud returns a whole folder in one
+// response, so there is never a next page.
+func (p *Provider) ListFolder(ctx context.Context, creds map[string]string, folderID, _ string) ([]provider.RemoteItem, string, error) {
+	pcID := "0"
+	if folderID != "" {
+		pcID = strings.TrimPrefix(folderID, "d")
+		if !strings.HasPrefix(folderID, "d") || !numeric(pcID) {
+			return nil, "", fmt.Errorf("invalid pcloud folder id")
+		}
+	}
+	var res struct {
+		Result   int    `json:"result"`
+		Error    string `json:"error"`
+		Metadata struct {
+			Contents []struct {
+				IsFolder    bool   `json:"isfolder"`
+				FolderID    int64  `json:"folderid"`
+				FileID      int64  `json:"fileid"`
+				Name        string `json:"name"`
+				Size        int64  `json:"size"`
+				ContentType string `json:"contenttype"`
+				Created     string `json:"created"`
+				Modified    string `json:"modified"`
+			} `json:"contents"`
+		} `json:"metadata"`
+	}
+	params := url.Values{}
+	params.Set("folderid", pcID)
+	if err := p.call(ctx, creds, "listfolder", params, &res); err != nil {
+		return nil, "", fmt.Errorf("list pcloud folder: %w", err)
+	}
+	switch res.Result {
+	case 0:
+	case 2005: // "Directory does not exist."
+		return nil, "", provider.ErrFolderNotFound
+	default:
+		return nil, "", fmt.Errorf("list pcloud folder failed (%d): %s", res.Result, res.Error)
+	}
+
+	items := make([]provider.RemoteItem, 0, len(res.Metadata.Contents))
+	for _, c := range res.Metadata.Contents {
+		it := provider.RemoteItem{
+			Name:       c.Name,
+			IsDir:      c.IsFolder,
+			CreatedAt:  parseTime(c.Created),
+			ModifiedAt: parseTime(c.Modified),
+		}
+		if c.IsFolder {
+			it.ID = fmt.Sprintf("d%d", c.FolderID)
+		} else {
+			it.ID = fmt.Sprintf("%d", c.FileID)
+			it.Size = c.Size
+			it.MimeType = c.ContentType
+			it.Downloadable = true
+		}
+		items = append(items, it)
+	}
+	return items, "", nil
+}
+
+func numeric(s string) bool {
+	if s == "" || len(s) > 32 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// parseTime reads pCloud's RFC 1123 timestamps ("Thu, 21 Mar 2013 18:31:27 +0000").
+func parseTime(s string) time.Time {
+	t, err := time.Parse(time.RFC1123Z, s)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+// httpClient returns the *http.Client carried in ctx under oauth2.HTTPClient
+// (as the other providers' OAuth clients honour), else the default client.
+func httpClient(ctx context.Context) *http.Client {
+	if c, ok := ctx.Value(oauth2.HTTPClient).(*http.Client); ok && c != nil {
+		return c
+	}
+	return http.DefaultClient
 }

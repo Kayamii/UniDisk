@@ -9,6 +9,9 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
+	"strings"
+	"time"
 
 	"github.com/unidisk/unidisk/internal/provider"
 	"golang.org/x/oauth2"
@@ -261,7 +264,98 @@ func getJSON(ctx context.Context, c *http.Client, urlStr string, out any) error 
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		msg, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("%s: %s", resp.Status, string(msg))
+		return &provider.StatusError{Code: resp.StatusCode, Status: resp.Status, Body: string(msg)}
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// ListFolder lists the direct children of a folder ("" = the root, Box
+// folder "0"). Box ids are numeric; files and folders have separate id
+// spaces, so folders are keyed as "d<id>" while file ids stay plain (the same
+// value Upload returns and Download takes).
+func (p *Provider) ListFolder(ctx context.Context, creds map[string]string, folderID, pageToken string) ([]provider.RemoteItem, string, error) {
+	boxID := "0"
+	if folderID != "" {
+		boxID = strings.TrimPrefix(folderID, "d")
+		if !strings.HasPrefix(folderID, "d") || !numeric(boxID) {
+			return nil, "", fmt.Errorf("invalid box folder id")
+		}
+	}
+	c, err := p.client(ctx, creds)
+	if err != nil {
+		return nil, "", err
+	}
+	q := url.Values{}
+	q.Set("fields", "id,type,name,size,created_at,modified_at,content_modified_at")
+	q.Set("limit", "1000")
+	q.Set("usemarker", "true")
+	if pageToken != "" {
+		q.Set("marker", pageToken)
+	}
+	var res struct {
+		Entries []struct {
+			Type              string `json:"type"`
+			ID                string `json:"id"`
+			Name              string `json:"name"`
+			Size              int64  `json:"size"`
+			CreatedAt         string `json:"created_at"`
+			ModifiedAt        string `json:"modified_at"`
+			ContentModifiedAt string `json:"content_modified_at"`
+		} `json:"entries"`
+		NextMarker string `json:"next_marker"`
+	}
+	if err := getJSON(ctx, c, fmt.Sprintf("%s/folders/%s/items?%s", apiBase, boxID, q.Encode()), &res); err != nil {
+		if provider.IsNotFound(err) {
+			return nil, "", provider.ErrFolderNotFound
+		}
+		return nil, "", fmt.Errorf("list box folder: %w", err)
+	}
+
+	items := make([]provider.RemoteItem, 0, len(res.Entries))
+	for _, e := range res.Entries {
+		if !numeric(e.ID) {
+			continue
+		}
+		switch e.Type {
+		case "folder":
+			items = append(items, provider.RemoteItem{
+				ID: "d" + e.ID, Name: e.Name, IsDir: true,
+				CreatedAt: parseTime(e.CreatedAt), ModifiedAt: parseTime(e.ModifiedAt),
+			})
+		case "file":
+			modified := parseTime(e.ContentModifiedAt)
+			if modified.IsZero() {
+				modified = parseTime(e.ModifiedAt)
+			}
+			items = append(items, provider.RemoteItem{
+				ID: e.ID, Name: e.Name, Size: e.Size,
+				MimeType:     provider.MimeByExtension(e.Name),
+				CreatedAt:    parseTime(e.CreatedAt),
+				ModifiedAt:   modified,
+				Downloadable: true,
+			})
+		}
+		// "web_link" bookmarks have no content and are skipped.
+	}
+	return items, res.NextMarker, nil
+}
+
+func numeric(s string) bool {
+	if s == "" || len(s) > 32 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseTime(s string) time.Time {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
 }

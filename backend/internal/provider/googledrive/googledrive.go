@@ -6,13 +6,17 @@ package googledrive
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
+	"time"
 
 	"github.com/unidisk/unidisk/internal/provider"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 	"google.golang.org/api/drive/v3"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 )
 
@@ -186,4 +190,90 @@ func (p *Provider) Delete(ctx context.Context, creds map[string]string, remoteID
 		return fmt.Errorf("delete from google drive: %w", err)
 	}
 	return nil
+}
+
+// driveFolderMime is the MIME type Drive uses for folders; other
+// "application/vnd.google-apps.*" types (Docs, Sheets, shortcuts, ...) have
+// no binary content that Files.Get(...).Download() can stream.
+const (
+	driveFolderMime = "application/vnd.google-apps.folder"
+	driveAppsPrefix = "application/vnd.google-apps."
+)
+
+// ListFolder lists the direct, non-trashed children of a folder ("" = My
+// Drive's root). Files with several parents are listed under each of them.
+func (p *Provider) ListFolder(ctx context.Context, creds map[string]string, folderID, pageToken string) ([]provider.RemoteItem, string, error) {
+	svc, err := p.driveService(ctx, creds)
+	if err != nil {
+		return nil, "", err
+	}
+	parent := folderID
+	if parent == "" {
+		parent = "root"
+	}
+	// Folder ids are alphanumeric with - and _; reject anything else rather
+	// than splice it into the query string.
+	if !validDriveID(parent) {
+		return nil, "", fmt.Errorf("invalid google drive folder id")
+	}
+	call := svc.Files.List().
+		Q(fmt.Sprintf("'%s' in parents and trashed = false", parent)).
+		Fields("nextPageToken, files(id, name, mimeType, size, createdTime, modifiedTime)").
+		PageSize(1000).
+		Context(ctx)
+	if pageToken != "" {
+		call = call.PageToken(pageToken)
+	}
+	res, err := call.Do()
+	if err != nil {
+		var apiErr *googleapi.Error
+		if errors.As(err, &apiErr) && apiErr.Code == 404 {
+			return nil, "", provider.ErrFolderNotFound
+		}
+		return nil, "", fmt.Errorf("list google drive folder: %w", err)
+	}
+
+	items := make([]provider.RemoteItem, 0, len(res.Files))
+	for _, f := range res.Files {
+		it := provider.RemoteItem{
+			ID:       f.Id,
+			Name:     f.Name,
+			IsDir:    f.MimeType == driveFolderMime,
+			Size:     f.Size,
+			MimeType: f.MimeType,
+		}
+		if it.IsDir {
+			it.MimeType = ""
+		} else {
+			it.Downloadable = !strings.HasPrefix(f.MimeType, driveAppsPrefix)
+		}
+		it.CreatedAt = parseRFC3339(f.CreatedTime)
+		it.ModifiedAt = parseRFC3339(f.ModifiedTime)
+		items = append(items, it)
+	}
+	return items, res.NextPageToken, nil
+}
+
+func validDriveID(id string) bool {
+	if id == "" || len(id) > 256 {
+		return false
+	}
+	for _, r := range id {
+		if !isDriveIDRune(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func parseRFC3339(s string) time.Time {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+func isDriveIDRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_'
 }

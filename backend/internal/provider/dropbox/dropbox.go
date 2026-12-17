@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/unidisk/unidisk/internal/provider"
 	"golang.org/x/oauth2"
@@ -262,4 +264,79 @@ func (p *Provider) Delete(ctx context.Context, creds map[string]string, remoteID
 		return err
 	}
 	return p.rpc(ctx, c, "/2/files/delete_v2", map[string]string{"path": remoteID}, nil)
+}
+
+// ListFolder lists the direct children of a folder ("" = the Dropbox root;
+// otherwise a folder id such as "id:abc"). Each item's ID is its Dropbox id
+// ("id:..."), the same value Upload returns and Download accepts as a path.
+func (p *Provider) ListFolder(ctx context.Context, creds map[string]string, folderID, pageToken string) ([]provider.RemoteItem, string, error) {
+	if folderID != "" && !strings.HasPrefix(folderID, "id:") {
+		return nil, "", fmt.Errorf("invalid dropbox folder id")
+	}
+	c, err := p.client(ctx, creds)
+	if err != nil {
+		return nil, "", err
+	}
+	var res struct {
+		Entries []struct {
+			Tag            string `json:".tag"`
+			ID             string `json:"id"`
+			Name           string `json:"name"`
+			Size           int64  `json:"size"`
+			ClientModified string `json:"client_modified"`
+			ServerModified string `json:"server_modified"`
+			IsDownloadable *bool  `json:"is_downloadable"`
+		} `json:"entries"`
+		Cursor  string `json:"cursor"`
+		HasMore bool   `json:"has_more"`
+	}
+	if pageToken == "" {
+		err = p.rpc(ctx, c, "/2/files/list_folder", map[string]any{
+			"path":            folderID,
+			"recursive":       false,
+			"include_deleted": false,
+			"limit":           2000,
+		}, &res)
+	} else {
+		err = p.rpc(ctx, c, "/2/files/list_folder/continue", map[string]string{"cursor": pageToken}, &res)
+	}
+	if err != nil {
+		if strings.Contains(err.Error(), "path/not_found") {
+			return nil, "", provider.ErrFolderNotFound
+		}
+		return nil, "", fmt.Errorf("list dropbox folder: %w", err)
+	}
+
+	items := make([]provider.RemoteItem, 0, len(res.Entries))
+	for _, e := range res.Entries {
+		if e.Tag != "file" && e.Tag != "folder" {
+			continue // "deleted" entries
+		}
+		it := provider.RemoteItem{ID: e.ID, Name: e.Name, IsDir: e.Tag == "folder"}
+		if !it.IsDir {
+			it.Size = e.Size
+			it.MimeType = provider.MimeByExtension(e.Name)
+			it.Downloadable = e.IsDownloadable == nil || *e.IsDownloadable
+			// client_modified is the file's own mtime when the client set it;
+			// server_modified is when Dropbox last stored a revision.
+			it.ModifiedAt = parseTime(e.ClientModified)
+			if it.ModifiedAt.IsZero() {
+				it.ModifiedAt = parseTime(e.ServerModified)
+			}
+		}
+		items = append(items, it)
+	}
+	next := ""
+	if res.HasMore {
+		next = res.Cursor
+	}
+	return items, next, nil
+}
+
+func parseTime(s string) time.Time {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
 }

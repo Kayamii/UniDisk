@@ -11,6 +11,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
+	"time"
 
 	"github.com/unidisk/unidisk/internal/provider"
 	"golang.org/x/oauth2"
@@ -256,7 +258,83 @@ func getJSON(ctx context.Context, c *http.Client, urlStr string, out any) error 
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		msg, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("%s: %s", resp.Status, string(msg))
+		return &provider.StatusError{Code: resp.StatusCode, Status: resp.Status, Body: string(msg)}
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// ListFolder lists the direct children of a folder ("" = the drive root).
+// Graph pages with an absolute @odata.nextLink, which is used as the page
+// token; only links back to Graph are followed.
+func (p *Provider) ListFolder(ctx context.Context, creds map[string]string, folderID, pageToken string) ([]provider.RemoteItem, string, error) {
+	c, err := p.client(ctx, creds)
+	if err != nil {
+		return nil, "", err
+	}
+	endpoint := pageToken
+	switch {
+	case endpoint != "":
+		if !strings.HasPrefix(endpoint, graphBase+"/") {
+			return nil, "", fmt.Errorf("invalid onedrive page token")
+		}
+	case folderID == "":
+		endpoint = graphBase + "/me/drive/root/children"
+	default:
+		endpoint = fmt.Sprintf("%s/me/drive/items/%s/children", graphBase, url.PathEscape(folderID))
+	}
+	if pageToken == "" {
+		endpoint += "?$top=1000&$select=id,name,size,file,folder,package,createdDateTime,lastModifiedDateTime"
+	}
+
+	var res struct {
+		Value []struct {
+			ID       string `json:"id"`
+			Name     string `json:"name"`
+			Size     int64  `json:"size"`
+			Created  string `json:"createdDateTime"`
+			Modified string `json:"lastModifiedDateTime"`
+			File     *struct {
+				MimeType string `json:"mimeType"`
+			} `json:"file"`
+			Folder  *struct{} `json:"folder"`
+			Package *struct{} `json:"package"`
+		} `json:"value"`
+		NextLink string `json:"@odata.nextLink"`
+	}
+	if err := getJSON(ctx, c, endpoint, &res); err != nil {
+		if provider.IsNotFound(err) {
+			return nil, "", provider.ErrFolderNotFound
+		}
+		return nil, "", fmt.Errorf("list onedrive folder: %w", err)
+	}
+
+	items := make([]provider.RemoteItem, 0, len(res.Value))
+	for _, v := range res.Value {
+		it := provider.RemoteItem{
+			ID:         v.ID,
+			Name:       v.Name,
+			IsDir:      v.Folder != nil,
+			CreatedAt:  parseTime(v.Created),
+			ModifiedAt: parseTime(v.Modified),
+		}
+		if !it.IsDir {
+			it.Size = v.Size
+			if v.File != nil {
+				it.MimeType = v.File.MimeType
+			}
+			// Packages (e.g. OneNote notebooks) are not plain files: their
+			// /content endpoint has nothing to stream.
+			it.Downloadable = v.Package == nil
+		}
+		items = append(items, it)
+	}
+	return items, res.NextLink, nil
+}
+
+func parseTime(s string) time.Time {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
 }
