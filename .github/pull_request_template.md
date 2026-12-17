@@ -14,4 +14,5 @@
 - [ ] Frontend: `npm run lint` and `npm run build` pass
 - [ ] Tests added or updated for the change
 - [ ] Docs / `.env.example` updated if behavior or config changed
+- [ ] `CHANGELOG.md` `[Unreleased]` entry added for user-visible changes
 - [ ] No secrets or `.env` files committed

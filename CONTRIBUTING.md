@@ -88,6 +88,40 @@ branches (there is no `dev` branch).
   e.g. `feat(storage): …`, `fix(api): …`, `ci: …`, `docs: …`.
 - Delete the branch after its PR merges.
 
+## Changelog and releases
+
+Every pull request with a user-visible change (feature, fix, security,
+behaviour or upgrade change) adds an entry under `## [Unreleased]` in
+[CHANGELOG.md](CHANGELOG.md), in the matching `### Added` / `### Changed` /
+`### Fixed` / `### Security` group. These entries become the release notes.
+
+Versions follow [Semantic Versioning](https://semver.org/): PATCH for
+backward-compatible fixes, MINOR for backward-compatible features, MAJOR for
+breaking API or data changes.
+
+**To release**, open a pull request (e.g. `chore/release-1.2.0`) that only
+renames `## [Unreleased]` to the new version, adds a fresh empty
+`## [Unreleased]` above it, and updates the links at the bottom:
+
+```markdown
+## [Unreleased]
+
+## [1.2.0] — 2027-01-15
+### Added
+- …
+
+[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.2.0
+```
+
+Merging it releases the version: the Publish workflow sees a CHANGELOG
+version with no tag, publishes the `:1.2.0`, `:1.2` and `:latest` images,
+creates the `v1.2.0` tag and a GitHub Release whose notes are that section.
+A version such as `1.2.0-rc.1` is published as a pre-release and does not
+move `:latest`. The **Release notes** check on the pull request shows what
+will be released and fails if the section is empty, is not valid semver, or
+is not newer than the last release. Don't push version tags by hand.
+
 ## Checks
 
 Every pull request into `main` runs [CI](.github/workflows/ci.yml). These jobs

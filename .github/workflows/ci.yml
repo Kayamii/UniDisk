@@ -3,7 +3,7 @@ name: CI
 # Validates every pull request into main. These job names are the checks to
 # mark as "required" in branch protection:
 #
-#   Backend · Frontend · Docker image
+#   Backend · Frontend · Docker image · Release notes
 #
 # Pushes to main and version tags are handled by publish.yml, which re-runs
 # the same checks before publishing an image.
@@ -26,6 +26,27 @@ env:
   GOLANGCI_LINT_VERSION: v2.15.0
 
 jobs:
+  # Merging a CHANGELOG version section that has no tag yet releases it (see
+  # publish.yml), so check it here: valid semver, newer than the last
+  # release, and with notes. Passes trivially when nothing is being released.
+  release-notes:
+    name: Release notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # tags
+      - name: Check the pending release in CHANGELOG.md
+        run: |
+          version=$(.github/scripts/release-info.sh pending)
+          if [ -n "$version" ]; then
+            echo "::notice::Merging this PR releases v$version with these notes:"
+            .github/scripts/release-info.sh notes "$version"
+          else
+            echo "No unreleased version section; merging this PR makes no release."
+          fi
+
   backend:
     name: Backend
     runs-on: ubuntu-latest
