@@ -1,34 +1,50 @@
+import { useId } from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * Logo is the UniDisk brand mark: three storage sources converging into a
- * single unified pool/disk. It's a single-color line mark using currentColor,
- * so it inherits the surrounding text color and themes automatically (just
- * like a Lucide icon). Size it with a className, e.g. <Logo className="h-5 w-5" />.
+ * UniDisk brand mark (docs/brand): a disk whose body is the letter U, with two
+ * stacked lids (many accounts → one drive). Monochrome by default via
+ * currentColor, so it themes like a Lucide icon. Pass `brand` for the
+ * full-colour version.
+ *
+ *   <Logo className="h-6 w-6" />          // mono, inherits text colour
+ *   <Logo className="h-6 w-6" brand />    // cyan lids
+ *
+ * This app is dark by default and switches with a `.light` class on <html>
+ * (it never sets Tailwind's `dark` class), so the brand palette defaults to
+ * the dark-background colours and uses the light-background ones under
+ * `.light`.
  */
-export function Logo({ className }: { className?: string }) {
+export function Logo({ className, brand = false }: { className?: string; brand?: boolean }) {
+  const id = useId();
+  const body = `${id}-b`;
+  const lid = `${id}-l`;
+  const lo = brand ? "fill-cyan-400 [.light_&]:fill-cyan-600" : "fill-current";
+  const hi = brand ? "fill-cyan-200 [.light_&]:fill-cyan-400" : "fill-current";
+
   return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={cn("h-6 w-6", className)}
-      aria-hidden="true"
-    >
-      {/* source accounts */}
-      <circle cx="5" cy="4" r="1.6" />
-      <circle cx="12" cy="3" r="1.6" />
-      <circle cx="19" cy="4" r="1.6" />
-      {/* streams converging into the pool */}
-      <path d="m6 5.4 4.4 4" />
-      <path d="M12 4.6v4.8" />
-      <path d="m18 5.4-4.4 4" />
-      {/* unified pool (disk) */}
-      <ellipse cx="12" cy="12.5" rx="8" ry="3" />
-      <path d="M4 12.5V18c0 1.66 3.58 3 8 3s8-1.34 8-3v-5.5" />
+    <svg viewBox="8 3.6 48 48" fill="none" className={cn("h-6 w-6", className)} aria-hidden="true">
+      <defs>
+        {/* thin knock-out gaps where the lids overlap */}
+        <mask id={body} maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect width="64" height="64" fill="#fff" />
+          <ellipse cx="32" cy="21" rx="18.25" ry="7" fill="#000" stroke="#000" strokeWidth={3} />
+          <ellipse cx="32" cy="12.5" rx="18.25" ry="7" fill="#000" stroke="#000" strokeWidth={3} />
+        </mask>
+        <mask id={lid} maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect width="64" height="64" fill="#fff" />
+          <ellipse cx="32" cy="12.5" rx="18.25" ry="7" fill="#000" stroke="#000" strokeWidth={3} />
+        </mask>
+      </defs>
+      <path
+        d="M17.5 20V39a14.5 7 0 0 0 29 0V20"
+        stroke="currentColor"
+        strokeWidth={7.5}
+        strokeLinecap="round"
+        mask={`url(#${body})`}
+      />
+      <ellipse cx="32" cy="21" rx="18.25" ry="7" className={lo} mask={`url(#${lid})`} />
+      <ellipse cx="32" cy="12.5" rx="18.25" ry="7" className={hi} />
     </svg>
   );
 }
