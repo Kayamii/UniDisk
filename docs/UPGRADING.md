@@ -17,6 +17,7 @@ the new version migrates `/data/unidisk.db` in place.
    The log says so: `database backed up to … before migrating schema v0 → v2`.
 2. The migrations run, each in its own transaction:
    - **1:** the `files` table gains origin and provider-metadata columns.
+     Existing rows, ids and names are kept as they are.
    - **2:** the `scans` and `scan_queue` tables are added.
 
    A migration that fails is rolled back, and UniDisk exits with the error
@@ -28,12 +29,6 @@ Nothing in your provider accounts is touched by the migration.
 
 ### Behaviour changes
 
-- **Duplicate names at the root.** 1.0.x enforced unique names within a folder,
-  except at the top level. If your database has two top-level items with the
-  same name, the newer ones are renamed to `name (2)`, `name (3)`, …. This only
-  changes UniDisk's metadata; the files in your providers are not touched.
-  From now on, creating a duplicate at the top level returns `409` like
-  anywhere else.
 - **Indexed content appears in the file manager.** After you scan an account
   (or connect a new one), a read-only folder named after it appears at the
   top level. See [Indexing existing files](../README.md#index-files-already-in-your-accounts).

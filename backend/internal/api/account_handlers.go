@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"log"
 	"net/http"
 
 	"github.com/unidisk/unidisk/internal/provider"
@@ -99,6 +100,10 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		// The account stays; pick its interrupted scan back up.
+		if rerr := s.scanner.Resume(r.Context()); rerr != nil {
+			log.Printf("resume scans after failed account delete: %v", rerr)
+		}
 		writeError(w, http.StatusInternalServerError, "could not delete account")
 		return
 	}

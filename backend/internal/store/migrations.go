@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -144,17 +145,22 @@ func databaseHasData(ctx context.Context, conn *sql.Conn) (bool, error) {
 //
 //   - add origin ('managed' = uploaded through UniDisk, 'discovered' = found in
 //     a provider by a scan) and the provider metadata a scan records;
-//   - replace UNIQUE(parent_id, name) with a partial index that applies only to
-//     managed nodes, because providers such as Google Drive allow duplicate
-//     names in one folder. The new index also covers the root folder, which
-//     the old constraint missed (SQLite treats NULL parents as distinct);
-//   - make (account_id, remote_id) unique so a provider object is indexed at
-//     most once, whether it was uploaded through UniDisk or discovered.
+//   - replace UNIQUE(parent_id, name) with a partial index with the same
+//     semantics that applies only to managed nodes, because providers such as
+//     Google Drive allow duplicate names in one folder. (As in v1.0.0, root
+//     entries are not covered: SQLite treats NULL parents as distinct.);
+//   - make (account_id, remote_id) unique among discovered nodes, so a provider
+//     object is indexed at most once. Managed rows are not constrained: v1.0.0
+//     could record two rows for one object (OneDrive and pCloud uploads used
+//     to overwrite same-named files, returning the same id), and those
+//     databases must still upgrade. A plain index serves managed lookups.
+//
+// The AUTOINCREMENT counter is carried over, so ids of deleted v1.0.0 files
+// are never reused.
 func migrateFilesDiscovery(ctx context.Context, tx *sql.Tx) error {
-	// Duplicate names at the root were possible before; rename the newer ones
-	// ("name (2)", "name (3)", ...) so the stricter index can be created.
-	// Only UniDisk's own metadata changes; provider objects are untouched.
-	if err := dedupeRootNames(ctx, tx); err != nil {
+	var seq sql.NullInt64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT seq FROM sqlite_sequence WHERE name = 'files'`).Scan(&seq); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 
@@ -180,7 +186,7 @@ func migrateFilesDiscovery(ctx context.Context, tx *sql.Tx) error {
 			provider_created_at  TIMESTAMP, -- as reported by the provider, when available
 			provider_modified_at TIMESTAMP,
 			discovered_at        TIMESTAMP, -- first seen by a scan
-			last_synced_at       TIMESTAMP, -- last confirmed by a scan
+			last_synced_at       TIMESTAMP, -- last confirmed by a completed scan
 			last_seen_scan_id    INTEGER    -- scan that last confirmed it (removal sweep)
 		)`,
 		`INSERT INTO files_new
@@ -191,66 +197,25 @@ func migrateFilesDiscovery(ctx context.Context, tx *sql.Tx) error {
 		`ALTER TABLE files_new RENAME TO files`,
 		`CREATE INDEX idx_files_parent ON files(parent_id)`,
 		`CREATE INDEX idx_files_account ON files(account_id)`,
-		// Names are unique within a folder for UniDisk-managed nodes (root
-		// included via COALESCE). Discovered nodes mirror the provider.
-		`CREATE UNIQUE INDEX ux_files_managed_name ON files(COALESCE(parent_id, 0), name) WHERE origin = 'managed'`,
-		`CREATE UNIQUE INDEX ux_files_remote ON files(account_id, remote_id) WHERE remote_id IS NOT NULL`,
+		`CREATE INDEX idx_files_remote ON files(account_id, remote_id)`,
+		// Same rule as v1.0.0's UNIQUE(parent_id, name), for managed nodes only.
+		`CREATE UNIQUE INDEX ux_files_managed_name ON files(parent_id, name) WHERE origin = 'managed'`,
+		`CREATE UNIQUE INDEX ux_files_discovered_remote ON files(account_id, remote_id) WHERE origin = 'discovered'`,
 	}
 	for _, q := range stmts {
 		if _, err := tx.ExecContext(ctx, q); err != nil {
 			return err
 		}
 	}
-	return nil
-}
-
-func dedupeRootNames(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx,
-		`SELECT id, name FROM files
-		 WHERE parent_id IS NULL AND name IN (
-			SELECT name FROM files WHERE parent_id IS NULL GROUP BY name HAVING COUNT(*) > 1)
-		 ORDER BY name, id`)
-	if err != nil {
-		return err
-	}
-	type node struct {
-		id   int64
-		name string
-	}
-	var dups []node
-	for rows.Next() {
-		var n node
-		if err := rows.Scan(&n.id, &n.name); err != nil {
-			_ = rows.Close()
+	if seq.Valid {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'files'`, seq.Int64); err != nil {
 			return err
 		}
-		dups = append(dups, n)
-	}
-	_ = rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	seen := map[string]int{}
-	for _, n := range dups {
-		seen[n.name]++
-		if seen[n.name] == 1 {
-			continue // the oldest keeps its name
-		}
-		for i := seen[n.name]; ; i++ {
-			candidate := fmt.Sprintf("%s (%d)", n.name, i)
-			var exists int
-			if err := tx.QueryRowContext(ctx,
-				`SELECT COUNT(*) FROM files WHERE parent_id IS NULL AND name = ?`, candidate).Scan(&exists); err != nil {
-				return err
-			}
-			if exists == 0 {
-				if _, err := tx.ExecContext(ctx, `UPDATE files SET name = ? WHERE id = ?`, candidate, n.id); err != nil {
-					return err
-				}
-				log.Printf("migration: renamed duplicate root entry %d %q to %q", n.id, n.name, candidate)
-				break
-			}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO sqlite_sequence (name, seq) SELECT 'files', ? WHERE NOT EXISTS
+			 (SELECT 1 FROM sqlite_sequence WHERE name = 'files')`, seq.Int64); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -285,6 +250,8 @@ func migrateScans(ctx context.Context, tx *sql.Tx) error {
 			scan_id   INTEGER NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
 			remote_id TEXT NOT NULL,             -- provider folder id ('' = account root)
 			done      INTEGER NOT NULL DEFAULT 0,
+			-- 1 if the folder held UniDisk-managed files (prune it if empty).
+			held_managed INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (scan_id, remote_id)     -- each folder is listed once per scan
 		)`,
 		`CREATE INDEX idx_scan_queue_pending ON scan_queue(scan_id, done)`,

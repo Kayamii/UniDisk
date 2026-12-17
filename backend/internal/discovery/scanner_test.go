@@ -546,3 +546,117 @@ func mustBox(t *testing.T) *crypto.Box {
 	}
 	return b
 }
+
+// A scan started while the previous scan's worker is still exiting (its scan
+// already finished in the database) must still run, not stay queued.
+func TestStartWhileWorkerExitsIsNotDropped(t *testing.T) {
+	e := newEnv(t)
+	e.standardTree()
+	hold := make(chan struct{})
+	inWindow := make(chan struct{}, 1)
+	var once sync.Once
+	e.scanner.afterRun = func() {
+		once.Do(func() { inWindow <- struct{}{}; <-hold })
+	}
+	first, err := e.scanner.Start(context.Background(), e.account.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-inWindow // first scan is completed; its worker has not exited yet
+	if sc, _ := e.store.ScanByID(context.Background(), first.ID); sc.Status != store.ScanCompleted {
+		t.Fatalf("first scan = %s", sc.Status)
+	}
+	second, err := e.scanner.Start(context.Background(), e.account.ID, nil)
+	if err != nil {
+		t.Fatalf("second Start: %v", err)
+	}
+	close(hold)
+	e.scanner.Wait()
+	got, _ := e.store.ScanByID(context.Background(), second.ID)
+	if got.Status != store.ScanCompleted {
+		t.Fatalf("scan started during worker exit ended as %q, want completed", got.Status)
+	}
+}
+
+func TestDeletingAccountDuringScan(t *testing.T) {
+	e := newEnv(t)
+	docs, _ := e.standardTree()
+	ctx := context.Background()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	e.fake.ListHook = func(folder, _ string) error {
+		if folder == docs {
+			once.Do(func() { close(entered); <-release })
+		}
+		return nil
+	}
+	if _, err := e.scanner.Start(ctx, e.account.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	e.scanner.Cancel(e.account.ID)
+	if err := e.store.DeleteAccount(ctx, e.account.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	e.scanner.Wait()
+
+	var n int
+	if err := e.store.DB().QueryRow(`SELECT COUNT(*) FROM files WHERE origin = 'discovered'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("discovered rows after deleting the account mid-scan: %d (%v)", n, err)
+	}
+	if err := e.store.DB().QueryRow(`SELECT COUNT(*) FROM scans`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("scans left after deleting the account: %d (%v)", n, err)
+	}
+}
+
+// Folders that only exist because of UniDisk's own uploads (S3 key prefixes)
+// are hidden even when the scan fails before completing.
+func TestFailedScanStillPrunesManagedOnlyFolders(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	prefix := e.fake.AddFolder("", "ab12cd34")
+	key := e.fake.AddFile(prefix, "upload.bin", []byte("x"))
+	acct := e.account.ID
+	if _, err := e.store.CreateFile(ctx, &store.File{UserID: e.account.UserID, Name: "upload.bin",
+		AccountID: &acct, RemoteID: &key}); err != nil {
+		t.Fatal(err)
+	}
+	broken := e.fake.AddFolder("", "zz-broken")
+	e.fake.AddFile("", "keep.txt", []byte("k"))
+	e.fake.ListHook = func(folder, _ string) error {
+		if folder == broken {
+			return errors.New("HTTP 500")
+		}
+		return nil
+	}
+	if sc := e.scan(); sc.Status != store.ScanFailed {
+		t.Fatalf("status = %s, want failed", sc.Status)
+	}
+	idx := e.index()
+	if _, ok := idx["/ab12cd34"]; ok {
+		t.Fatalf("managed-only prefix folder still shown after a failed scan: %v", paths(idx))
+	}
+	if _, ok := idx["/keep.txt"]; !ok {
+		t.Fatalf("index lost entries: %v", paths(idx))
+	}
+}
+
+func TestLastSyncedOnlyAfterACompletedScan(t *testing.T) {
+	e := newEnv(t)
+	e.standardTree()
+	e.fake.ListHook = func(string, string) error { return provider.ErrReauthRequired }
+	e.scan()
+	if root := e.index()["/"]; root == nil || root.LastSyncedAt != nil {
+		t.Fatalf("account root after a failed first scan = %+v; last_synced_at must stay empty", root)
+	}
+	e.fake.ListHook = nil
+	if err := e.store.SetAccountStatus(context.Background(), e.account.ID, "active"); err != nil {
+		t.Fatal(err)
+	}
+	e.scan()
+	if root := e.index()["/"]; root.LastSyncedAt == nil {
+		t.Fatal("last_synced_at not set by a completed scan")
+	}
+}

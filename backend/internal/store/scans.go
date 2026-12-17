@@ -129,12 +129,11 @@ func (s *Store) EnsureAccountRoot(ctx context.Context, scanID int64, a *Account)
 	now := time.Now().UTC()
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO files (user_id, parent_id, name, is_dir, mime_type, account_id, remote_id,
-			origin, discovered_at, last_synced_at, last_seen_scan_id, created_at, updated_at)
-		 VALUES (?, NULL, ?, 1, 'inode/directory', ?, '', 'discovered', ?, ?, ?, ?, ?)
-		 ON CONFLICT (account_id, remote_id) WHERE remote_id IS NOT NULL DO UPDATE SET
-			name = excluded.name, last_seen_scan_id = excluded.last_seen_scan_id
-		 WHERE files.origin = 'discovered'`,
-		a.UserID, a.DisplayName, a.ID, now, now, scanID, now, now)
+			origin, discovered_at, last_seen_scan_id, created_at, updated_at)
+		 VALUES (?, NULL, ?, 1, 'inode/directory', ?, '', 'discovered', ?, ?, ?, ?)
+		 ON CONFLICT (account_id, remote_id) WHERE origin = 'discovered' DO UPDATE SET
+			name = excluded.name, last_seen_scan_id = excluded.last_seen_scan_id`,
+		a.UserID, a.DisplayName, a.ID, now, scanID, now, now)
 	if err != nil {
 		return 0, err
 	}
@@ -235,16 +234,15 @@ func (s *Store) CommitScanPage(ctx context.Context, p ScanPage) (ScanPageResult,
 		if it.RemoteID == "" || it.RemoteID == p.Folder {
 			continue
 		}
-		var origin string
-		err := tx.QueryRowContext(ctx,
-			`SELECT origin FROM files WHERE account_id = ? AND remote_id = ?`,
-			p.Account.ID, it.RemoteID).Scan(&origin)
-		switch {
-		case err == nil && origin == OriginManaged:
+		var managed bool
+		if err := tx.QueryRowContext(ctx,
+			`SELECT EXISTS (SELECT 1 FROM files WHERE account_id = ? AND remote_id = ? AND origin = 'managed')`,
+			p.Account.ID, it.RemoteID).Scan(&managed); err != nil {
+			return result, err
+		}
+		if managed {
 			result.SkippedManaged = true
 			continue
-		case err != nil && !errors.Is(err, sql.ErrNoRows):
-			return result, err
 		}
 
 		if _, err := tx.ExecContext(ctx,
@@ -252,7 +250,7 @@ func (s *Store) CommitScanPage(ctx context.Context, p ScanPage) (ScanPageResult,
 				remote_id, origin, remote_parent_id, downloadable, provider_created_at,
 				provider_modified_at, discovered_at, last_synced_at, last_seen_scan_id, created_at, updated_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'discovered', ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			 ON CONFLICT (account_id, remote_id) WHERE remote_id IS NOT NULL DO UPDATE SET
+			 ON CONFLICT (account_id, remote_id) WHERE origin = 'discovered' DO UPDATE SET
 				updated_at = CASE
 					WHEN files.name IS NOT excluded.name
 					  OR files.parent_id IS NOT excluded.parent_id
@@ -269,8 +267,7 @@ func (s *Store) CommitScanPage(ctx context.Context, p ScanPage) (ScanPageResult,
 				provider_created_at = excluded.provider_created_at,
 				provider_modified_at = excluded.provider_modified_at,
 				last_synced_at = excluded.last_synced_at,
-				last_seen_scan_id = excluded.last_seen_scan_id
-			 WHERE files.origin = 'discovered'`,
+				last_seen_scan_id = excluded.last_seen_scan_id`,
 			p.Account.UserID, parentID, it.Name, it.IsDir, it.Size, it.MimeType, p.Account.ID,
 			it.RemoteID, p.Folder, it.Downloadable, it.CreatedAt, it.ModifiedAt,
 			now, now, p.ScanID, now, now); err != nil {
@@ -285,6 +282,13 @@ func (s *Store) CommitScanPage(ctx context.Context, p ScanPage) (ScanPageResult,
 			if n, _ := res.RowsAffected(); n > 0 {
 				queued++
 			}
+		}
+	}
+
+	if result.SkippedManaged {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE scan_queue SET held_managed = 1 WHERE scan_id = ? AND remote_id = ?`, p.ScanID, p.Folder); err != nil {
+			return result, err
 		}
 	}
 
@@ -334,11 +338,9 @@ func (s *Store) SkipScanFolder(ctx context.Context, scanID int64, folder string)
 // to remove index entries the scan did not see (objects deleted in the
 // provider); a failed or interrupted scan never removes anything.
 //
-// pruneFolders are discovered folders that contained UniDisk-managed files.
-// Such a folder can exist only because of those files (S3 key prefixes, for
-// example), so it is removed if it ended up empty, and so are its ancestors
-// if that leaves them empty too.
-func (s *Store) FinishScan(ctx context.Context, scanID, accountID int64, pruneFolders []string) error {
+// It also prunes folders that only exist because of UniDisk's own files (see
+// pruneManagedFolders).
+func (s *Store) FinishScan(ctx context.Context, scanID, accountID int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -353,28 +355,8 @@ func (s *Store) FinishScan(ctx context.Context, scanID, accountID int64, pruneFo
 		return err
 	}
 
-	for _, folder := range pruneFolders {
-		for folder != "" {
-			var (
-				id     int64
-				parent sql.NullString
-			)
-			err := tx.QueryRowContext(ctx,
-				`SELECT id, remote_parent_id FROM files
-				 WHERE account_id = ? AND remote_id = ? AND origin = 'discovered' AND is_dir = 1
-				   AND NOT EXISTS (SELECT 1 FROM files c WHERE c.parent_id = files.id)`,
-				accountID, folder).Scan(&id, &parent)
-			if errors.Is(err, sql.ErrNoRows) {
-				break // gone already, or not empty
-			}
-			if err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM files WHERE id = ?`, id); err != nil {
-				return err
-			}
-			folder = parent.String
-		}
+	if err := pruneManagedFolders(ctx, tx, scanID, accountID); err != nil {
+		return err
 	}
 
 	now := time.Now().UTC()
@@ -402,6 +384,11 @@ func (s *Store) FailScan(ctx context.Context, scanID, accountID int64, msg strin
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Pruning only removes empty folders that held UniDisk's own files, so it
+	// is safe even when the scan did not finish.
+	if err := pruneManagedFolders(ctx, tx, scanID, accountID); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE scans SET status = 'failed', error = ?, current_folder = NULL, page_token = NULL,
@@ -412,6 +399,57 @@ func (s *Store) FailScan(ctx context.Context, scanID, accountID int64, msg strin
 		return err
 	}
 	return tx.Commit()
+}
+
+// pruneManagedFolders removes discovered folders that held UniDisk-managed
+// files and ended up empty, and then any ancestors left empty by that. Such a
+// folder exists only because of UniDisk's own uploads (S3 stores each upload
+// under its own key prefix), so showing it as an empty indexed folder would
+// be noise. Which folders qualify is recorded on scan_queue as the scan runs,
+// so it survives an interrupted scan.
+func pruneManagedFolders(ctx context.Context, tx *sql.Tx, scanID, accountID int64) error {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT remote_id FROM scan_queue WHERE scan_id = ? AND held_managed = 1`, scanID)
+	if err != nil {
+		return err
+	}
+	var folders []string
+	for rows.Next() {
+		var f string
+		if err := rows.Scan(&f); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		folders = append(folders, f)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, folder := range folders {
+		for folder != "" {
+			var (
+				id     int64
+				parent sql.NullString
+			)
+			err := tx.QueryRowContext(ctx,
+				`SELECT id, remote_parent_id FROM files
+				 WHERE account_id = ? AND remote_id = ? AND origin = 'discovered' AND is_dir = 1
+				   AND NOT EXISTS (SELECT 1 FROM files c WHERE c.parent_id = files.id)`,
+				accountID, folder).Scan(&id, &parent)
+			if errors.Is(err, sql.ErrNoRows) {
+				break // gone already, or not empty
+			}
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM files WHERE id = ?`, id); err != nil {
+				return err
+			}
+			folder = parent.String
+		}
+	}
+	return nil
 }
 
 // endScan drops a finished scan's queue and old scan history.

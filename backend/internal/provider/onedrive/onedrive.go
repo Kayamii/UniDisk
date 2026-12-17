@@ -283,7 +283,7 @@ func (p *Provider) ListFolder(ctx context.Context, creds map[string]string, fold
 		endpoint = fmt.Sprintf("%s/me/drive/items/%s/children", graphBase, url.PathEscape(folderID))
 	}
 	if pageToken == "" {
-		endpoint += "?$top=1000&$select=id,name,size,file,folder,package,createdDateTime,lastModifiedDateTime"
+		endpoint += "?$top=1000&$select=id,name,size,file,folder,package,remoteItem,createdDateTime,lastModifiedDateTime"
 	}
 
 	var res struct {
@@ -296,8 +296,9 @@ func (p *Provider) ListFolder(ctx context.Context, creds map[string]string, fold
 			File     *struct {
 				MimeType string `json:"mimeType"`
 			} `json:"file"`
-			Folder  *struct{} `json:"folder"`
-			Package *struct{} `json:"package"`
+			Folder     *struct{} `json:"folder"`
+			Package    *struct{} `json:"package"`
+			RemoteItem *struct{} `json:"remoteItem"`
 		} `json:"value"`
 		NextLink string `json:"@odata.nextLink"`
 	}
@@ -310,6 +311,11 @@ func (p *Provider) ListFolder(ctx context.Context, creds map[string]string, fold
 
 	items := make([]provider.RemoteItem, 0, len(res.Value))
 	for _, v := range res.Value {
+		if v.RemoteItem != nil {
+			// A shortcut to an item in someone else's drive ("Add to My
+			// files"); it is not content of this account.
+			continue
+		}
 		it := provider.RemoteItem{
 			ID:         v.ID,
 			Name:       v.Name,

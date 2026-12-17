@@ -14,8 +14,17 @@ const fileCols = `id, user_id, parent_id, name, is_dir, size_bytes, mime_type,
 
 // CreateFile inserts a UniDisk-managed file or folder node and returns it.
 // UserID records the creator; the node belongs to the shared pool.
+//
+// If a scan indexed the same provider object first (it can list the upload in
+// the moment between the provider call and this insert), that discovered
+// entry is removed in the same transaction: the object is UniDisk's.
 func (s *Store) CreateFile(ctx context.Context, f *File) (*File, error) {
-	res, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx,
 		`INSERT INTO files
 			(user_id, parent_id, name, is_dir, size_bytes, mime_type, account_id, remote_id)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -25,6 +34,16 @@ func (s *Store) CreateFile(ctx context.Context, f *File) (*File, error) {
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
+		return nil, err
+	}
+	if f.AccountID != nil && f.RemoteID != nil {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM files WHERE account_id = ? AND remote_id = ? AND origin = 'discovered' AND is_dir = 0`,
+			*f.AccountID, *f.RemoteID); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return s.FileByID(ctx, id)

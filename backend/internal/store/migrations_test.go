@@ -42,9 +42,13 @@ func userVersion(t *testing.T, db *sql.DB) int {
 	return v
 }
 
-// v100Database writes a database exactly as UniDisk v1.0.0 would have left
-// it: the baseline schema, populated, including duplicate names at the root
-// (which v1.0.0's UNIQUE(parent_id, name) did not prevent).
+// v100Database writes a database exactly as UniDisk v1.0.0 could have left
+// it: the baseline schema, populated, including
+//   - duplicate names at the root (v1.0.0's UNIQUE(parent_id, name) did not
+//     cover NULL parents);
+//   - two rows for one provider object (v1.0.0's OneDrive and pCloud uploads
+//     overwrote a same-named file and returned the same id);
+//   - a deleted file, so the AUTOINCREMENT counter is ahead of the max id.
 func v100Database(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "unidisk.db")
@@ -61,6 +65,11 @@ func v100Database(t *testing.T) string {
 		(3, 1, NULL, 'Docs (2)', 0, 'text/plain')`)
 	mustExec(t, db, `INSERT INTO files (id, user_id, parent_id, name, size_bytes, mime_type, account_id, remote_id)
 	                 VALUES (4, 1, 1, 'report.pdf', 42, 'application/pdf', 1, 'ab12cd34/report.pdf')`)
+	mustExec(t, db, `INSERT INTO files (id, user_id, parent_id, name, size_bytes, mime_type, account_id, remote_id) VALUES
+		(5, 1, NULL, 'same.pdf', 1, 'application/pdf', 1, 'FILEID-77'),
+		(6, 1, 1, 'same.pdf', 1, 'application/pdf', 1, 'FILEID-77')`)
+	mustExec(t, db, `INSERT INTO files (id, user_id, name) VALUES (9, 1, 'deleted later')`)
+	mustExec(t, db, `DELETE FROM files WHERE id = 9`)
 	mustExec(t, db, `INSERT INTO presigned_urls (token, file_id, created_by) VALUES ('tok', 4, 1)`)
 	if v := userVersion(t, db); v != 0 {
 		t.Fatalf("baseline user_version = %d, want 0", v)
@@ -95,7 +104,7 @@ func TestMigrateV100DatabasePreservesData(t *testing.T) {
 		t.Fatalf("presigned link lost: %d, %v", links, err)
 	}
 
-	// The duplicate root folder got a free name ("Docs (2)" was taken).
+	// Names are untouched, duplicates at the root included.
 	names := map[int64]string{}
 	rows, err := st.db.Query(`SELECT id, name FROM files WHERE parent_id IS NULL`)
 	if err != nil {
@@ -108,8 +117,23 @@ func TestMigrateV100DatabasePreservesData(t *testing.T) {
 		names[id] = n
 	}
 	_ = rows.Close()
-	if names[1] != "Docs" || names[2] != "Docs (3)" || names[3] != "Docs (2)" {
+	if names[1] != "Docs" || names[2] != "Docs" || names[3] != "Docs (2)" {
 		t.Fatalf("root names after migration = %v", names)
+	}
+
+	// Both rows that share one provider object survived.
+	var shared int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM files WHERE remote_id = 'FILEID-77'`).Scan(&shared); err != nil || shared != 2 {
+		t.Fatalf("rows sharing a remote id = %d (%v), want 2", shared, err)
+	}
+
+	// Ids of deleted v1.0.0 files are not reused.
+	nf, err := st.CreateFile(ctx, &File{UserID: 1, Name: "new after upgrade"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nf.ID <= 9 {
+		t.Fatalf("new file got id %d, reusing a deleted v1.0.0 id", nf.ID)
 	}
 
 	// Referential integrity holds.
@@ -130,8 +154,8 @@ func TestMigrateV100DatabasePreservesData(t *testing.T) {
 	bdb := openRaw(t, backups[0])
 	defer func() { _ = bdb.Close() }()
 	var n int
-	if err := bdb.QueryRow(`SELECT COUNT(*) FROM files`).Scan(&n); err != nil || n != 4 {
-		t.Fatalf("backup has %d files (%v), want 4", n, err)
+	if err := bdb.QueryRow(`SELECT COUNT(*) FROM files`).Scan(&n); err != nil || n != 6 {
+		t.Fatalf("backup has %d files (%v), want 6", n, err)
 	}
 	if v := userVersion(t, bdb); v != 0 {
 		t.Fatalf("backup user_version = %d, want 0", v)
@@ -146,11 +170,10 @@ func TestMigratedSchemaConstraints(t *testing.T) {
 	defer func() { _ = st.Close() }()
 	ctx := context.Background()
 
-	// Managed names are now unique at the root too.
-	if _, err := st.CreateFile(ctx, &File{UserID: 1, Name: "Docs", IsDir: true}); err == nil {
-		t.Fatal("duplicate managed name at the root was accepted")
+	// As in v1.0.0, names are unique within a folder (not at the root).
+	if _, err := st.CreateFile(ctx, &File{UserID: 1, Name: "Docs", IsDir: true}); err != nil {
+		t.Fatalf("v1.0.0 allowed a duplicate name at the root; now: %v", err)
 	}
-	// ...and still within a folder.
 	parent := int64(1)
 	if _, err := st.CreateFile(ctx, &File{UserID: 1, ParentID: &parent, Name: "report.pdf"}); err == nil {
 		t.Fatal("duplicate managed name in a folder was accepted")
@@ -166,6 +189,23 @@ func TestMigratedSchemaConstraints(t *testing.T) {
 	if _, err := st.db.Exec(`INSERT INTO files (user_id, name, account_id, remote_id, origin)
 	                         VALUES (1, 'again', 1, 'x1', 'discovered')`); err == nil {
 		t.Fatal("the same provider object was indexed twice")
+	}
+	// A managed upload of an object a scan already indexed takes it over:
+	// the discovered entry goes, the managed one stays.
+	acct, rid := int64(1), "x2"
+	if _, err := st.CreateFile(ctx, &File{UserID: 1, Name: "upload.txt", AccountID: &acct, RemoteID: &rid}); err != nil {
+		t.Fatalf("managed row for an indexed object: %v", err)
+	}
+	var origins []string
+	r2, _ := st.db.Query(`SELECT origin FROM files WHERE account_id = 1 AND remote_id = 'x2'`)
+	for r2.Next() {
+		var o string
+		_ = r2.Scan(&o)
+		origins = append(origins, o)
+	}
+	_ = r2.Close()
+	if len(origins) != 1 || origins[0] != OriginManaged {
+		t.Fatalf("rows for x2 after upload = %v, want just the managed one", origins)
 	}
 	if _, err := st.db.Exec(`INSERT INTO files (user_id, name, origin) VALUES (1, 'bad', 'other')`); err == nil {
 		t.Fatal("unknown origin accepted")

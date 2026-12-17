@@ -61,9 +61,6 @@ All notable changes to UniDisk are documented here. The format is based on
   emulation, which had made the arm64 publish exceed the 6-hour CI limit.
 
 ### Changed
-- Names are now unique at the top level too, as they already were inside
-  folders. On upgrade, existing duplicate top-level names get a " (2)" style
-  suffix in UniDisk's metadata only.
 - Disconnecting an account also removes its index of existing content. Nothing
   is deleted in the provider.
 - `main` is the only long-lived branch; the `dev` branch and `:dev` image are

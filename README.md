@@ -276,6 +276,13 @@ folder named after the account, with the provider's own folder structure.
   can download them.
 - **Some items have no downloadable content**, e.g. native Google Docs/Sheets and
   OneNote notebooks. They are listed but marked as such.
+- **What is indexed:** the account's own storage. Google Drive: My Drive (not
+  shared drives or "Shared with me"). OneDrive: shortcuts to other people's
+  items are skipped. S3: the bucket, with `/`-separated prefixes shown as
+  folders.
+- **Not live.** The index reflects the last scan; rescan to pick up changes made
+  outside UniDisk. Downloading an item deleted in the provider since the last
+  scan fails until the next scan removes it.
 
 ### API keys (use UniDisk from your apps)
 Go to **API Keys → New API key**, pick file permissions (you can only grant what

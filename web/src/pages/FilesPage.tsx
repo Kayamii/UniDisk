@@ -72,13 +72,19 @@ export function FilesPage() {
   const dragDepth = useRef(0);
 
   const current = path[path.length - 1];
+  // The folder on screen, for discarding responses that arrive after the
+  // user has moved on.
+  const shownFolder = useRef(current.id);
+  shownFolder.current = current.id;
 
   const load = useCallback(() => {
     setLoading(true);
     setError(null);
+    const folder = current.id;
     api
-      .files(current.id, { limit: PAGE_SIZE, offset: 0 })
+      .files(folder, { limit: PAGE_SIZE, offset: 0 })
       .then((page) => {
+        if (shownFolder.current !== folder) return;
         setItems(page);
         setHasMore(page.length === PAGE_SIZE);
       })
@@ -89,10 +95,17 @@ export function FilesPage() {
   useEffect(load, [load]);
 
   async function loadMore() {
+    const folder = current.id;
     setLoadingMore(true);
     try {
-      const page = await api.files(current.id, { limit: PAGE_SIZE, offset: items.length });
-      setItems((prev) => [...prev, ...page]);
+      const page = await api.files(folder, { limit: PAGE_SIZE, offset: items.length });
+      if (shownFolder.current !== folder) return;
+      // A scan can add or rename entries between pages, shifting offsets;
+      // never show the same entry twice.
+      setItems((prev) => {
+        const seen = new Set(prev.map((f) => f.id));
+        return [...prev, ...page.filter((f) => !seen.has(f.id))];
+      });
       setHasMore(page.length === PAGE_SIZE);
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : "Could not load more files");

@@ -35,7 +35,8 @@ func TestListFolderMapsItemsAndPages(t *testing.T) {
 		return jsonResponse(`{"value":[
 			{"id":"D1","name":"Docs","folder":{"childCount":2},"createdDateTime":"2024-01-01T00:00:00Z"},
 			{"id":"F1","name":"a.pdf","size":10,"file":{"mimeType":"application/pdf"},"lastModifiedDateTime":"2024-02-03T04:05:06Z"},
-			{"id":"N1","name":"Notebook","size":5,"package":{"type":"oneNote"}}
+			{"id":"N1","name":"Notebook","size":5,"package":{"type":"oneNote"}},
+			{"id":"S1","name":"Shared with me","remoteItem":{"id":"X"},"folder":{}}
 		],"@odata.nextLink":"` + next + `"}`)
 	})
 	p := New("id", "secret")
@@ -48,7 +49,7 @@ func TestListFolderMapsItemsAndPages(t *testing.T) {
 		t.Fatalf("root listing URL = %s", (*urls)[0])
 	}
 	if tok != next || len(items) != 3 {
-		t.Fatalf("page 1 = %d items, next %q", len(items), tok)
+		t.Fatalf("page 1 = %d items, next %q (shortcuts to shared items must be skipped)", len(items), tok)
 	}
 	if d := items[0]; !d.IsDir || d.ID != "D1" || d.CreatedAt.IsZero() {
 		t.Fatalf("folder = %+v", d)

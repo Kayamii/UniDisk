@@ -70,7 +70,15 @@ type Scanner struct {
 	ctx     context.Context // cancelled by Shutdown
 	stop    context.CancelFunc
 	running map[int64]context.CancelFunc // by account id
+	// pending holds a scan started while the account's previous worker was
+	// still winding down (its scan already finished in the database); it is
+	// launched as soon as that worker exits. By account id.
+	pending map[int64]int64
 	wg      sync.WaitGroup
+
+	// afterRun, if set, runs after a scan returns but before its worker
+	// exits. Tests use it to hold that window open.
+	afterRun func()
 }
 
 // New builds a scanner. Call Resume once at startup and Shutdown on exit.
@@ -85,6 +93,7 @@ func New(st *store.Store, p *pool.Service, reg *provider.Registry) *Scanner {
 		ctx:      ctx,
 		stop:     stop,
 		running:  map[int64]context.CancelFunc{},
+		pending:  map[int64]int64{},
 	}
 }
 
@@ -135,10 +144,12 @@ func (s *Scanner) Resume(ctx context.Context) error {
 }
 
 // Cancel stops the account's running scan, if any (used before the account
-// is deleted). The scan row goes away with the account.
+// is deleted). The scan row goes away with the account; if the deletion
+// fails, the caller should Resume so the scan is picked up again.
 func (s *Scanner) Cancel(accountID int64) {
 	s.mu.Lock()
 	cancel := s.running[accountID]
+	delete(s.pending, accountID)
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -167,6 +178,9 @@ func (s *Scanner) launch(scanID, accountID int64) {
 		return // shutting down
 	}
 	if _, busy := s.running[accountID]; busy {
+		// The account's worker is still exiting. A new scan row can only
+		// exist once the previous scan finished, so run it next.
+		s.pending[accountID] = scanID
 		return
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
@@ -177,16 +191,26 @@ func (s *Scanner) launch(scanID, accountID int64) {
 		defer func() {
 			s.mu.Lock()
 			delete(s.running, accountID)
+			next, ok := s.pending[accountID]
+			delete(s.pending, accountID)
 			s.mu.Unlock()
 			cancel()
+			if ok {
+				s.launch(next, accountID)
+			}
 		}()
 		select {
 		case s.sem <- struct{}{}:
 		case <-ctx.Done():
 			return
 		}
-		defer func() { <-s.sem }()
-		s.run(ctx, scanID, accountID)
+		func() {
+			defer func() { <-s.sem }()
+			s.run(ctx, scanID, accountID)
+		}()
+		if s.afterRun != nil {
+			s.afterRun()
+		}
 	}()
 }
 
@@ -225,12 +249,18 @@ func (s *Scanner) run(ctx context.Context, scanID, accountID int64) {
 		}
 		return
 	}
+	// Continue the item count of a resumed scan, so the cap is per scan.
+	sc, err := s.store.ScanByID(ctx, scanID)
+	if err != nil {
+		if ctx.Err() == nil && !errors.Is(err, store.ErrNotFound) {
+			fail("could not read scan progress", err)
+		}
+		return
+	}
 
 	var (
-		items      int64
+		items      = sc.ItemsSeen
 		emptyPages int
-		// Folders that held UniDisk-managed files; see store.FinishScan.
-		prune = map[string]struct{}{}
 	)
 	for {
 		if ctx.Err() != nil {
@@ -276,7 +306,7 @@ func (s *Scanner) run(ctx context.Context, scanID, accountID int64) {
 			emptyPages = 0
 		}
 
-		res, err := s.store.CommitScanPage(ctx, store.ScanPage{
+		_, err = s.store.CommitScanPage(ctx, store.ScanPage{
 			ScanID:    scanID,
 			Account:   acct,
 			Folder:    folder,
@@ -299,9 +329,6 @@ func (s *Scanner) run(ctx context.Context, scanID, accountID int64) {
 			fail("could not save scan results", err)
 			return
 		}
-		if res.SkippedManaged {
-			prune[folder] = struct{}{}
-		}
 		items += int64(len(page))
 		if items > maxItemsPerScan {
 			fail(fmt.Sprintf("stopped after %d items: the account is larger than a single scan allows", maxItemsPerScan),
@@ -310,11 +337,7 @@ func (s *Scanner) run(ctx context.Context, scanID, accountID int64) {
 		}
 	}
 
-	folders := make([]string, 0, len(prune))
-	for f := range prune {
-		folders = append(folders, f)
-	}
-	if err := s.store.FinishScan(ctx, scanID, accountID, folders); err != nil {
+	if err := s.store.FinishScan(ctx, scanID, accountID); err != nil {
 		if ctx.Err() == nil {
 			fail("could not finish the scan", err)
 		}
