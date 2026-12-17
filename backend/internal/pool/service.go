@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"sync"
 	"time"
 
@@ -29,6 +30,11 @@ type Service struct {
 	// only restarts the rotation, which is harmless.
 	rrMu     sync.Mutex
 	rrCursor int64
+
+	// credLocks holds one *sync.Mutex per account id. It serializes token
+	// refreshes so two concurrent operations never spend the same single-use
+	// refresh token (the loser would invalidate the account).
+	credLocks sync.Map
 }
 
 // NewService builds the pool service.
@@ -36,22 +42,77 @@ func NewService(s *store.Store, r *provider.Registry, box *crypto.Box) *Service 
 	return &Service{store: s, registry: r, crypto: box}
 }
 
-// providerFor resolves the provider implementation and decrypted credentials
-// for an account.
-func (s *Service) providerFor(a *store.Account) (provider.Provider, map[string]string, error) {
+func (s *Service) decryptCreds(a *store.Account) (map[string]string, error) {
+	decrypted, err := s.crypto.Decrypt(a.CredentialsJSON)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt credentials: %w", err)
+	}
+	creds, err := provider.DecodeCreds(decrypted)
+	if err != nil {
+		return nil, fmt.Errorf("decode credentials: %w", err)
+	}
+	return creds, nil
+}
+
+// providerFor resolves the provider implementation and ready-to-use
+// credentials for an account. For providers with rotating OAuth tokens it
+// refreshes the access token when needed and persists the result before
+// returning, so a rotated refresh token is never lost.
+func (s *Service) providerFor(ctx context.Context, a *store.Account) (provider.Provider, map[string]string, error) {
 	p, err := s.registry.Get(a.Provider)
 	if err != nil {
 		return nil, nil, err
 	}
-	decrypted, err := s.crypto.Decrypt(a.CredentialsJSON)
-	if err != nil {
-		return nil, nil, fmt.Errorf("decrypt credentials: %w", err)
+	refresher, ok := p.(provider.TokenRefresher)
+	if !ok {
+		creds, err := s.decryptCreds(a)
+		return p, creds, err
 	}
-	creds, err := provider.DecodeCreds(decrypted)
+
+	mu, _ := s.credLocks.LoadOrStore(a.ID, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
+
+	// Re-read under the lock: another operation may have just rotated the
+	// token, making the copy in a stale.
+	current, err := s.store.AccountByID(ctx, a.ID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("decode credentials: %w", err)
+		return nil, nil, err
 	}
-	return p, creds, nil
+	creds, err := s.decryptCreds(current)
+	if err != nil {
+		return nil, nil, err
+	}
+	fresh, changed, err := refresher.FreshCredentials(ctx, creds)
+	if err != nil {
+		if errors.Is(err, provider.ErrReauthRequired) {
+			// Surface it in the dashboard; a transient failure does not.
+			if serr := s.store.SetAccountStatus(ctx, a.ID, "error"); serr != nil {
+				log.Printf("account %d: could not record error status: %v", a.ID, serr)
+			}
+		}
+		return nil, nil, fmt.Errorf("account %d: %w", a.ID, err)
+	}
+	if changed {
+		if err := s.saveCreds(ctx, a.ID, fresh); err != nil {
+			// The old refresh token may already be spent, so failing loudly is
+			// better than proceeding with credentials we could not keep.
+			return nil, nil, fmt.Errorf("account %d: persist refreshed credentials: %w", a.ID, err)
+		}
+	}
+	return p, fresh, nil
+}
+
+func (s *Service) saveCreds(ctx context.Context, accountID int64, creds map[string]string) error {
+	encoded, err := provider.EncodeCreds(creds)
+	if err != nil {
+		return err
+	}
+	encrypted, err := s.crypto.Encrypt(encoded)
+	if err != nil {
+		return err
+	}
+	return s.store.UpdateAccountCredentials(ctx, accountID, encrypted)
 }
 
 // Upload streams r into the pool: it routes to an account, pushes the bytes to
@@ -78,7 +139,7 @@ func (s *Service) Upload(ctx context.Context, createdBy int64, parentID *int64, 
 		return nil, err
 	}
 
-	p, creds, err := s.providerFor(target)
+	p, creds, err := s.providerFor(ctx, target)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +196,7 @@ func (s *Service) Download(ctx context.Context, fileID int64) (*store.File, io.R
 	if err != nil {
 		return nil, nil, err
 	}
-	p, creds, err := s.providerFor(acct)
+	p, creds, err := s.providerFor(ctx, acct)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -156,7 +217,7 @@ func (s *Service) Delete(ctx context.Context, fileID int64) error {
 	}
 	if !f.IsDir && f.AccountID != nil && f.RemoteID != nil {
 		if acct, err := s.store.AccountByID(ctx, *f.AccountID); err == nil {
-			if p, creds, err := s.providerFor(acct); err == nil {
+			if p, creds, err := s.providerFor(ctx, acct); err == nil {
 				// Best-effort: a provider-side failure shouldn't strand the
 				// metadata, but we surface it if the metadata delete also fails.
 				_ = p.Delete(ctx, creds, *f.RemoteID)

@@ -69,7 +69,19 @@ func (p *Provider) client(ctx context.Context, creds map[string]string) (*http.C
 	if cfg.ClientID == "" || cfg.ClientSecret == "" || creds["refresh_token"] == "" {
 		return nil, fmt.Errorf("missing onedrive credentials")
 	}
-	return cfg.Client(ctx, &oauth2.Token{RefreshToken: creds["refresh_token"]}), nil
+	// Never refresh implicitly: the pool refreshes up front via
+	// FreshCredentials and persists the rotated token.
+	return provider.StaticClient(ctx, creds), nil
+}
+
+// FreshCredentials implements provider.TokenRefresher. Microsoft rotates refresh tokens, so
+// every refresh must be persisted or the account eventually stops working.
+func (p *Provider) FreshCredentials(ctx context.Context, creds map[string]string) (map[string]string, bool, error) {
+	cfg := p.oauthConfig(creds, "")
+	if cfg.ClientID == "" || cfg.ClientSecret == "" || creds["refresh_token"] == "" {
+		return nil, false, fmt.Errorf("missing onedrive credentials")
+	}
+	return provider.RefreshIfNeeded(ctx, cfg, creds)
 }
 
 // ---- OAuthProvider ----
@@ -93,12 +105,18 @@ func (p *Provider) ExchangeCode(ctx context.Context, redirectURI, code string) (
 	if tok.RefreshToken == "" {
 		return nil, fmt.Errorf("onedrive did not return a refresh token")
 	}
-	return map[string]string{"refresh_token": tok.RefreshToken}, nil
+	return provider.CredsWithToken(map[string]string{}, tok), nil
 }
 
 // ---- Provider operations ----
 
 func (p *Provider) Verify(ctx context.Context, creds map[string]string) (provider.VerifyResult, map[string]string, error) {
+	// Refresh first: the returned (possibly rotated) credentials are what the
+	// caller persists for the new account.
+	creds, _, err := p.FreshCredentials(ctx, creds)
+	if err != nil {
+		return provider.VerifyResult{}, nil, err
+	}
 	c, err := p.client(ctx, creds)
 	if err != nil {
 		return provider.VerifyResult{}, nil, err

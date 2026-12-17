@@ -64,6 +64,21 @@ func (s *Store) UpdateAccountUsage(ctx context.Context, id, quota, used int64) e
 	return err
 }
 
+// UpdateAccountCredentials replaces an account's (already encrypted)
+// credentials, e.g. after an OAuth refresh rotated the refresh token.
+func (s *Store) UpdateAccountCredentials(ctx context.Context, id int64, encryptedCreds string) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE accounts SET credentials_json = ? WHERE id = ?`, encryptedCreds, id)
+	return affected(res, err)
+}
+
+// SetAccountStatus records an account's health ('active' | 'error').
+func (s *Store) SetAccountStatus(ctx context.Context, id int64, status string) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE accounts SET status = ?, last_checked_at = ? WHERE id = ?`, status, time.Now(), id)
+	return affected(res, err)
+}
+
 // DeleteAccount removes an account. Files referencing it have account_id set
 // to NULL by the foreign-key constraint (the metadata row remains but is
 // flagged orphaned by the missing account).
