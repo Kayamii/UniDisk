@@ -41,6 +41,8 @@ All notable changes to UniDisk are documented here. The format is based on
 ### Changed
 - `main` is the only long-lived branch; the `dev` branch and `:dev` image are
   retired. See CONTRIBUTING.md for branch naming.
+- The `:latest` image tag now moves only when a version is released; merges
+  to `main` publish `:main` only.
 - CI now also runs gofmt, golangci-lint, the race detector, store-backed API
   tests, ESLint, and an arm64 image build on every pull request.
 

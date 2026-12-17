@@ -2,8 +2,11 @@ name: Publish
 
 # Build, test, scan, then publish container images.
 #
-#   push to `main`  → `:main` and `:latest`        (amd64 + arm64)
+#   push to `main`  → `:main`                      (amd64 + arm64)
 #   tag   `vX.Y.Z`  → `:X.Y.Z`, `:X.Y`, `:latest`  (amd64 + arm64) + GitHub Release
+#
+# `:latest` moves only on a release tag, so it always points at a released
+# version; `:main` is the unreleased tip of main.
 #
 # Images are always pushed to GitHub Container Registry (ghcr.io).
 # To ALSO publish to Docker Hub, set in the repo's
@@ -110,8 +113,8 @@ jobs:
             type=ref,event=branch
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            # :latest always tracks the latest production image (main or a tag).
-            type=raw,value=latest
+            # :latest follows releases only; :main (above) tracks the main branch.
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Build and push
         id: build
