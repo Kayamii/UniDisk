@@ -167,7 +167,7 @@ func TestRenameValidation(t *testing.T) {
 // An OAuth state token must not authenticate API requests.
 func TestStateTokenRejectedByAPI(t *testing.T) {
 	e := newTestEnv(t)
-	state, err := e.tokens.IssueState(e.adminID)
+	state, err := e.tokens.IssueState(e.adminID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

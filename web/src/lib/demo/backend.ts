@@ -287,7 +287,13 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     // back to /providers with the same ?connected= marker the backend uses.
     const provider = oauthStart[1];
     const descriptor = PROVIDERS.find((p) => p.name === provider);
-    const n = state.accounts.filter((a) => a.provider === provider).length + 1;
+    const reconnect = state.accounts.find((a) => a.id === Number(params.get("account")));
+    if (reconnect) {
+      reconnect.status = "active";
+      persist();
+      return send({ url: `${location.origin}${location.pathname}#/providers?reconnected=${descriptor?.title ?? provider}` });
+    }
+    const n =state.accounts.filter((a) => a.provider === provider).length + 1;
     addAccount(provider, `${descriptor?.title ?? provider} · demo ${n}`);
     return send({ url: `${location.origin}${location.pathname}#/providers?connected=${descriptor?.title ?? provider}` });
   }

@@ -16,7 +16,18 @@ All notable changes to UniDisk are documented here. The format is based on
 - Go dependencies updated (x/net, grpc, otel) and the toolchain moved to the
   supported Go 1.26 line; frontend dependencies patched via `npm audit fix`.
 
+### Added
+- **Reconnect** for an existing provider account whose authorization expired.
+  It re-authorizes the same account, so files stored on it stay linked; the
+  sign-in must be the same provider login.
+
 ### Fixed
+- Box and OneDrive accounts no longer stop working after their refresh token
+  rotates: refreshed tokens are now saved (encrypted) and access tokens are
+  reused until they expire. Refreshes are serialized per account, so
+  concurrent operations can't spend Box's single-use refresh token twice. An
+  account whose authorization is revoked is marked "needs reconnection" and
+  skipped for new uploads.
 - OneDrive and pCloud uploads no longer overwrite an existing file with the
   same name in the account; they rename instead.
 - Creating a folder or uploading into a parent that doesn't exist or isn't a
