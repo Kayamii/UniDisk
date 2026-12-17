@@ -35,14 +35,17 @@ All notable changes to UniDisk are documented here. The format is based on
   same name in the account; they rename instead.
 - Creating a folder or uploading into a parent that doesn't exist or isn't a
   folder now returns 400 (and nothing is sent to a provider).
+- GitHub Release notes list the image tags that actually exist (`:1.2.3`,
+  not `:v1.2.3`), and mention Docker Hub only when it is configured.
 - Multi-arch release images build by cross-compiling instead of under QEMU
   emulation, which had made the arm64 publish exceed the 6-hour CI limit.
 
 ### Changed
 - `main` is the only long-lived branch; the `dev` branch and `:dev` image are
   retired. See CONTRIBUTING.md for branch naming.
-- The `:latest` image tag now moves only when a version is released; merges
-  to `main` publish `:main` only.
+- The `:latest` image tag now moves only when a stable version is released;
+  merges to `main` publish `:main` only, and pre-release tags (e.g.
+  `v1.2.0-rc.1`) never move `:latest` or become the latest GitHub Release.
 - CI now also runs gofmt, golangci-lint, the race detector, store-backed API
   tests, ESLint, and an arm64 image build on every pull request.
 
