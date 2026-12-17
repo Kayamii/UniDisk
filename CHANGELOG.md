@@ -6,6 +6,11 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- The browser-tab icon is now the full-colour UniDisk mark (no dark tile) and
+  follows the system light/dark theme, so it stays visible on any tab bar; the
+  sidebar and sign-in page show the full-colour mark as in the brand kit.
+
 ## [1.1.0] — 2026-12-17
 
 ### Security

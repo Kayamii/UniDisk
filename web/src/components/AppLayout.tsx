@@ -36,10 +36,8 @@ export function AppLayout({ children }: { children: ReactNode }) {
     <div className="flex h-screen overflow-hidden bg-background">
       <aside className="flex w-60 shrink-0 flex-col border-r">
         <div className="flex h-14 items-center gap-2 border-b px-5">
-          <div className="flex h-7 w-7 items-center justify-center rounded-md bg-primary text-primary-foreground">
-            <Logo className="h-4 w-4" />
-          </div>
-          <span className="text-sm font-semibold tracking-tight">UniDisk</span>
+          <Logo brand className="h-7 w-7" />
+          <span className="text-base font-semibold tracking-tight">UniDisk</span>
         </div>
 
         <nav className="flex-1 space-y-1 p-3">
