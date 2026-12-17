@@ -2,50 +2,49 @@ import { useId } from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * Logo is the UniDisk mark (docs/brand): a disk with stacked platters, the
- * body forming a "U". It is drawn for the `bg-primary` tile it sits on in the
- * app, so its colours invert with the theme. The app is dark by default, where
- * primary is near-white, so the mark uses its on-light colours; under the
- * `.light` theme class primary is near-black and it switches to its on-dark
- * colours. Size it with a className, e.g. <Logo className="h-5 w-5" />.
+ * UniDisk brand mark (docs/brand): a disk whose body is the letter U, with two
+ * stacked lids (many accounts → one drive). Monochrome by default via
+ * currentColor, so it themes like a Lucide icon. Pass `brand` for the
+ * full-colour version.
+ *
+ *   <Logo className="h-6 w-6" />          // mono, inherits text colour
+ *   <Logo className="h-6 w-6" brand />    // cyan lids
+ *
+ * This app is dark by default and switches with a `.light` class on <html>
+ * (it never sets Tailwind's `dark` class), so the brand palette defaults to
+ * the dark-background colours and uses the light-background ones under
+ * `.light`.
  */
-export function Logo({ className }: { className?: string }) {
-  // Mask ids must be unique per instance; several logos can be on one page.
-  const id = useId().replace(/:/g, "");
-  const body = `ud-body-${id}`;
-  const lower = `ud-lower-${id}`;
+export function Logo({ className, brand = false }: { className?: string; brand?: boolean }) {
+  const id = useId();
+  const body = `${id}-b`;
+  const lid = `${id}-l`;
+  const lo = brand ? "fill-cyan-400 [.light_&]:fill-cyan-600" : "fill-current";
+  const hi = brand ? "fill-cyan-200 [.light_&]:fill-cyan-400" : "fill-current";
+
   return (
-    <svg
-      viewBox="8 3.6 48 48"
-      className={cn("h-6 w-6", className)}
-      aria-hidden="true"
-    >
+    <svg viewBox="8 3.6 48 48" fill="none" className={cn("h-6 w-6", className)} aria-hidden="true">
       <defs>
-        {/* Cut the platters out of the body, and the top platter out of the lower one. */}
+        {/* thin knock-out gaps where the lids overlap */}
         <mask id={body} maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
           <rect width="64" height="64" fill="#fff" />
-          <ellipse cx="32" cy="21" rx="18.25" ry="7" fill="#000" stroke="#000" strokeWidth="3" />
-          <ellipse cx="32" cy="12.5" rx="18.25" ry="7" fill="#000" stroke="#000" strokeWidth="3" />
+          <ellipse cx="32" cy="21" rx="18.25" ry="7" fill="#000" stroke="#000" strokeWidth={3} />
+          <ellipse cx="32" cy="12.5" rx="18.25" ry="7" fill="#000" stroke="#000" strokeWidth={3} />
         </mask>
-        <mask id={lower} maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+        <mask id={lid} maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
           <rect width="64" height="64" fill="#fff" />
-          <ellipse cx="32" cy="12.5" rx="18.25" ry="7" fill="#000" stroke="#000" strokeWidth="3" />
+          <ellipse cx="32" cy="12.5" rx="18.25" ry="7" fill="#000" stroke="#000" strokeWidth={3} />
         </mask>
       </defs>
       <path
         d="M17.5 20V39a14.5 7 0 0 0 29 0V20"
-        fill="none"
-        strokeWidth="7.5"
+        stroke="currentColor"
+        strokeWidth={7.5}
         strokeLinecap="round"
         mask={`url(#${body})`}
-        className="stroke-[#09090b] [.light_&]:stroke-[#fafafa]"
       />
-      <ellipse
-        cx="32" cy="21" rx="18.25" ry="7"
-        mask={`url(#${lower})`}
-        className="fill-[#0891b2] [.light_&]:fill-[#22d3ee]"
-      />
-      <ellipse cx="32" cy="12.5" rx="18.25" ry="7" className="fill-[#22d3ee] [.light_&]:fill-[#a5f3fc]" />
+      <ellipse cx="32" cy="21" rx="18.25" ry="7" className={lo} mask={`url(#${lid})`} />
+      <ellipse cx="32" cy="12.5" rx="18.25" ry="7" className={hi} />
     </svg>
   );
 }
