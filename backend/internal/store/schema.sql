@@ -1,4 +1,5 @@
--- UniDisk metadata schema.
+-- UniDisk metadata schema — v1.0.0 BASELINE. Do not edit: later changes are
+-- numbered migrations in migrations.go, applied on top of this file.
 -- UniDisk stores ONLY metadata and orchestration state. File bytes live in
 -- the user's connected providers, never here.
 

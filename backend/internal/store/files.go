@@ -8,10 +8,12 @@ import (
 )
 
 const fileCols = `id, user_id, parent_id, name, is_dir, size_bytes, mime_type,
-	account_id, remote_id, created_at, updated_at`
+	account_id, remote_id, created_at, updated_at, origin, downloadable,
+	remote_parent_id, provider_created_at, provider_modified_at, discovered_at,
+	last_synced_at`
 
-// CreateFile inserts a file or folder node and returns it. UserID records the
-// creator; the node belongs to the shared pool.
+// CreateFile inserts a UniDisk-managed file or folder node and returns it.
+// UserID records the creator; the node belongs to the shared pool.
 func (s *Store) CreateFile(ctx context.Context, f *File) (*File, error) {
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO files
@@ -35,18 +37,22 @@ func (s *Store) FileByID(ctx context.Context, id int64) (*File, error) {
 }
 
 // ListChildren returns the direct children of parentID (NULL parent = root),
-// folders first then files, alphabetically.
-func (s *Store) ListChildren(ctx context.Context, parentID *int64) ([]*File, error) {
+// folders first then files, alphabetically. limit <= 0 returns every child
+// (the v1.0.0 behaviour); otherwise at most limit children after offset.
+func (s *Store) ListChildren(ctx context.Context, parentID *int64, limit, offset int) ([]*File, error) {
 	var (
 		rows *sql.Rows
 		err  error
 	)
 	q := `SELECT ` + fileCols + ` FROM files WHERE parent_id `
-	order := ` ORDER BY is_dir DESC, name COLLATE NOCASE ASC`
+	order := ` ORDER BY is_dir DESC, name COLLATE NOCASE ASC, id ASC LIMIT ? OFFSET ?`
+	if limit <= 0 {
+		limit, offset = -1, 0 // SQLite: LIMIT -1 means no limit
+	}
 	if parentID == nil {
-		rows, err = s.db.QueryContext(ctx, q+`IS NULL`+order)
+		rows, err = s.db.QueryContext(ctx, q+`IS NULL`+order, limit, offset)
 	} else {
-		rows, err = s.db.QueryContext(ctx, q+`= ?`+order, *parentID)
+		rows, err = s.db.QueryContext(ctx, q+`= ?`+order, *parentID, limit, offset)
 	}
 	if err != nil {
 		return nil, err
@@ -103,7 +109,8 @@ func escapeLike(s string) string {
 	return string(r)
 }
 
-// RenameFile updates a node's name.
+// RenameFile updates a node's name. Callers must not rename discovered
+// nodes (they mirror the provider); the API rejects that before calling.
 func (s *Store) RenameFile(ctx context.Context, id int64, name string) error {
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE files SET name = ?, updated_at = ? WHERE id = ?`,
@@ -129,8 +136,7 @@ func affected(res sql.Result, err error) error {
 
 func (s *Store) scanFile(row *sql.Row) (*File, error) {
 	var f File
-	err := row.Scan(&f.ID, &f.UserID, &f.ParentID, &f.Name, &f.IsDir, &f.SizeBytes,
-		&f.MimeType, &f.AccountID, &f.RemoteID, &f.CreatedAt, &f.UpdatedAt)
+	err := row.Scan(f.scanDest()...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -142,10 +148,17 @@ func (s *Store) scanFile(row *sql.Row) (*File, error) {
 
 func (s *Store) scanFileRows(rows *sql.Rows) (*File, error) {
 	var f File
-	err := rows.Scan(&f.ID, &f.UserID, &f.ParentID, &f.Name, &f.IsDir, &f.SizeBytes,
-		&f.MimeType, &f.AccountID, &f.RemoteID, &f.CreatedAt, &f.UpdatedAt)
+	err := rows.Scan(f.scanDest()...)
 	if err != nil {
 		return nil, err
 	}
 	return &f, nil
+}
+
+// scanDest lists the scan targets matching fileCols, in order.
+func (f *File) scanDest() []any {
+	return []any{&f.ID, &f.UserID, &f.ParentID, &f.Name, &f.IsDir, &f.SizeBytes,
+		&f.MimeType, &f.AccountID, &f.RemoteID, &f.CreatedAt, &f.UpdatedAt,
+		&f.Origin, &f.Downloadable, &f.RemoteParentID, &f.ProviderCreatedAt,
+		&f.ProviderModifiedAt, &f.DiscoveredAt, &f.LastSyncedAt}
 }

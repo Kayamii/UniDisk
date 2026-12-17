@@ -82,6 +82,7 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not save account")
 		return
 	}
+	s.scanNewAccount(r.Context(), account.ID, userID(r))
 	writeJSON(w, http.StatusCreated, account)
 }
 
@@ -90,6 +91,8 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Stop indexing first; the account's discovered index is removed with it.
+	s.scanner.Cancel(id)
 	err := s.store.DeleteAccount(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "account not found")

@@ -13,6 +13,7 @@ import (
 
 	"github.com/unidisk/unidisk/internal/auth"
 	"github.com/unidisk/unidisk/internal/crypto"
+	"github.com/unidisk/unidisk/internal/discovery"
 	"github.com/unidisk/unidisk/internal/pool"
 	"github.com/unidisk/unidisk/internal/provider"
 	"github.com/unidisk/unidisk/internal/store"
@@ -70,7 +71,8 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 	registry := provider.NewRegistry()
-	srv := NewServer(st, authSvc, tokens, registry, pool.NewService(st, registry, box), box, "")
+	ps := pool.NewService(st, registry, box)
+	srv := NewServer(st, authSvc, tokens, registry, ps, discovery.New(st, ps, registry), box, "")
 	return &testEnv{t: t, store: st, tokens: tokens, handler: srv.Handler(nil), adminID: admin.ID, token: token}
 }
 

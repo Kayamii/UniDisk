@@ -11,6 +11,7 @@ import (
 
 	"github.com/unidisk/unidisk/internal/auth"
 	"github.com/unidisk/unidisk/internal/crypto"
+	"github.com/unidisk/unidisk/internal/discovery"
 	"github.com/unidisk/unidisk/internal/pool"
 	"github.com/unidisk/unidisk/internal/provider"
 	"github.com/unidisk/unidisk/internal/store"
@@ -62,8 +63,9 @@ func newOAuthEnv(t *testing.T) *oauthEnv {
 		t.Fatal(err)
 	}
 	reg := provider.NewRegistry(fake)
+	ps := pool.NewService(base.store, reg, box)
 	srv := NewServer(base.store, auth.NewService(base.store, base.tokens), base.tokens, reg,
-		pool.NewService(base.store, reg, box), box, "")
+		ps, discovery.New(base.store, ps, reg), box, "")
 	base.handler = srv.Handler(nil)
 
 	enc, _ := box.Encrypt(`{"refresh_token":"dead"}`)

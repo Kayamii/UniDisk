@@ -18,6 +18,7 @@ import (
 	"github.com/unidisk/unidisk/internal/auth"
 	"github.com/unidisk/unidisk/internal/config"
 	"github.com/unidisk/unidisk/internal/crypto"
+	"github.com/unidisk/unidisk/internal/discovery"
 	"github.com/unidisk/unidisk/internal/pool"
 	"github.com/unidisk/unidisk/internal/provider"
 	"github.com/unidisk/unidisk/internal/provider/box"
@@ -76,7 +77,13 @@ func main() {
 	)
 	poolSvc := pool.NewService(st, registry, cryptoBox)
 
-	srv := api.NewServer(st, authSvc, tokens, registry, poolSvc, cryptoBox, cfg.PublicURL)
+	scanner := discovery.New(st, poolSvc, registry)
+	// Continue scans interrupted by the last shutdown, from where they stopped.
+	if err := scanner.Resume(context.Background()); err != nil {
+		log.Printf("discovery: could not resume interrupted scans: %v", err)
+	}
+
+	srv := api.NewServer(st, authSvc, tokens, registry, poolSvc, scanner, cryptoBox, cfg.PublicURL)
 	handler := srv.Handler(spaHandler())
 
 	httpServer := &http.Server{
@@ -101,6 +108,8 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(ctx)
+	// Running scans stop here and resume on the next start.
+	scanner.Shutdown(ctx)
 }
 
 // spaHandler serves the built frontend from ./web/dist if present (the

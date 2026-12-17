@@ -7,6 +7,7 @@ import (
 
 	"github.com/unidisk/unidisk/internal/auth"
 	"github.com/unidisk/unidisk/internal/crypto"
+	"github.com/unidisk/unidisk/internal/discovery"
 	"github.com/unidisk/unidisk/internal/pool"
 	"github.com/unidisk/unidisk/internal/provider"
 	"github.com/unidisk/unidisk/internal/store"
@@ -19,14 +20,15 @@ type Server struct {
 	tokens    *auth.TokenManager
 	registry  *provider.Registry
 	pool      *pool.Service
+	scanner   *discovery.Scanner
 	crypto    *crypto.Box
 	publicURL string
 }
 
 // NewServer builds the API server. publicURL is the externally reachable base
 // URL, used to construct OAuth redirect URIs.
-func NewServer(s *store.Store, a *auth.Service, tm *auth.TokenManager, reg *provider.Registry, p *pool.Service, box *crypto.Box, publicURL string) *Server {
-	return &Server{store: s, auth: a, tokens: tm, registry: reg, pool: p, crypto: box, publicURL: publicURL}
+func NewServer(s *store.Store, a *auth.Service, tm *auth.TokenManager, reg *provider.Registry, p *pool.Service, sc *discovery.Scanner, box *crypto.Box, publicURL string) *Server {
+	return &Server{store: s, auth: a, tokens: tm, registry: reg, pool: p, scanner: sc, crypto: box, publicURL: publicURL}
 }
 
 // Handler returns the fully-routed HTTP handler, wrapped in CORS. The optional
@@ -54,6 +56,12 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/accounts", s.requirePrivilege(store.PrivFilesView, s.handleListAccounts))
 	mux.HandleFunc("POST /api/accounts", s.requirePrivilege(store.PrivProvidersManage, s.handleAddAccount))
 	mux.HandleFunc("DELETE /api/accounts/{id}", s.requirePrivilege(store.PrivProvidersManage, s.handleDeleteAccount))
+
+	// Discovery: index content that already exists in an account. Scans are
+	// managed with providers.manage; the indexed files are then visible
+	// through the normal file endpoints (files.view).
+	mux.HandleFunc("POST /api/accounts/{id}/scan", s.requirePrivilege(store.PrivProvidersManage, s.handleStartScan))
+	mux.HandleFunc("GET /api/scans", s.requirePrivilege(store.PrivProvidersManage, s.handleListScans))
 
 	// OAuth "Connect" flow. /start needs providers.manage; /callback is the
 	// provider redirect target and authenticates via the signed state param.

@@ -79,18 +79,33 @@ func (s *Store) SetAccountStatus(ctx context.Context, id int64, status string) e
 	return affected(res, err)
 }
 
-// DeleteAccount removes an account. Files referencing it have account_id set
-// to NULL by the foreign-key constraint (the metadata row remains but is
-// flagged orphaned by the missing account).
+// DeleteAccount removes an account. UniDisk-managed files referencing it
+// have account_id set to NULL by the foreign-key constraint (the metadata row
+// remains but is flagged orphaned by the missing account). The account's
+// discovered index is removed with it, in the same transaction: those rows
+// only mirror the provider and mean nothing without the account. Nothing is
+// deleted in the provider itself.
 func (s *Store) DeleteAccount(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM accounts WHERE id = ?`, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Children cascade from their discovered parents; deleting every
+	// discovered row of the account covers the whole tree.
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM files WHERE account_id = ? AND origin = 'discovered'`, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM accounts WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) scanAccount(row *sql.Row) (*Account, error) {
