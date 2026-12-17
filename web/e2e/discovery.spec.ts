@@ -105,11 +105,16 @@ test.describe("scans on the Providers page", () => {
   test("offers no scan for an account that needs reconnection", async ({ page }) => {
     // The account loses its authorization. (The API's 409 for this case is
     // covered by the backend tests and the server end-to-end run.)
+    // The demo store fills anything missing from a saved state with its
+    // seed, so a minimal state with just this account is enough.
     await page.evaluate(() => {
-      const k = "unidisk_demo_state_v2";
-      const s = JSON.parse(localStorage.getItem(k)!);
-      s.accounts.find((a: { display_name: string }) => a.display_name === "Dropbox · shared").status = "error";
-      localStorage.setItem(k, JSON.stringify(s));
+      localStorage.setItem("unidisk_demo_state_v2", JSON.stringify({
+        session: "admin@unidisk.local",
+        accounts: [{
+          id: 4, provider: "dropbox", display_name: "Dropbox · shared", status: "error",
+          quota_bytes: 2 * 1024 ** 3, used_bytes: 0, priority: 0, created_at: new Date().toISOString(),
+        }],
+      }));
     });
     // The demo backend keeps state in memory; reload so it reads the change.
     await page.reload();

@@ -121,8 +121,18 @@ jobs:
       - name: Demo build
         run: npm run build:demo
       # UI tests (Playwright) against the demo build in dist/.
+      # GitHub's Ubuntu runners already have Chromium's system libraries, so
+      # only the browser is downloaded, and it is cached per Playwright version.
+      - name: Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
       - name: Install Chromium for Playwright
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install chromium
       - name: End-to-end UI tests
         run: npm run test:e2e
       - name: Upload Playwright report on failure
