@@ -498,7 +498,7 @@ export function FilesPage() {
                   <Icon className={cn("h-10 w-10", tint)} />
                   <span className="line-clamp-2 break-all text-sm font-medium">{node.name}</span>
                   <span className="text-xs text-muted-foreground">
-                    {node.is_dir ? "Folder" : formatBytes(node.size_bytes)}
+                    {node.is_dir ? "Folder" : !isDownloadable(node) && node.size_bytes === 0 ? "—" : formatBytes(node.size_bytes)}
                   </span>
                   <ItemNote node={node} insideIndex={readOnly && !searching} accounts={accounts} />
                 </button>
@@ -538,7 +538,7 @@ export function FilesPage() {
                       </button>
                     </TableCell>
                     <TableCell className="text-muted-foreground">
-                      {node.is_dir ? "—" : formatBytes(node.size_bytes)}
+                      {node.is_dir || (!isDownloadable(node) && node.size_bytes === 0) ? "—" : formatBytes(node.size_bytes)}
                     </TableCell>
                     <TableCell className="text-muted-foreground">
                       {new Date(node.provider_modified_at ?? node.updated_at).toLocaleString()}

@@ -280,6 +280,12 @@ folder named after the account, with the provider's own folder structure.
   shared drives or "Shared with me"). OneDrive: shortcuts to other people's
   items are skipped. S3: the bucket, with `/`-separated prefixes shown as
   folders.
+![Indexed content in the file manager](docs/screenshots/discovery-indexed.png)
+
+| Indexed accounts at Home | Scan status on Providers |
+| --- | --- |
+| ![Home](docs/screenshots/discovery-home.png) | ![Providers](docs/screenshots/discovery-providers.png) |
+
 - **Not live.** The index reflects the last scan; rescan to pick up changes made
   outside UniDisk. Downloading an item deleted in the provider since the last
   scan fails until the next scan removes it.
