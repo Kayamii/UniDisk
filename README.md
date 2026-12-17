@@ -1,6 +1,9 @@
 <div align="center">
 
-<img src="docs/logo.svg" alt="UniDisk logo" width="88" height="88" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/unidisk-wordmark-on-dark.svg">
+  <img src="docs/brand/unidisk-wordmark-on-light.svg" alt="UniDisk" height="72">
+</picture>
 
 # UniDisk — Infinite Cloud Storage
 
