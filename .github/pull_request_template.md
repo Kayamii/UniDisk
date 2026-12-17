@@ -1,4 +1,4 @@
-<!-- Thanks for contributing to UniDisk! -->
+<!-- Thanks for contributing to UniDisk! Branch from main; see CONTRIBUTING.md for naming. -->
 
 ## What does this PR do?
 
@@ -6,11 +6,12 @@
 
 ## Related issues
 
-<!-- e.g. Closes #123 -->
+<!-- e.g. UD-001, Closes #123 -->
 
 ## Checklist
 
-- [ ] `cd backend && go build ./... && go vet ./... && go test ./...` passes
-- [ ] `cd web && npm run build` passes
+- [ ] Backend: `gofmt -l .` is empty; `go build`, `go vet`, `golangci-lint run`, `go test -race ./...` pass
+- [ ] Frontend: `npm run lint` and `npm run build` pass
+- [ ] Tests added or updated for the change
 - [ ] Docs / `.env.example` updated if behavior or config changed
 - [ ] No secrets or `.env` files committed

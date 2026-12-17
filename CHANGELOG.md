@@ -4,6 +4,32 @@ All notable changes to UniDisk are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+- OAuth `state` tokens are no longer accepted as session tokens.
+- pCloud network errors no longer include the access token in their message.
+- Upload/download errors no longer return raw provider responses to the
+  client; details are logged server-side.
+- File and folder names are validated (no `/`, `\`, `.`/`..`, control
+  characters, max 255 bytes), so a name can't escape its S3 key prefix.
+- Go dependencies updated (x/net, grpc, otel) and the toolchain moved to the
+  supported Go 1.26 line; frontend dependencies patched via `npm audit fix`.
+
+### Fixed
+- OneDrive and pCloud uploads no longer overwrite an existing file with the
+  same name in the account; they rename instead.
+- Creating a folder or uploading into a parent that doesn't exist or isn't a
+  folder now returns 400 (and nothing is sent to a provider).
+- Multi-arch release images build by cross-compiling instead of under QEMU
+  emulation, which had made the arm64 publish exceed the 6-hour CI limit.
+
+### Changed
+- `main` is the only long-lived branch; the `dev` branch and `:dev` image are
+  retired. See CONTRIBUTING.md for branch naming.
+- CI now also runs gofmt, golangci-lint, the race detector, store-backed API
+  tests, ESLint, and an arm64 image build on every pull request.
+
 ## [1.0.0] — 2026-06-06
 
 First stable release. 🎉
