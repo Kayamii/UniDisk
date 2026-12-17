@@ -49,6 +49,11 @@ All notable changes to UniDisk are documented here. The format is based on
   sign-in must be the same provider login.
 
 ### Fixed
+- The browser-tab icon is now the full-colour UniDisk mark without the dark
+  tile, with a thin outline so it stays visible on light and dark tab bars
+  (it also follows the system light/dark theme where browsers support SVG
+  icons). The sidebar and sign-in page show the full-colour mark instead of a
+  monochrome glyph in a white square.
 - Box and OneDrive accounts no longer stop working after their refresh token
   rotates: refreshed tokens are now saved (encrypted) and access tokens are
   reused until they expire. Refreshes are serialized per account, so
