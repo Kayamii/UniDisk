@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router";
 import { HardDrive, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, type Account } from "@/lib/api";

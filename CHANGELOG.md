@@ -15,6 +15,9 @@ All notable changes to UniDisk are documented here. The format is based on
   characters, max 255 bytes), so a name can't escape its S3 key prefix.
 - Go dependencies updated (x/net, grpc, otel) and the toolchain moved to the
   supported Go 1.26 line; frontend dependencies patched via `npm audit fix`.
+- Frontend: react-router-dom 6 → 7 (open-redirect and ReDoS advisories) and
+  Vite 5 → 6 (dev-server advisories, including esbuild's). `npm audit`
+  reports no known vulnerabilities.
 
 ### Added
 - **Reconnect** for an existing provider account whose authorization expired.
