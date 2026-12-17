@@ -1,0 +1,14 @@
+version: "2"
+
+linters:
+  # The "standard" set: errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+  exclusions:
+    # Allow the idiomatic unchecked `defer x.Close()` / `tx.Rollback()` and
+    # similar calls whose errors are routinely and safely ignored.
+    presets:
+      - std-error-handling
+
+formatters:
+  enable:
+    - gofmt

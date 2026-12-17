@@ -184,7 +184,7 @@ func (p *Provider) Usage(ctx context.Context, creds map[string]string) (provider
 
 func (p *Provider) usage(ctx context.Context, c *http.Client) (provider.Usage, error) {
 	var space struct {
-		Used      int64 `json:"used"`
+		Used       int64 `json:"used"`
 		Allocation struct {
 			Allocated int64 `json:"allocated"`
 		} `json:"allocation"`

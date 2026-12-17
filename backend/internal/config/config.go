@@ -59,21 +59,21 @@ func getenv(key, def string) string {
 func Load() *Config {
 	dataDir := getenv("UNIDISK_DATA_DIR", "/data")
 	return &Config{
-		Addr:      getenv("UNIDISK_ADDR", ":8080"),
-		DataDir:   dataDir,
-		DBPath:    getenv("UNIDISK_DB_PATH", dataDir+"/unidisk.db"),
-		JWTSecret:          os.Getenv("UNIDISK_JWT_SECRET"),
-		EncryptionKey:      os.Getenv("UNIDISK_ENCRYPTION_KEY"),
+		Addr:          getenv("UNIDISK_ADDR", ":8080"),
+		DataDir:       dataDir,
+		DBPath:        getenv("UNIDISK_DB_PATH", dataDir+"/unidisk.db"),
+		JWTSecret:     os.Getenv("UNIDISK_JWT_SECRET"),
+		EncryptionKey: os.Getenv("UNIDISK_ENCRYPTION_KEY"),
 		// Empty by default: the app auto-detects its base URL from the request
 		// (host + proxy headers), so it works by IP or DNS with no config. Set
 		// this only to force a fixed public URL.
-		PublicURL:          os.Getenv("UNIDISK_PUBLIC_URL"),
-		GoogleClientID:     os.Getenv("UNIDISK_GOOGLE_CLIENT_ID"),
-		GoogleClientSecret: os.Getenv("UNIDISK_GOOGLE_CLIENT_SECRET"),
-		DropboxAppKey:      os.Getenv("UNIDISK_DROPBOX_APP_KEY"),
-		DropboxAppSecret:   os.Getenv("UNIDISK_DROPBOX_APP_SECRET"),
-		AdminEmail:         os.Getenv("UNIDISK_ADMIN_EMAIL"),
-		AdminPassword:      os.Getenv("UNIDISK_ADMIN_PASSWORD"),
+		PublicURL:            os.Getenv("UNIDISK_PUBLIC_URL"),
+		GoogleClientID:       os.Getenv("UNIDISK_GOOGLE_CLIENT_ID"),
+		GoogleClientSecret:   os.Getenv("UNIDISK_GOOGLE_CLIENT_SECRET"),
+		DropboxAppKey:        os.Getenv("UNIDISK_DROPBOX_APP_KEY"),
+		DropboxAppSecret:     os.Getenv("UNIDISK_DROPBOX_APP_SECRET"),
+		AdminEmail:           os.Getenv("UNIDISK_ADMIN_EMAIL"),
+		AdminPassword:        os.Getenv("UNIDISK_ADMIN_PASSWORD"),
 		OneDriveClientID:     os.Getenv("UNIDISK_ONEDRIVE_CLIENT_ID"),
 		OneDriveClientSecret: os.Getenv("UNIDISK_ONEDRIVE_CLIENT_SECRET"),
 		BoxClientID:          os.Getenv("UNIDISK_BOX_CLIENT_ID"),

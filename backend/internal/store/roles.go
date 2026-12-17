@@ -181,7 +181,7 @@ func (s *Store) setRolePrivileges(ctx context.Context, roleID int64, privs []Pri
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after a successful Commit
 	if _, err := tx.ExecContext(ctx, `DELETE FROM role_privileges WHERE role_id = ?`, roleID); err != nil {
 		return err
 	}
