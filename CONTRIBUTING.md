@@ -5,7 +5,15 @@ welcome — bug reports, features, docs, and new storage providers.
 
 ## Development setup
 
-Requirements: **Go 1.24+**, **Node 20+**, and (optionally) **Docker**.
+Requirements:
+
+- **Go 1.26+**
+- **A C compiler** — the SQLite driver (`go-sqlite3`) uses cgo. `gcc` or
+  `clang` on Linux/macOS; on Windows, MinGW-w64 (e.g. `scoop install mingw`).
+  Without one the backend compiles but exits at startup, and the store-backed
+  API tests are skipped.
+- **Node 22+** (CI uses Node 24)
+- **Docker** (optional) for the production image
 
 ```bash
 # Backend — serves the API on :8080
@@ -15,11 +23,17 @@ UNIDISK_DATA_DIR=./data UNIDISK_ADMIN_EMAIL=admin@local UNIDISK_ADMIN_PASSWORD=c
 
 # Frontend — Vite dev server on :5173, proxies /api to :8080
 cd web
-npm install
+npm ci
 npm run dev
 ```
 
-Open <http://localhost:5173>.
+Open <http://localhost:5173>. All configuration is through `UNIDISK_*`
+environment variables; see [`.env.example`](.env.example) for the full list.
+
+The database schema is embedded in the binary
+([`backend/internal/store/schema.sql`](backend/internal/store/schema.sql)) and
+applied on every boot with `CREATE TABLE IF NOT EXISTS`, so a fresh data
+directory needs no setup step.
 
 ### Demo mode
 
@@ -51,18 +65,62 @@ The script drives the demo build with Playwright, so the screenshots always
 match the current UI. Re-run it whenever a visual change lands. First run needs
 `npx playwright install chromium`.
 
-## Before opening a pull request
+## Branches and pull requests
+
+`main` is the only permanent branch. All work happens on short-lived branches
+cut from the latest `main` and merged back through a reviewed pull request.
+Never commit directly to `main`, and don't create long-lived integration
+branches (there is no `dev` branch).
+
+| Type          | Branch name                   | Example                              |
+| ------------- | ----------------------------- | ------------------------------------ |
+| Feature       | `feature/UD-XXX-description`  | `feature/UD-001-storage-discovery`   |
+| Bug fix       | `fix/UD-XXX-description`      | `fix/UD-014-upload-timeout`          |
+| CI / pipeline | `ci/description`              | `ci/fix-test-pipeline`               |
+| Maintenance   | `chore/description`           | `chore/dependency-cleanup`           |
+| Documentation | `docs/description`            | `docs/storage-architecture`          |
+| Hotfix        | `hotfix/description`          | `hotfix/authentication-failure`      |
+
+- Use lowercase, hyphenated descriptions and the `UD-XXX` issue id when there
+  is one.
+- Keep each branch to one objective.
+- Use [Conventional Commits](https://www.conventionalcommits.org/) messages,
+  e.g. `feat(storage): …`, `fix(api): …`, `ci: …`, `docs: …`.
+- Delete the branch after its PR merges.
+
+## Checks
+
+Every pull request into `main` runs [CI](.github/workflows/ci.yml). These jobs
+must pass:
+
+| Job              | What it runs                                                                              |
+| ---------------- | ----------------------------------------------------------------------------------------- |
+| **Backend**      | `go mod tidy` diff, `gofmt`, `go build`, `go vet`, golangci-lint, `go test -race`, govulncheck |
+| **Frontend**     | `npm ci`, ESLint, `tsc` type-check, production build, demo build                          |
+| **Docker image** | Multi-arch (amd64 + arm64) image build, no push                                           |
+
+CodeQL runs on PRs too. Pushes to `main` and `v*` tags run
+[Publish](.github/workflows/publish.yml), which repeats the tests, then builds,
+scans (Trivy) and pushes the image to GHCR.
+
+Run the same checks locally before opening a PR:
 
 ```bash
 # Backend
-cd backend && go build ./... && go vet ./... && go test ./...
+cd backend
+gofmt -l .                 # must print nothing
+go build ./... && go vet ./...
+golangci-lint run ./...    # v2.x — https://golangci-lint.run
+go test -race ./...        # -race and the SQLite tests need cgo
+govulncheck ./...          # go install golang.org/x/vuln/cmd/govulncheck@latest
 
 # Frontend
-cd web && npm run build   # runs the TypeScript type-check + production build
+cd web
+npm run lint
+npm run build              # type-check + production build
 ```
 
-Please keep PRs focused, match the existing code style, and update docs when
-behavior changes.
+Please match the existing code style, and update docs when behavior changes.
 
 ## Adding a storage provider
 
@@ -77,6 +135,10 @@ UniDisk providers implement a single interface — see
 3. Register it in [`backend/cmd/unidisk/main.go`](backend/cmd/unidisk/main.go).
 4. Add any instance config (OAuth app id/secret) to `internal/config/config.go`
    and `docker-compose.yml`.
+
+Uploads must **never overwrite** an existing object at the provider: use the
+provider's "add / rename on conflict" mode, or a unique key. Users connect
+accounts that already contain their own files.
 
 No frontend changes are needed — the dashboard renders each provider's form
 from its declared credential schema.

@@ -10,6 +10,7 @@ package pcloud
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -174,6 +175,9 @@ func (p *Provider) Upload(ctx context.Context, creds map[string]string, name str
 	v := url.Values{}
 	v.Set("access_token", creds["access_token"])
 	v.Set("folderid", "0")
+	// Without renameifexists, pCloud overwrites an existing file of the same
+	// name — which could clobber files UniDisk never created.
+	v.Set("renameifexists", "1")
 	u := fmt.Sprintf("https://%s/uploadfile?%s", host(creds), v.Encode())
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, pr)
 	if err != nil {
@@ -249,7 +253,7 @@ func (p *Provider) Delete(ctx context.Context, creds map[string]string, remoteID
 func doJSON(req *http.Request, out any) error {
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return redactURLError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
@@ -257,4 +261,24 @@ func doJSON(req *http.Request, out any) error {
 		return fmt.Errorf("%s: %s", resp.Status, string(msg))
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// redactURLError strips the query string from a transport error's URL.
+// pCloud takes the access token (and, for the token exchange, the client
+// secret) as query parameters, and net/http embeds the full request URL in
+// *url.Error — so without this a network failure would put the credential into
+// error messages that reach logs and API responses.
+func redactURLError(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	redacted := *ue
+	if u, perr := url.Parse(ue.URL); perr == nil {
+		u.RawQuery = ""
+		redacted.URL = u.String()
+	} else {
+		redacted.URL = "(redacted)"
+	}
+	return &redacted
 }

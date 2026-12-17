@@ -5,14 +5,14 @@ package store
 type Privilege string
 
 const (
-	PrivFilesView      Privilege = "files.view"
-	PrivFilesUpload    Privilege = "files.upload"
-	PrivFilesDownload  Privilege = "files.download"
-	PrivFilesDelete    Privilege = "files.delete"
+	PrivFilesView       Privilege = "files.view"
+	PrivFilesUpload     Privilege = "files.upload"
+	PrivFilesDownload   Privilege = "files.download"
+	PrivFilesDelete     Privilege = "files.delete"
 	PrivProvidersManage Privilege = "providers.manage"
-	PrivUsersManage    Privilege = "users.manage"
-	PrivRolesManage    Privilege = "roles.manage"
-	PrivSettingsManage Privilege = "settings.manage"
+	PrivUsersManage     Privilege = "users.manage"
+	PrivRolesManage     Privilege = "roles.manage"
+	PrivSettingsManage  Privilege = "settings.manage"
 )
 
 // AllPrivileges is the full set, granted to the Admin role and offered when

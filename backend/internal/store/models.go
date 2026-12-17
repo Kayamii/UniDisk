@@ -45,15 +45,15 @@ type Account struct {
 // File is a node in the unified pool — either a folder (IsDir) or a file
 // whose bytes live on AccountID under the provider's RemoteID.
 type File struct {
-	ID         int64     `json:"id"`
-	UserID     int64     `json:"-"`
-	ParentID   *int64    `json:"parent_id"`
-	Name       string    `json:"name"`
-	IsDir      bool      `json:"is_dir"`
-	SizeBytes  int64     `json:"size_bytes"`
-	MimeType   string    `json:"mime_type"`
-	AccountID  *int64    `json:"account_id,omitempty"`
-	RemoteID   *string   `json:"-"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	ID        int64     `json:"id"`
+	UserID    int64     `json:"-"`
+	ParentID  *int64    `json:"parent_id"`
+	Name      string    `json:"name"`
+	IsDir     bool      `json:"is_dir"`
+	SizeBytes int64     `json:"size_bytes"`
+	MimeType  string    `json:"mime_type"`
+	AccountID *int64    `json:"account_id,omitempty"`
+	RemoteID  *string   `json:"-"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }

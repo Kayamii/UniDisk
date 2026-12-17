@@ -97,8 +97,11 @@ func (p *Provider) Upload(ctx context.Context, creds map[string]string, name str
 	// Unique key so identical filenames don't collide in the bucket; the
 	// original name is preserved for display via UniDisk's own metadata.
 	key := path.Join(randomPrefix(), name)
-	uploader := manager.NewUploader(client)
-	_, err = uploader.Upload(ctx, &awss3.PutObjectInput{
+	// The s3/manager uploader is deprecated in favour of the separate
+	// feature/s3/transfermanager module. It still works and is still patched;
+	// migrating is tracked as follow-up work rather than done here.
+	uploader := manager.NewUploader(client)              //nolint:staticcheck // SA1019: see above
+	_, err = uploader.Upload(ctx, &awss3.PutObjectInput{ //nolint:staticcheck // SA1019: see above
 		Bucket: &bucket,
 		Key:    &key,
 		Body:   r,

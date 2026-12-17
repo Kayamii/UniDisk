@@ -152,7 +152,12 @@ func (p *Provider) Upload(ctx context.Context, creds map[string]string, name str
 	}
 	// Simple upload (PUT to the item content). Good for files up to ~250 MB;
 	// larger files would need an upload session (future enhancement).
-	endpoint := fmt.Sprintf("%s/me/drive/root:/%s:/content", graphBase, url.PathEscape(name))
+	//
+	// conflictBehavior=rename is essential: Graph's default for this call is
+	// "replace", which would silently overwrite any existing file of the same
+	// name in the user's OneDrive root — including files UniDisk never created.
+	endpoint := fmt.Sprintf("%s/me/drive/root:/%s:/content?@microsoft.graph.conflictBehavior=rename",
+		graphBase, url.PathEscape(name))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, r)
 	if err != nil {
 		return "", err

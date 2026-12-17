@@ -73,7 +73,7 @@ func (s *Service) Login(ctx context.Context, email, password string) (*store.Use
 	if errors.Is(err, store.ErrNotFound) {
 		// Compare against a valid dummy hash so the timing matches a real
 		// password check, preventing user enumeration via response time.
-		bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
+		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
 		return nil, "", ErrInvalidCredentials
 	}
 	if err != nil {

@@ -325,7 +325,10 @@ Caddy sets `X-Forwarded-*` automatically, so no UniDisk config is needed.
 
 ## Local development
 
-Requires **Go 1.24+** and **Node 20+**.
+Requires **Go 1.26+**, **Node 22+**, and a **C compiler** (the SQLite driver
+uses cgo: `gcc`/`clang` on Linux and macOS, e.g. MinGW-w64 on Windows). Without
+one the backend still compiles but exits at startup with a
+`go-sqlite3 requires cgo` error.
 
 ```bash
 # Backend (API on :8080)

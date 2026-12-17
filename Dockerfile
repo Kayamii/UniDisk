@@ -1,21 +1,47 @@
 # syntax=docker/dockerfile:1
 
-# --- Stage 1: build the web frontend ---
-FROM node:20-alpine AS web
+# Multi-arch notes: the two build stages run on the BUILD platform and
+# cross-compile for the TARGET platform. Only the small runtime stage runs
+# under emulation. Compiling Go + cgo (go-sqlite3) under QEMU is what made
+# arm64 builds take hours.
+
+# --- Stage 1: build the web frontend (platform-independent output) ---
+FROM --platform=$BUILDPLATFORM node:24-alpine AS web
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-# --- Stage 2: build the Go backend (CGO for go-sqlite3) ---
-FROM golang:1.25-bookworm AS backend
+# --- Stage 2: cross-compile the Go backend (cgo for go-sqlite3) ---
+FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS backend
+ARG TARGETOS
+ARG TARGETARCH
+# Install a C cross-compiler only when the target differs from the build host.
+RUN set -eux; \
+    if [ "$TARGETARCH" = "arm64" ] && [ "$(dpkg --print-architecture)" != "arm64" ]; then \
+        apt-get update; \
+        apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross; \
+        rm -rf /var/lib/apt/lists/*; \
+    elif [ "$TARGETARCH" = "amd64" ] && [ "$(dpkg --print-architecture)" != "amd64" ]; then \
+        apt-get update; \
+        apt-get install -y --no-install-recommends gcc-x86-64-linux-gnu libc6-dev-amd64-cross; \
+        rm -rf /var/lib/apt/lists/*; \
+    fi
 WORKDIR /src
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
-ENV CGO_ENABLED=1
-RUN go build -ldflags="-s -w" -o /out/unidisk ./cmd/unidisk
+# Falls back to the native gcc when not actually cross-compiling.
+RUN set -eux; \
+    case "$TARGETARCH" in \
+        arm64) cc=aarch64-linux-gnu-gcc ;; \
+        amd64) cc=x86_64-linux-gnu-gcc ;; \
+        *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    if ! command -v "$cc" >/dev/null 2>&1; then cc=gcc; fi; \
+    CGO_ENABLED=1 CC="$cc" GOOS="${TARGETOS:-linux}" GOARCH="$TARGETARCH" \
+        go build -trimpath -ldflags="-s -w" -o /out/unidisk ./cmd/unidisk
 
 # --- Stage 3: minimal runtime ---
 FROM debian:bookworm-slim

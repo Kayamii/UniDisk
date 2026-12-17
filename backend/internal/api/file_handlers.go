@@ -29,7 +29,7 @@ var commonMimeTypes = map[string]string{
 	".svg": "image/svg+xml", ".mp4": "video/mp4", ".webm": "video/webm",
 	".mp3": "audio/mpeg", ".wav": "audio/wav", ".doc": "application/msword",
 	".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-	".xls": "application/vnd.ms-excel",
+	".xls":  "application/vnd.ms-excel",
 	".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
 
@@ -57,6 +57,54 @@ func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 		return 0, false
 	}
 	return id, true
+}
+
+// maxNameBytes matches the common filesystem/provider limit for one name.
+const maxNameBytes = 255
+
+// validateName checks a user-supplied file or folder name. Names are single
+// path segments: some providers build object paths or keys from them (e.g.
+// S3's "<prefix>/<name>"), so a separator or ".." could escape the intended
+// location and overwrite an unrelated object.
+func validateName(name string) error {
+	switch {
+	case strings.TrimSpace(name) == "":
+		return errors.New("name required")
+	case len(name) > maxNameBytes:
+		return fmt.Errorf("name must be at most %d bytes", maxNameBytes)
+	case name == "." || name == "..":
+		return errors.New(`name cannot be "." or ".."`)
+	case strings.ContainsAny(name, `/\`):
+		return errors.New("name cannot contain a slash or backslash")
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("name cannot contain control characters")
+		}
+	}
+	return nil
+}
+
+// checkParent verifies that a parent id (nil = root) refers to an existing
+// folder. It writes the error response and returns false if not.
+func (s *Server) checkParent(w http.ResponseWriter, r *http.Request, parent *int64) bool {
+	if parent == nil {
+		return true
+	}
+	p, err := s.store.FileByID(r.Context(), *parent)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusBadRequest, "parent folder not found")
+		return false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not load parent folder")
+		return false
+	}
+	if !p.IsDir {
+		writeError(w, http.StatusBadRequest, "parent is not a folder")
+		return false
+	}
+	return true
 }
 
 // parseParentID reads an optional ?parent= query param. Absent/empty = root.
@@ -117,8 +165,11 @@ func (s *Server) handleCreateFolder(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	if strings.TrimSpace(body.Name) == "" {
-		writeError(w, http.StatusBadRequest, "folder name required")
+	if err := validateName(body.Name); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid folder name: "+err.Error())
+		return
+	}
+	if !s.checkParent(w, r, body.ParentID) {
 		return
 	}
 	f, err := s.store.CreateFile(r.Context(), &store.File{
@@ -151,6 +202,15 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing or invalid X-Filename header")
 		return
 	}
+	if err := validateName(name); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid file name: "+err.Error())
+		return
+	}
+	// Check the destination before streaming anything to a provider, so a bad
+	// parent can't leave an orphaned object behind.
+	if !s.checkParent(w, r, parent) {
+		return
+	}
 
 	size := int64(-1)
 	if r.ContentLength > 0 {
@@ -175,7 +235,10 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInsufficientStorage, "no storage account has enough free space")
 			return
 		}
-		writeError(w, http.StatusBadGateway, "upload failed: "+err.Error())
+		// Provider errors can include upstream response bodies and request
+		// details; keep them in the server log rather than the response.
+		log.Printf("upload %q failed: %v", name, err)
+		writeError(w, http.StatusBadGateway, "upload failed: the storage provider returned an error")
 		return
 	}
 	writeJSON(w, http.StatusCreated, f)
@@ -193,10 +256,11 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "download failed: "+err.Error())
+		log.Printf("download of file %d failed: %v", id, err)
+		writeError(w, http.StatusBadGateway, "download failed: the storage provider returned an error")
 		return
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 
 	// ?inline=1 serves the file for in-browser preview rather than forcing a
 	// save. The bytes are identical; only Content-Disposition differs.
@@ -228,8 +292,8 @@ func (s *Server) handleRenameFile(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	if strings.TrimSpace(body.Name) == "" {
-		writeError(w, http.StatusBadRequest, "name required")
+	if err := validateName(body.Name); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid name: "+err.Error())
 		return
 	}
 	err := s.store.RenameFile(r.Context(), id, body.Name)
