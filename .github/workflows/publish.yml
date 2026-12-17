@@ -7,10 +7,14 @@ name: Publish
 #   release X.Y.Z-rc.N → `:X.Y.Z-rc.N` only, published as a pre-release
 #
 # A release happens when a push to `main` brings a CHANGELOG.md version
-# section that has no tag yet (i.e. a release PR was merged): this workflow
-# creates the tag and the GitHub Release, whose notes are that CHANGELOG
-# section. Pushing a `vX.Y.Z` tag by hand does the same for that tag; either
-# way the release fails if CHANGELOG.md has no notes for the version.
+# section that has no tag yet (i.e. a release PR was merged). This workflow
+# then creates the vX.Y.Z tag on that commit *before* pushing any image, and
+# finally the GitHub Release, whose notes are that CHANGELOG section. It fails
+# before publishing anything if the notes are missing or empty. This is the
+# only way to release: pushing a tag by hand triggers nothing.
+#
+# If a release run fails, re-run it (the tag already marks the version as
+# taken, so a later push to main will not release it again).
 #
 # `:latest` moves only on a stable release, so it always points at a released
 # version; `:main` is the unreleased tip of main.
@@ -23,7 +27,6 @@ name: Publish
 on:
   push:
     branches: [main]
-    tags: ["v*"]
 
 # Never run two publishes for the same ref at once; don't cancel a running
 # publish (a half-pushed multi-arch manifest is worse than a late one).
@@ -54,11 +57,16 @@ jobs:
           fetch-depth: 0 # tags, to tell released versions from pending ones
       - id: v
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            version="${GITHUB_REF_NAME#v}"
-            .github/scripts/release-info.sh notes "$version" >/dev/null
-          else
-            version=$(.github/scripts/release-info.sh pending)
+          version=$(.github/scripts/release-info.sh pending)
+          if [ -z "$version" ]; then
+            # A re-run of a release whose tag this workflow already created
+            # on this very commit is still that release.
+            newest=$(.github/scripts/release-info.sh newest)
+            if [ -n "$newest" ] &&
+               [ "$(git rev-parse -q --verify "refs/tags/v$newest^{commit}" || true)" = "$GITHUB_SHA" ]; then
+              .github/scripts/release-info.sh notes "$newest" >/dev/null
+              version="$newest"
+            fi
           fi
           if [ -n "$version" ]; then
             echo "release=true" >> "$GITHUB_OUTPUT"
@@ -142,6 +150,31 @@ jobs:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      # Claim the version before any image is pushed: create vX.Y.Z on this
+      # commit, or accept it if it already points here (a re-run of this
+      # release). If it points at another commit, a newer run already
+      # released this version — stop, so a stale re-run never overwrites
+      # its images. (A tag pushed with GITHUB_TOKEN starts no workflow run.)
+      - name: Create release tag
+        if: needs.version.outputs.release == 'true'
+        env:
+          TAG: v${{ needs.version.outputs.version }}
+        run: |
+          remote=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          # For an annotated tag, the peeled "^{}" line is the commit.
+          at=$(printf '%s\n' "$remote" | awk -v t="refs/tags/$TAG^{}" '$2 == t { print $1 }')
+          [ -n "$at" ] || at=$(printf '%s\n' "$remote" | awk '{ print $1; exit }')
+          if [ -z "$at" ]; then
+            git tag "$TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/$TAG"
+            echo "Created $TAG at $GITHUB_SHA"
+          elif [ "$at" = "$GITHUB_SHA" ]; then
+            echo "$TAG already points at this commit (re-run); continuing"
+          else
+            echo "::error::$TAG already exists at $at, not at this commit ($GITHUB_SHA). Refusing to overwrite a newer release's images."
+            exit 1
+          fi
+
       - name: Derive image tags
         id: meta
         uses: docker/metadata-action@v6
@@ -215,10 +248,8 @@ jobs:
           } > release-notes.md
           cat release-notes.md
 
-      # Creates the vX.Y.Z tag on this commit when the release came from a
-      # push to main (a tag made with GITHUB_TOKEN starts no new workflow
-      # run, so the release is not built twice). A pre-release is never
-      # marked "latest".
+      # The tag exists already (created above). A re-run updates the same
+      # Release. A pre-release is never marked "latest".
       - name: Create GitHub Release
         if: needs.version.outputs.release == 'true'
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6

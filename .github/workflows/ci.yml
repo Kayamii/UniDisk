@@ -5,7 +5,7 @@ name: CI
 #
 #   Backend · Frontend · Docker image · Release notes
 #
-# Pushes to main and version tags are handled by publish.yml, which re-runs
+# Pushes to main (and so releases) are handled by publish.yml, which re-runs
 # the same checks before publishing an image.
 on:
   pull_request:

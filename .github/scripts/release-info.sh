@@ -10,6 +10,8 @@
 #                                      fails if that version's notes are empty,
 #                                      it is not valid semver, or it is not
 #                                      newer than the latest stable tag
+#   release-info.sh newest             print the newest version in CHANGELOG.md,
+#                                      released or not
 #
 # A release is made by merging a pull request that moves the "Unreleased"
 # entries into a "## [X.Y.Z] — YYYY-MM-DD" section (see CONTRIBUTING.md).
@@ -35,14 +37,16 @@ notes() {
 }
 
 # The newest released version heading in the changelog (not "Unreleased").
+# (Each grep below may legitimately match nothing; under pipefail that must
+# not fail the script.)
 newest() {
-  grep -oE '^## \[[^]]+\]' "$changelog" | sed -E 's/^## \[(.*)\]$/\1/' |
-    grep -v -i '^unreleased$' | head -n1
+  { grep -oE '^## \[[^]]+\]' "$changelog" || true; } | sed -E 's/^## \[(.*)\]$/\1/' |
+    { grep -v -i '^unreleased$' || true; } | head -n1
 }
 
 # Highest stable vX.Y.Z tag, without the "v".
 latest_tag() {
-  git tag --list 'v*' | sed 's/^v//' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' |
+  git tag --list 'v*' | sed 's/^v//' | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true; } |
     sort -t. -k1,1n -k2,2n -k3,3n | tail -n1
 }
 
@@ -56,7 +60,11 @@ a_gt_b() {
 pending() {
   local v last
   v=$(newest)
-  [ -n "$v" ] || return 0
+  if [ -z "$v" ]; then
+    grep -qE '^## \[' "$changelog" ||
+      echo "release-info: warning: no '## [X.Y.Z]' headings in $changelog; nothing to release" >&2
+    return 0
+  fi
   if git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
     return 0 # already released
   fi
@@ -72,5 +80,6 @@ pending() {
 case "${1:-}" in
   notes) [ -n "${2:-}" ] || die "usage: $0 notes VERSION"; notes "$2" ;;
   pending) pending ;;
-  *) die "usage: $0 notes VERSION | pending" ;;
+  newest) newest ;;
+  *) die "usage: $0 notes VERSION | pending | newest" ;;
 esac

@@ -120,7 +120,12 @@ creates the `v1.2.0` tag and a GitHub Release whose notes are that section.
 A version such as `1.2.0-rc.1` is published as a pre-release and does not
 move `:latest`. The **Release notes** check on the pull request shows what
 will be released and fails if the section is empty, is not valid semver, or
-is not newer than the last release. Don't push version tags by hand.
+is not newer than the last release.
+
+This is the only way to release: pushing a tag by hand publishes nothing.
+The tag is created before any image is pushed, so if a release run fails,
+**re-run it** (Actions → Publish → Re-run) before merging anything else; the
+version will not be released again by a later push.
 
 ## Checks
 
