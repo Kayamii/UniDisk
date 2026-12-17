@@ -6,6 +6,8 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-12-17
+
 ### Security
 - OAuth `state` tokens are no longer accepted as session tokens.
 - pCloud network errors no longer include the access token in their message.
@@ -112,4 +114,6 @@ First stable release. 🎉
 - Single container (Go API + React SPA + SQLite). Multi-arch images
   (`linux/amd64`, `linux/arm64`) on GHCR and Docker Hub.
 
+[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.0.0
