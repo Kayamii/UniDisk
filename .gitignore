@@ -24,3 +24,6 @@ data/
 
 # Editor
 .DS_Store
+
+# Local planning notes (release specs); not part of the repository
+specs/

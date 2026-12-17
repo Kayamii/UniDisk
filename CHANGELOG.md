@@ -6,6 +6,11 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- Releases are cut by merging a pull request that moves the Unreleased
+  entries into a version section; the release, its tag and its notes are then
+  created automatically, and the notes are that CHANGELOG section.
+
 ## [1.1.0] — 2026-12-17
 
 ### Security

@@ -3,10 +3,20 @@ name: Publish
 # Build, test, scan, then publish container images.
 #
 #   push to `main`  → `:main`                      (amd64 + arm64)
-#   tag   `vX.Y.Z`  → `:X.Y.Z`, `:X.Y`, `:latest`  (amd64 + arm64) + GitHub Release
-#   tag   `vX.Y.Z-rc.N` → `:X.Y.Z-rc.N` only, published as a pre-release
+#   release X.Y.Z   → `:X.Y.Z`, `:X.Y`, `:latest`  + tag vX.Y.Z + GitHub Release
+#   release X.Y.Z-rc.N → `:X.Y.Z-rc.N` only, published as a pre-release
 #
-# `:latest` moves only on a release tag, so it always points at a released
+# A release happens when a push to `main` brings a CHANGELOG.md version
+# section that has no tag yet (i.e. a release PR was merged). This workflow
+# then creates the vX.Y.Z tag on that commit *before* pushing any image, and
+# finally the GitHub Release, whose notes are that CHANGELOG section. It fails
+# before publishing anything if the notes are missing or empty. This is the
+# only way to release: pushing a tag by hand triggers nothing.
+#
+# If a release run fails, re-run it (the tag already marks the version as
+# taken, so a later push to main will not release it again).
+#
+# `:latest` moves only on a stable release, so it always points at a released
 # version; `:main` is the unreleased tip of main.
 #
 # Images are always pushed to GitHub Container Registry (ghcr.io).
@@ -17,7 +27,6 @@ name: Publish
 on:
   push:
     branches: [main]
-    tags: ["v*"]
 
 # Never run two publishes for the same ref at once; don't cancel a running
 # publish (a half-pushed multi-arch manifest is worse than a late one).
@@ -33,6 +42,44 @@ env:
   NODE_VERSION: "24"
 
 jobs:
+  # Decide whether this run is a release, and of which version.
+  version:
+    name: Release version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.v.outputs.release }}
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # tags, to tell released versions from pending ones
+      - id: v
+        run: |
+          version=$(.github/scripts/release-info.sh pending)
+          if [ -z "$version" ]; then
+            # A re-run of a release whose tag this workflow already created
+            # on this very commit is still that release.
+            newest=$(.github/scripts/release-info.sh newest)
+            if [ -n "$newest" ] &&
+               [ "$(git rev-parse -q --verify "refs/tags/v$newest^{commit}" || true)" = "$GITHUB_SHA" ]; then
+              .github/scripts/release-info.sh notes "$newest" >/dev/null
+              version="$newest"
+            fi
+          fi
+          if [ -n "$version" ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            [[ "$version" == *-* ]] && pre=true || pre=false
+            echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
+            echo "::notice::Releasing v$version (pre-release: $pre)"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "No unreleased version in CHANGELOG.md; publishing :main only."
+          fi
+
   test:
     name: Build & test
     runs-on: ubuntu-latest
@@ -75,7 +122,7 @@ jobs:
 
   publish:
     name: Build, scan & push image
-    needs: test
+    needs: [version, test]
     runs-on: ubuntu-latest
     # Cross-compiled multi-arch builds take minutes; this is a safety net so a
     # stuck build fails fast instead of burning the 6-hour default.
@@ -103,6 +150,31 @@ jobs:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      # Claim the version before any image is pushed: create vX.Y.Z on this
+      # commit, or accept it if it already points here (a re-run of this
+      # release). If it points at another commit, a newer run already
+      # released this version — stop, so a stale re-run never overwrites
+      # its images. (A tag pushed with GITHUB_TOKEN starts no workflow run.)
+      - name: Create release tag
+        if: needs.version.outputs.release == 'true'
+        env:
+          TAG: v${{ needs.version.outputs.version }}
+        run: |
+          remote=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          # For an annotated tag, the peeled "^{}" line is the commit.
+          at=$(printf '%s\n' "$remote" | awk -v t="refs/tags/$TAG^{}" '$2 == t { print $1 }')
+          [ -n "$at" ] || at=$(printf '%s\n' "$remote" | awk '{ print $1; exit }')
+          if [ -z "$at" ]; then
+            git tag "$TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/$TAG"
+            echo "Created $TAG at $GITHUB_SHA"
+          elif [ "$at" = "$GITHUB_SHA" ]; then
+            echo "$TAG already points at this commit (re-run); continuing"
+          else
+            echo "::error::$TAG already exists at $at, not at this commit ($GITHUB_SHA). Refusing to overwrite a newer release's images."
+            exit 1
+          fi
+
       - name: Derive image tags
         id: meta
         uses: docker/metadata-action@v6
@@ -110,14 +182,16 @@ jobs:
           images: |
             ghcr.io/kayamii/unidisk
             name=docker.io/${{ vars.DOCKERHUB_USERNAME }}/unidisk,enable=${{ vars.DOCKERHUB_USERNAME != '' }}
+          # The version comes from the `version` job, so a release made from
+          # a push to main gets the same tags as one made from a tag push.
+          # {{major}}.{{minor}} is skipped for pre-releases by the action.
           tags: |
             type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-          # latest=auto adds :latest only for a stable semver tag (vX.Y.Z):
-          # never on a branch push, never on a pre-release like v1.2.0-rc.1.
+            type=semver,pattern={{version}},value=${{ needs.version.outputs.version }},enable=${{ needs.version.outputs.release == 'true' }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.version.outputs.version }},enable=${{ needs.version.outputs.release == 'true' }}
+            type=raw,value=latest,enable=${{ needs.version.outputs.release == 'true' && needs.version.outputs.prerelease == 'false' }}
           flavor: |
-            latest=auto
+            latest=false
 
       - name: Build and push
         id: build
@@ -154,21 +228,35 @@ jobs:
           sarif_file: trivy-results.sarif
           category: trivy-container
 
-      # On a version tag, publish a GitHub Release with auto-generated notes
-      # and the image references. A pre-release tag (containing "-") is
-      # published as a pre-release and never marked "latest".
+      # Release notes: the version's CHANGELOG section, then the images.
+      - name: Write release notes
+        if: needs.version.outputs.release == 'true'
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+        run: |
+          {
+            .github/scripts/release-info.sh notes "$VERSION"
+            echo
+            echo "### Container images"
+            echo "- \`ghcr.io/kayamii/unidisk:$VERSION\`"
+            if [ -n "$DOCKERHUB_USERNAME" ]; then
+              echo "- \`docker.io/$DOCKERHUB_USERNAME/unidisk:$VERSION\`"
+            fi
+            echo
+            echo "Upgrading? See [docs/UPGRADING.md](https://github.com/Kayamii/UniDisk/blob/v$VERSION/docs/UPGRADING.md)."
+          } > release-notes.md
+          cat release-notes.md
+
+      # The tag exists already (created above). A re-run updates the same
+      # Release. A pre-release is never marked "latest".
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: needs.version.outputs.release == 'true'
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
-          generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          make_latest: ${{ !contains(github.ref_name, '-') }}
-          # Image tags drop the leading "v" (semver), so use the version
-          # metadata-action computed rather than the git tag name.
-          body: |
-            Container images for this release:
-            - `ghcr.io/kayamii/unidisk:${{ steps.meta.outputs.version }}`
-            ${{ vars.DOCKERHUB_USERNAME != '' && format('- `docker.io/{0}/unidisk:{1}`', vars.DOCKERHUB_USERNAME, steps.meta.outputs.version) || '' }}
-
-            See the [CHANGELOG](https://github.com/Kayamii/UniDisk/blob/main/CHANGELOG.md) for details.
+          tag_name: v${{ needs.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: v${{ needs.version.outputs.version }}
+          body_path: release-notes.md
+          prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.version.outputs.prerelease == 'false' }}
