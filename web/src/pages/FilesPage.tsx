@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Upload, FolderPlus, MoreVertical, Download, Pencil, Trash2, ChevronRight,
-  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye,
+  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api, ApiError, type FileNode } from "@/lib/api";
+import { api, ApiError, isDiscovered, isDownloadable, type Account, type FileNode } from "@/lib/api";
+import { formatAgo, providerTitle } from "@/lib/providers";
 import { useAuth } from "@/lib/auth";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { usePrompt } from "@/components/PromptDialog";
@@ -28,6 +29,11 @@ import {
 interface Crumb {
   id: number | null;
   name: string;
+  /** Inside content indexed from a provider (read-only in UniDisk). */
+  discovered?: boolean;
+  accountId?: number;
+  /** When the indexed account was last scanned. */
+  syncedAt?: string;
 }
 interface UploadState {
   name: string;
@@ -37,12 +43,19 @@ interface UploadState {
 }
 type ViewMode = "list" | "grid";
 
+// Folders are fetched in pages so an indexed provider folder with tens of
+// thousands of entries doesn't arrive as one huge response.
+const PAGE_SIZE = 500;
+
 export function FilesPage() {
   const { can } = useAuth();
   const confirm = useConfirm();
   const prompt = usePrompt();
   const [path, setPath] = useState<Crumb[]>([{ id: null, name: "Home" }]);
   const [items, setItems] = useState<FileNode[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [accounts, setAccounts] = useState<Record<number, Account>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [uploads, setUploads] = useState<UploadState[]>([]);
@@ -64,13 +77,37 @@ export function FilesPage() {
     setLoading(true);
     setError(null);
     api
-      .files(current.id)
-      .then(setItems)
+      .files(current.id, { limit: PAGE_SIZE, offset: 0 })
+      .then((page) => {
+        setItems(page);
+        setHasMore(page.length === PAGE_SIZE);
+      })
       .catch((e) => setError(e instanceof ApiError ? e.message : String(e)))
       .finally(() => setLoading(false));
   }, [current.id]);
 
   useEffect(load, [load]);
+
+  async function loadMore() {
+    setLoadingMore(true);
+    try {
+      const page = await api.files(current.id, { limit: PAGE_SIZE, offset: items.length });
+      setItems((prev) => [...prev, ...page]);
+      setHasMore(page.length === PAGE_SIZE);
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : "Could not load more files");
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  // Accounts, to say which provider an indexed item lives in.
+  useEffect(() => {
+    api
+      .accounts()
+      .then((list) => setAccounts(Object.fromEntries(list.map((a) => [a.id, a]))))
+      .catch(() => setAccounts({}));
+  }, []);
 
   // Debounced search across the whole pool.
   useEffect(() => {
@@ -91,7 +128,17 @@ export function FilesPage() {
   }
 
   function openFolder(node: FileNode) {
-    setPath([...path, { id: node.id, name: node.name }]);
+    const discovered = isDiscovered(node);
+    setPath([
+      ...path,
+      {
+        id: node.id,
+        name: node.name,
+        discovered,
+        accountId: discovered ? node.account_id : undefined,
+        syncedAt: discovered ? (node.last_synced_at ?? current.syncedAt) : undefined,
+      },
+    ]);
   }
   function goTo(index: number) {
     setPath(path.slice(0, index + 1));
@@ -123,7 +170,7 @@ export function FilesPage() {
 
   // Drag-and-drop handlers (depth counter avoids flicker over child elements).
   function onDragEnter(e: React.DragEvent) {
-    if (!canUpload) return;
+    if (!canAddHere) return;
     e.preventDefault();
     dragDepth.current += 1;
     if (e.dataTransfer.types.includes("Files")) setDragging(true);
@@ -137,7 +184,7 @@ export function FilesPage() {
     e.preventDefault();
     dragDepth.current = 0;
     setDragging(false);
-    if (!canUpload) return;
+    if (!canAddHere) return;
     const files = Array.from(e.dataTransfer.files);
     if (files.length) uploadFiles(files);
   }
@@ -216,12 +263,22 @@ export function FilesPage() {
   const canUpload = can("files.upload");
   const canDownload = can("files.download");
   const canDelete = can("files.delete");
+  // Indexed provider content mirrors the provider and can't be changed here.
+  const readOnly = !!current.discovered;
+  const canAddHere = canUpload && !readOnly;
+  const sourceAccount = current.accountId != null ? accounts[current.accountId] : undefined;
   const uploading = uploads.length > 0;
   const searching = results !== null;
   const shown = searching ? results! : items;
 
   const rowActions = (node: FileNode) => {
     const dl = downloading[node.id];
+    const discovered = isDiscovered(node);
+    const fetchable = canDownload && isDownloadable(node);
+    const mutable = !discovered;
+    if (!dl && !fetchable && !(mutable && (canUpload || canDelete))) {
+      return null; // nothing this user can do with it
+    }
     if (dl) {
       return (
         <div className="flex items-center justify-end gap-1.5 text-xs text-muted-foreground">
@@ -238,33 +295,33 @@ export function FilesPage() {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {!node.is_dir && canDownload && (
+          {fetchable && (
             <DropdownMenuItem onSelect={() => setPreviewFile(node)}>
               <Eye className="h-4 w-4" />
               View
             </DropdownMenuItem>
           )}
-          {!node.is_dir && canDownload && (
+          {fetchable && (
             <DropdownMenuItem onSelect={() => download(node)}>
               <Download className="h-4 w-4" />
               Download
             </DropdownMenuItem>
           )}
-          {!node.is_dir && canDownload && (
+          {fetchable && (
             <DropdownMenuItem onSelect={() => setShareFile(node)}>
               <Link2 className="h-4 w-4" />
               Share link
             </DropdownMenuItem>
           )}
-          {canUpload && (
+          {mutable && canUpload && (
             <DropdownMenuItem onSelect={() => rename(node)}>
               <Pencil className="h-4 w-4" />
               Rename
             </DropdownMenuItem>
           )}
-          {canDelete && (
+          {mutable && canDelete && (
             <>
-              <DropdownMenuSeparator />
+              {fetchable && <DropdownMenuSeparator />}
               <DropdownMenuItem
                 className="text-destructive focus:text-destructive"
                 onSelect={() => remove(node)}
@@ -283,7 +340,7 @@ export function FilesPage() {
     <div
       className="relative space-y-5"
       onDragEnter={onDragEnter}
-      onDragOver={(e) => canUpload && e.preventDefault()}
+      onDragOver={(e) => canAddHere && e.preventDefault()}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
@@ -359,7 +416,7 @@ export function FilesPage() {
             </Button>
           </div>
 
-          {canUpload && !searching && (
+          {canAddHere && !searching && (
             <>
               <Button variant="outline" size="sm" onClick={newFolder}>
                 <FolderPlus className="h-4 w-4" />
@@ -374,6 +431,15 @@ export function FilesPage() {
           )}
         </div>
       </div>
+
+      {readOnly && !searching && (
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Cloud className="h-3.5 w-3.5" />
+          Indexed from {providerTitle(sourceAccount?.provider)}
+          {sourceAccount ? ` (${sourceAccount.display_name})` : ""} · read-only in UniDisk
+          {current.syncedAt ? ` · last scanned ${formatAgo(current.syncedAt)}` : ""}
+        </p>
+      )}
 
       {error && <p className="text-sm text-destructive">{error}</p>}
 
@@ -402,7 +468,7 @@ export function FilesPage() {
       {loading && !searching ? (
         <LoadingState view={view} />
       ) : shown.length === 0 ? (
-        <EmptyState searching={searching} canUpload={canUpload && !searching} onUpload={() => fileInput.current?.click()} />
+        <EmptyState searching={searching} readOnly={readOnly} canUpload={canAddHere && !searching} onUpload={() => fileInput.current?.click()} />
       ) : view === "grid" ? (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
           {shown.map((node) => {
@@ -414,13 +480,14 @@ export function FilesPage() {
               >
                 <button
                   className="flex flex-col items-center gap-2"
-                  onClick={() => (node.is_dir ? openFolder(node) : canDownload && setPreviewFile(node))}
+                  onClick={() => (node.is_dir ? openFolder(node) : canDownload && isDownloadable(node) && setPreviewFile(node))}
                 >
                   <Icon className={cn("h-10 w-10", tint)} />
                   <span className="line-clamp-2 break-all text-sm font-medium">{node.name}</span>
                   <span className="text-xs text-muted-foreground">
                     {node.is_dir ? "Folder" : formatBytes(node.size_bytes)}
                   </span>
+                  <ItemNote node={node} insideIndex={readOnly && !searching} accounts={accounts} />
                 </button>
                 <div className="absolute right-1 top-1 opacity-0 transition-opacity group-hover:opacity-100">
                   {rowActions(node)}
@@ -448,17 +515,20 @@ export function FilesPage() {
                     <TableCell>
                       <button
                         className="flex items-center gap-2.5 text-left font-medium hover:underline"
-                        onClick={() => (node.is_dir ? openFolder(node) : canDownload && setPreviewFile(node))}
+                        onClick={() => (node.is_dir ? openFolder(node) : canDownload && isDownloadable(node) && setPreviewFile(node))}
                       >
-                        <Icon className={cn("h-4 w-4", tint)} />
-                        {node.name}
+                        <Icon className={cn("h-4 w-4 shrink-0", tint)} />
+                        <span>
+                          {node.name}
+                          <ItemNote node={node} insideIndex={readOnly && !searching} accounts={accounts} block />
+                        </span>
                       </button>
                     </TableCell>
                     <TableCell className="text-muted-foreground">
                       {node.is_dir ? "—" : formatBytes(node.size_bytes)}
                     </TableCell>
                     <TableCell className="text-muted-foreground">
-                      {new Date(node.updated_at).toLocaleString()}
+                      {new Date(node.provider_modified_at ?? node.updated_at).toLocaleString()}
                     </TableCell>
                     <TableCell>{rowActions(node)}</TableCell>
                   </TableRow>
@@ -466,6 +536,15 @@ export function FilesPage() {
               })}
             </TableBody>
           </Table>
+        </div>
+      )}
+
+      {hasMore && !searching && !loading && (
+        <div className="flex justify-center">
+          <Button variant="outline" size="sm" onClick={loadMore} disabled={loadingMore}>
+            {loadingMore && <Loader2 className="h-4 w-4 animate-spin" />}
+            Load more
+          </Button>
         </div>
       )}
 
@@ -502,9 +581,36 @@ function LoadingState({ view }: { view: ViewMode }) {
   );
 }
 
+/**
+ * ItemNote is the quiet second line under an item's name: which provider an
+ * indexed item comes from (when that isn't already clear from the folder
+ * being browsed), and whether it has no downloadable content.
+ */
+function ItemNote({
+  node, insideIndex, accounts, block,
+}: { node: FileNode; insideIndex: boolean; accounts: Record<number, Account>; block?: boolean }) {
+  const notes: string[] = [];
+  if (isDiscovered(node) && !insideIndex) {
+    // Until accounts have loaded, say only that it's indexed.
+    const acct = node.account_id != null ? accounts[node.account_id] : undefined;
+    if (node.parent_id == null && node.is_dir) {
+      notes.push(acct ? `${providerTitle(acct.provider)} · indexed` : "indexed");
+    } else {
+      notes.push(acct ? `in ${providerTitle(acct.provider)}` : "indexed");
+    }
+  }
+  if (!node.is_dir && !isDownloadable(node)) notes.push("no downloadable content");
+  if (notes.length === 0) return null;
+  return (
+    <span className={cn("text-xs font-normal text-muted-foreground", block && "block")}>
+      {notes.join(" · ")}
+    </span>
+  );
+}
+
 function EmptyState({
-  searching, canUpload, onUpload,
-}: { searching: boolean; canUpload: boolean; onUpload: () => void }) {
+  searching, readOnly, canUpload, onUpload,
+}: { searching: boolean; readOnly: boolean; canUpload: boolean; onUpload: () => void }) {
   return (
     <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed py-16 text-center">
       <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted">
@@ -513,7 +619,13 @@ function EmptyState({
       <div>
         <p className="text-sm font-medium">{searching ? "No matching files" : "This folder is empty"}</p>
         <p className="text-sm text-muted-foreground">
-          {searching ? "Try a different search term." : canUpload ? "Drag files here or use the upload button." : "Nothing here yet."}
+          {searching
+            ? "Try a different search term."
+            : readOnly
+              ? "This folder is empty in the provider too."
+              : canUpload
+                ? "Drag files here or use the upload button."
+                : "Nothing here yet."}
         </p>
       </div>
       {canUpload && !searching && (
