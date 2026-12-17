@@ -77,7 +77,11 @@ func (m *TokenManager) ValidateState(tokenStr string) (int64, error) {
 	return id, nil
 }
 
-// Validate parses a token and returns the user id it was issued for.
+// Validate parses a session token and returns the user id it was issued for.
+//
+// Session tokens carry no audience. Any token that does (e.g. an OAuth state
+// token, which travels through the provider's redirect URL) is rejected, so a
+// leaked state token can never be replayed as a login session.
 func (m *TokenManager) Validate(tokenStr string) (int64, error) {
 	claims := &jwt.RegisteredClaims{}
 	_, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (interface{}, error) {
@@ -88,6 +92,9 @@ func (m *TokenManager) Validate(tokenStr string) (int64, error) {
 	})
 	if err != nil {
 		return 0, err
+	}
+	if len(claims.Audience) > 0 {
+		return 0, fmt.Errorf("not a session token")
 	}
 	var id int64
 	if _, err := fmt.Sscanf(claims.Subject, "%d", &id); err != nil {
