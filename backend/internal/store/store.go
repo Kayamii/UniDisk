@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	_ "embed"
 	"fmt"
@@ -19,8 +20,8 @@ type Store struct {
 }
 
 // Open opens (creating parent dirs as needed) the SQLite database at path and
-// applies the embedded schema. The schema uses IF NOT EXISTS, so Open is
-// idempotent and safe to call on every boot.
+// applies the embedded v1.0.0 baseline schema followed by any pending
+// migrations (see migrations.go). Open is idempotent and safe on every boot.
 func Open(path string) (*Store, error) {
 	if dir := filepath.Dir(path); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -39,10 +40,15 @@ func Open(path string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 
 	if _, err := db.Exec(schema); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
-	return &Store{db: db}, nil
+	s := &Store{db: db}
+	if err := s.migrate(context.Background(), path); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate schema: %w", err)
+	}
+	return s, nil
 }
 
 // Close closes the underlying database.

@@ -10,14 +10,16 @@
 // preview of a file uploaded in a previous session falls back gracefully.
 
 import type {
-  Account, APIKey, PresignedURL, Role, Settings, User,
+  Account, APIKey, PresignedURL, Role, Scan, Settings, User,
 } from "../api";
 import {
   seedAccounts, seedApiKeys, seedFiles, seedPresigned, seedRoles,
-  seedSettings, seedUsers, type SeedFile,
+  seedScans, seedSettings, seedUsers, type SeedFile,
 } from "./seed";
 
-const STORAGE_KEY = "unidisk_demo_state_v1";
+// v2: adds discovery (indexed provider content and scans). Bumping the key
+// gives returning visitors the new seed instead of a half-migrated state.
+const STORAGE_KEY = "unidisk_demo_state_v2";
 
 export interface DemoState {
   users: User[];
@@ -26,6 +28,7 @@ export interface DemoState {
   files: SeedFile[];
   apiKeys: APIKey[];
   presigned: PresignedURL[];
+  scans: Scan[];
   settings: Settings;
   /** Highest id handed out so far; new rows take nextId++. */
   nextId: number;
@@ -41,6 +44,7 @@ function freshState(): DemoState {
     files: seedFiles(),
     apiKeys: seedApiKeys(),
     presigned: seedPresigned(),
+    scans: seedScans(),
     settings: seedSettings(),
     nextId: 1000,
     session: null,

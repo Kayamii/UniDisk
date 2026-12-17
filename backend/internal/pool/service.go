@@ -37,6 +37,15 @@ type Service struct {
 	credLocks sync.Map
 }
 
+// ErrReadOnly is returned for operations that would change a discovered
+// node: it mirrors an object UniDisk did not create, and indexing must never
+// modify or delete provider content.
+var ErrReadOnly = errors.New("discovered items are read-only")
+
+// ErrNotDownloadable is returned when the provider object has no byte
+// content to stream (e.g. a native Google Doc).
+var ErrNotDownloadable = errors.New("this item cannot be downloaded from its provider")
+
 // NewService builds the pool service.
 func NewService(s *store.Store, r *provider.Registry, box *crypto.Box) *Service {
 	return &Service{store: s, registry: r, crypto: box}
@@ -101,6 +110,12 @@ func (s *Service) providerFor(ctx context.Context, a *store.Account) (provider.P
 		}
 	}
 	return p, fresh, nil
+}
+
+// ProviderFor is providerFor for callers outside the package (the discovery
+// scanner): it returns the provider and fresh, persisted credentials.
+func (s *Service) ProviderFor(ctx context.Context, a *store.Account) (provider.Provider, map[string]string, error) {
+	return s.providerFor(ctx, a)
 }
 
 func (s *Service) saveCreds(ctx context.Context, accountID int64, creds map[string]string) error {
@@ -192,6 +207,9 @@ func (s *Service) Download(ctx context.Context, fileID int64) (*store.File, io.R
 	if f.AccountID == nil || f.RemoteID == nil {
 		return nil, nil, errors.New("file has no backing storage")
 	}
+	if !f.Downloadable {
+		return nil, nil, ErrNotDownloadable
+	}
 	acct, err := s.store.AccountByID(ctx, *f.AccountID)
 	if err != nil {
 		return nil, nil, err
@@ -209,11 +227,15 @@ func (s *Service) Download(ctx context.Context, fileID int64) (*store.File, io.R
 
 // Delete removes a file's metadata and its bytes from the provider. Folders
 // are deleted metadata-only (their children cascade); the MVP does not yet
-// recurse into provider deletes for folder contents.
+// recurse into provider deletes for folder contents. Discovered nodes are
+// refused: UniDisk never deletes provider content it did not create.
 func (s *Service) Delete(ctx context.Context, fileID int64) error {
 	f, err := s.store.FileByID(ctx, fileID)
 	if err != nil {
 		return err
+	}
+	if f.Discovered() {
+		return ErrReadOnly
 	}
 	if !f.IsDir && f.AccountID != nil && f.RemoteID != nil {
 		if acct, err := s.store.AccountByID(ctx, *f.AccountID); err == nil {

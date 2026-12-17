@@ -135,7 +135,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := s.store.CreateAccount(r.Context(), &store.Account{
+	account, err := s.store.CreateAccount(r.Context(), &store.Account{
 		UserID:          uid,
 		Provider:        name,
 		DisplayName:     result.DisplayName,
@@ -144,10 +144,12 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		QuotaBytes:      result.Usage.QuotaBytes,
 		UsedBytes:       result.Usage.UsedBytes,
 		Priority:        100,
-	}); err != nil {
+	})
+	if err != nil {
 		s.redirectToDashboard(w, r, "error", "save_failed")
 		return
 	}
+	s.scanNewAccount(r.Context(), account.ID, uid)
 
 	s.redirectToDashboard(w, r, "connected", name)
 }

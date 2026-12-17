@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/unidisk/unidisk/internal/pool"
 	"github.com/unidisk/unidisk/internal/store"
 )
 
@@ -58,6 +59,10 @@ func (s *Server) handleCreatePresigned(w http.ResponseWriter, r *http.Request) {
 	}
 	if file.IsDir {
 		writeError(w, http.StatusBadRequest, "presigned links support single files only")
+		return
+	}
+	if !file.Downloadable {
+		writeError(w, http.StatusConflict, pool.ErrNotDownloadable.Error())
 		return
 	}
 
@@ -113,6 +118,7 @@ func (s *Server) handlePublicDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rc.Close()
 
+	setDownloadHeaders(w)
 	w.Header().Set("Content-Type", file.MimeType)
 	w.Header().Set("Content-Disposition",
 		fmt.Sprintf("attachment; filename*=UTF-8''%s", url.PathEscape(file.Name)))

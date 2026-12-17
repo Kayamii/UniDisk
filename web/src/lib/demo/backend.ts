@@ -9,6 +9,7 @@
 
 import { ApiError, type Account, type APIKey, type FileNode, type PresignedURL,
   type Privilege, type ProviderDescriptor, type Role, type User } from "../api";
+import { advanceScans, isDiscoveredNode, latestScans, startScan } from "./discovery";
 import { DEMO_PASSWORD } from "./credentials";
 import { ALL_PRIVILEGES, DEMO_ADMIN, GB } from "./seed";
 import { db, getBlob, nextId, persist, putBlob } from "./store";
@@ -134,6 +135,7 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   const state = db();
   const b = (body ?? {}) as Record<string, never>;
   const send = (v: unknown) => delay(v) as Promise<T>;
+  if (advanceScans(state, nextId)) persist();
 
   // --- Auth ---------------------------------------------------------------
   if (method === "POST" && path === "/api/auth/login") {
@@ -276,9 +278,28 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
 
   const accountId = path.match(/^\/api\/accounts\/(\d+)$/);
   if (method === "DELETE" && accountId) {
-    state.accounts = state.accounts.filter((a) => a.id !== Number(accountId[1]));
+    const id = Number(accountId[1]);
+    state.accounts = state.accounts.filter((a) => a.id !== id);
+    // The account's index goes with it; nothing is deleted in the provider.
+    state.files = state.files.filter((f) => !(isDiscoveredNode(f) && f.account_id === id));
+    state.scans = state.scans.filter((s) => s.account_id !== id);
     persist();
     return send(undefined);
+  }
+
+  // --- Discovery ----------------------------------------------------------
+  if (method === "GET" && path === "/api/scans") return send(latestScans(state.scans));
+
+  const scanAccount = path.match(/^\/api\/accounts\/(\d+)\/scan$/);
+  if (method === "POST" && scanAccount) {
+    const account = state.accounts.find((a) => a.id === Number(scanAccount[1]));
+    if (!account) throw new ApiError(404, "account not found");
+    if (account.status !== "active") {
+      throw new ApiError(409, "the account needs to be reconnected before it can be scanned");
+    }
+    const { scan } = startScan(state, account.id, nextId);
+    persist();
+    return send(scan);
   }
 
   const oauthStart = path.match(/^\/api\/oauth\/([a-z0-9]+)\/start$/);
@@ -314,6 +335,11 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
       .filter((f) => (f.parent_id ?? null) === parent)
       .map(stripBody)
       .sort(sortNodes);
+    if (params.has("limit")) {
+      const limit = Number(params.get("limit"));
+      const offset = Number(params.get("offset") ?? 0);
+      return send(listing.slice(offset, offset + limit));
+    }
     return send(listing);
   }
 
@@ -321,6 +347,7 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     const name = String((b as Record<string, unknown>).name ?? "").trim();
     if (!name) throw new ApiError(400, "name is required");
     const parentId = ((b as Record<string, unknown>).parent_id ?? null) as number | null;
+    assertWritableFolder(parentId);
     if (state.files.some((f) => (f.parent_id ?? null) === parentId && f.name === name)) {
       throw new ApiError(409, "a file with that name already exists here");
     }
@@ -337,6 +364,7 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   if (method === "PUT" && fileId) {
     const file = state.files.find((f) => f.id === Number(fileId[1]));
     if (!file) throw new ApiError(404, "file not found");
+    if (isDiscoveredNode(file)) throw new ApiError(403, READ_ONLY);
     const name = String((b as Record<string, unknown>).name ?? "").trim();
     if (!name) throw new ApiError(400, "name is required");
     file.name = name;
@@ -346,6 +374,8 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   }
   if (method === "DELETE" && fileId) {
     const id = Number(fileId[1]);
+    const target = state.files.find((f) => f.id === id);
+    if (target && isDiscoveredNode(target)) throw new ApiError(403, READ_ONLY);
     const doomed = new Set(collectDescendants(id));
     // Give the freed space back to the accounts that held the bytes.
     for (const f of state.files) {
@@ -444,6 +474,15 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   throw new ApiError(404, `demo backend has no route for ${method} ${path}`);
 }
 
+const READ_ONLY = "this item was discovered in a storage provider and is read-only in UniDisk";
+
+/** assertWritableFolder rejects creating things inside indexed content. */
+function assertWritableFolder(parentId: number | null) {
+  if (parentId == null) return;
+  const parent = db().files.find((f) => f.id === parentId);
+  if (parent && isDiscoveredNode(parent)) throw new ApiError(403, READ_ONLY);
+}
+
 /** addAccount creates and stores a connected account for a provider. */
 function addAccount(provider: string, displayName: string): Account {
   const account: Account = {
@@ -457,6 +496,8 @@ function addAccount(provider: string, displayName: string): Account {
     created_at: now(),
   };
   db().accounts.push(account);
+  // Like the real server, a newly connected account is indexed right away.
+  startScan(db(), account.id, nextId);
   persist();
   return account;
 }
@@ -472,6 +513,12 @@ export function demoUpload(
 ): Promise<FileNode> {
   return new Promise((resolve, reject) => {
     const state = db();
+    try {
+      assertWritableFolder(parent);
+    } catch (e) {
+      reject(e);
+      return;
+    }
     if (state.files.some((f) => (f.parent_id ?? null) === parent && f.name === file.name)) {
       reject(new ApiError(409, "a file with that name already exists here"));
       return;
@@ -534,6 +581,9 @@ export async function demoBlob(id: number): Promise<{ blob: Blob; type: string }
 
   const file = db().files.find((f) => f.id === id);
   if (!file) throw new ApiError(404, "file not found");
+  if (file.downloadable === false) {
+    throw new ApiError(409, "this item cannot be downloaded from its provider");
+  }
 
   if (file.body != null) {
     return { blob: new Blob([file.body], { type: file.mime_type }), type: file.mime_type };

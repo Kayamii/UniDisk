@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"log"
 	"net/http"
 
 	"github.com/unidisk/unidisk/internal/provider"
@@ -82,6 +83,7 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not save account")
 		return
 	}
+	s.scanNewAccount(r.Context(), account.ID, userID(r))
 	writeJSON(w, http.StatusCreated, account)
 }
 
@@ -90,12 +92,18 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Stop indexing first; the account's discovered index is removed with it.
+	s.scanner.Cancel(id)
 	err := s.store.DeleteAccount(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "account not found")
 		return
 	}
 	if err != nil {
+		// The account stays; pick its interrupted scan back up.
+		if rerr := s.scanner.Resume(r.Context()); rerr != nil {
+			log.Printf("resume scans after failed account delete: %v", rerr)
+		}
 		writeError(w, http.StatusInternalServerError, "could not delete account")
 		return
 	}

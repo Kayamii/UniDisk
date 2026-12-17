@@ -11,7 +11,8 @@
     "dev:demo": "cross-env VITE_DEMO=1 VITE_BASE=/ vite",
     "build:demo": "cross-env VITE_DEMO=1 tsc -b && cross-env VITE_DEMO=1 vite build",
     "preview": "vite preview",
-    "screenshots": "node scripts/screenshots.mjs"
+    "screenshots": "node scripts/screenshots.mjs",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.1",

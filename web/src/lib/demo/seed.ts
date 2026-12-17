@@ -2,8 +2,9 @@
 // to make the public demo look like a real, lived-in UniDisk instance.
 
 import type {
-  Account, APIKey, FileNode, PresignedURL, Privilege, Role, Settings, User,
+  Account, APIKey, FileNode, PresignedURL, Privilege, Role, Scan, Settings, User,
 } from "../api";
+import { buildIndex, templateTotals } from "./discovery";
 
 export const GB = 1024 ** 3;
 export const MB = 1024 ** 2;
@@ -127,6 +128,10 @@ export interface SeedFile extends FileNode {
 }
 
 export function seedFiles(): SeedFile[] {
+  return [...seedManagedFiles(), ...seedIndexedFiles()];
+}
+
+function seedManagedFiles(): SeedFile[] {
   const f = (
     id: number, parent_id: number | null, name: string, is_dir: boolean,
     size_bytes: number, mime_type: string, account_id: number | undefined,
@@ -185,4 +190,33 @@ export function seedFiles(): SeedFile[] {
     f(81, 4, "db-2026-08-13.sql.gz", false, 309 * MB, "application/gzip", 5, 2),
     f(82, 4, "db-2026-08-12.sql.gz", false, 311 * MB, "application/gzip", 5, 3),
   ];
+}
+
+// The "Google Drive · personal" account has been scanned: its pre-existing
+// content is indexed and browsable (read-only) under a folder named after it.
+// The Backblaze account's last scan failed, to show what that looks like.
+const INDEXED_ACCOUNT = 1;
+const FAILED_ACCOUNT = 5;
+
+export function seedScans(): Scan[] {
+  const finished = daysAgo(0.05);
+  const totals = templateTotals("googledrive");
+  return [
+    {
+      id: 1, account_id: INDEXED_ACCOUNT, status: "completed", items_seen: totals.items,
+      folders_done: totals.folders, folders_total: totals.folders, created_at: finished, started_at: finished,
+      updated_at: finished, finished_at: finished,
+    },
+    {
+      id: 2, account_id: FAILED_ACCOUNT, status: "failed", items_seen: 0,
+      folders_done: 0, folders_total: 1, error: "the provider is rate-limiting requests; try again later",
+      created_at: daysAgo(1), started_at: daysAgo(1), updated_at: daysAgo(1), finished_at: daysAgo(1),
+    },
+  ];
+}
+
+export function seedIndexedFiles(): SeedFile[] {
+  const account = seedAccounts().find((a) => a.id === INDEXED_ACCOUNT)!;
+  let id = 5000;
+  return buildIndex(account, () => ++id, daysAgo(0.05));
 }

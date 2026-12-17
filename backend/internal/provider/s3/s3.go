@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -141,4 +142,65 @@ func randomPrefix() string {
 	b := make([]byte, 4)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// ListFolder lists one "folder" of the bucket. S3 has no folders, only keys;
+// the conventional "/"-delimited prefixes are presented as folders. folderID
+// is a prefix ending in "/" ("" for the bucket root). Each file's ID is its
+// full key, which is also what Upload returns.
+func (p *Provider) ListFolder(ctx context.Context, creds map[string]string, folderID, pageToken string) ([]provider.RemoteItem, string, error) {
+	if folderID != "" && !strings.HasSuffix(folderID, "/") {
+		return nil, "", fmt.Errorf("invalid s3 folder prefix")
+	}
+	client, bucket, err := p.clientFor(ctx, creds)
+	if err != nil {
+		return nil, "", err
+	}
+	in := &awss3.ListObjectsV2Input{
+		Bucket:    &bucket,
+		Prefix:    aws.String(folderID),
+		Delimiter: aws.String("/"),
+		MaxKeys:   aws.Int32(1000),
+	}
+	if pageToken != "" {
+		in.ContinuationToken = aws.String(pageToken)
+	}
+	out, err := client.ListObjectsV2(ctx, in)
+	if err != nil {
+		return nil, "", fmt.Errorf("list s3 objects: %w", err)
+	}
+
+	items := make([]provider.RemoteItem, 0, len(out.CommonPrefixes)+len(out.Contents))
+	for _, cp := range out.CommonPrefixes {
+		prefix := aws.ToString(cp.Prefix)
+		name := strings.TrimSuffix(strings.TrimPrefix(prefix, folderID), "/")
+		if name == "" {
+			continue // a "//" in a key; nothing to show
+		}
+		items = append(items, provider.RemoteItem{ID: prefix, Name: name, IsDir: true})
+	}
+	for _, obj := range out.Contents {
+		key := aws.ToString(obj.Key)
+		name := strings.TrimPrefix(key, folderID)
+		if name == "" || strings.HasSuffix(key, "/") {
+			continue // the folder's own marker object
+		}
+		it := provider.RemoteItem{
+			ID:           key,
+			Name:         name,
+			Size:         aws.ToInt64(obj.Size),
+			MimeType:     provider.MimeByExtension(name),
+			Downloadable: true,
+		}
+		if obj.LastModified != nil {
+			it.ModifiedAt = *obj.LastModified
+		}
+		items = append(items, it)
+	}
+
+	next := ""
+	if aws.ToBool(out.IsTruncated) {
+		next = aws.ToString(out.NextContinuationToken)
+	}
+	return items, next, nil
 }

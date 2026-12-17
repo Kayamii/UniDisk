@@ -64,12 +64,29 @@ jobs:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           working-directory: backend
 
+      # A real S3-compatible server for the discovery integration test
+      # (internal/provider/s3). Versity's gateway serves a directory as S3;
+      # each subdirectory is a bucket. Throwaway credentials, local only.
+      - name: Start S3-compatible test server
+        run: |
+          mkdir -p "$RUNNER_TEMP/s3/inttest"
+          docker run -d --name s3 -p 127.0.0.1:7070:7070 -v "$RUNNER_TEMP/s3:/data" \
+            -e ROOT_ACCESS_KEY=ci-access-key -e ROOT_SECRET_KEY=ci-secret-key-0123456789 \
+            versity/versitygw:v1.0.16 --port :7070 posix /data
+          for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:7070 && exit 0; sleep 1; done
+          docker logs s3; exit 1
+
       # cgo is required by go-sqlite3 and the race detector. The store-backed
-      # API tests fail (rather than skip) if SQLite is unavailable.
+      # tests fail (rather than skip) if SQLite is unavailable, and the S3
+      # integration test runs because its endpoint is set.
       - name: Test (race detector)
         env:
           CGO_ENABLED: "1"
           UNIDISK_REQUIRE_SQLITE: "1"
+          UNIDISK_TEST_S3_ENDPOINT: http://127.0.0.1:7070
+          UNIDISK_TEST_S3_ACCESS_KEY: ci-access-key
+          UNIDISK_TEST_S3_SECRET_KEY: ci-secret-key-0123456789
+          UNIDISK_TEST_S3_BUCKET: inttest
         run: go test -race -count=1 ./...
 
       - name: Vulnerability scan (govulncheck)
@@ -83,7 +100,7 @@ jobs:
   frontend:
     name: Frontend
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: web
@@ -103,6 +120,28 @@ jobs:
         run: npm run build
       - name: Demo build
         run: npm run build:demo
+      # UI tests (Playwright) against the demo build in dist/.
+      # GitHub's Ubuntu runners already have Chromium's system libraries, so
+      # only the browser is downloaded, and it is cached per Playwright version.
+      - name: Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+      - name: Install Chromium for Playwright
+        run: npx playwright install chromium
+      - name: End-to-end UI tests
+        run: npm run test:e2e
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: web/playwright-report
+          retention-days: 7
 
   docker:
     name: Docker image

@@ -59,6 +59,9 @@ without caring where each file physically lives.
   disk buffering, with live upload speed and download progress.
 - **File manager** — folders, drag-and-drop upload, search, grid/list views,
   rename, delete, and in-app **preview** (images, PDF, video, audio, text/code).
+- **Indexes what's already there** — scan a connected account and the files it
+  already holds appear in the file manager, read-only, next to your uploads.
+  Nothing is downloaded, moved or changed in the provider.
 - **RBAC** — built-in **Admin** and **Viewer** roles plus custom roles with
   granular privileges; admin-managed users with forced first-login password
   change. No open sign-up.
@@ -256,6 +259,42 @@ Define custom roles under **Roles** by ticking privileges:
 `files.view`, `files.upload`, `files.download`, `files.delete`,
 `providers.manage`, `users.manage`, `roles.manage`, `settings.manage`.
 
+### Index files already in your accounts
+Accounts usually hold files from before UniDisk. When you connect an account,
+UniDisk indexes its existing content in the background; **Providers → Scan /
+Rescan** does it again on demand. The content then appears in **Files** under a
+folder named after the account, with the provider's own folder structure.
+
+- **Read-only.** Indexed files can be browsed, searched, previewed, downloaded
+  and shared, but not renamed, moved or deleted from UniDisk, and nothing can be
+  uploaded into an indexed folder. UniDisk never changes provider content it
+  didn't create.
+- **Metadata only.** A scan uses the provider's listing API. It records names,
+  sizes, types and timestamps, and never downloads file contents.
+- **Safe to repeat.** Rescans update the index in place without duplicates. Items
+  deleted in the provider are removed from the index only when a scan completes;
+  a failed scan leaves the index as it was. Files you uploaded through UniDisk are
+  recognised and are not indexed a second time.
+- **Resumable.** A scan interrupted by a restart continues where it stopped.
+- **Who can do what.** Scanning needs `providers.manage`. Indexed files follow the
+  shared pool's rules: anyone with `files.view` sees them, and `files.download`
+  can download them.
+- **Some items have no downloadable content**, e.g. native Google Docs/Sheets and
+  OneNote notebooks. They are listed but marked as such.
+- **What is indexed:** the account's own storage. Google Drive: My Drive (not
+  shared drives or "Shared with me"). OneDrive: shortcuts to other people's
+  items are skipped. S3: the bucket, with `/`-separated prefixes shown as
+  folders.
+![Indexed content in the file manager](docs/screenshots/discovery-indexed.png)
+
+| Indexed accounts at Home | Scan status on Providers |
+| --- | --- |
+| ![Home](docs/screenshots/discovery-home.png) | ![Providers](docs/screenshots/discovery-providers.png) |
+
+- **Not live.** The index reflects the last scan; rescan to pick up changes made
+  outside UniDisk. Downloading an item deleted in the provider since the last
+  scan fails until the next scan removes it.
+
 ### API keys (use UniDisk from your apps)
 Go to **API Keys → New API key**, pick file permissions (you can only grant what
 you hold) and an optional expiry. The key is shown **once** — copy it. Then:
@@ -287,7 +326,7 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `POST` | `/api/auth/login` | Log in, returns a token |
-| `GET` | `/api/files?parent=<id>` | List a folder |
+| `GET` | `/api/files?parent=<id>` | List a folder (optional `&limit=&offset=` paging, max 5000) |
 | `POST` | `/api/files/upload` | Upload (filename in `X-Filename`, body = bytes) |
 | `GET` | `/api/files/{id}/download` | Download (add `?inline=1` to preview) |
 | `GET` | `/api/files/search?q=<term>` | Search files by name |
@@ -295,6 +334,8 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `PUT` / `DELETE` | `/api/files/{id}` | Rename / delete |
 | `POST` | `/api/presigned` | Create a public share link |
 | `GET` | `/api/stats` | Pool capacity overview |
+| `POST` | `/api/accounts/{id}/scan` | Index an account's existing content (`202`; `200` if one is already running) |
+| `GET` | `/api/scans` | Latest scan per account: status, progress, error |
 | `GET` | `/s/{token}` | Public download (no auth) |
 
 ---
@@ -391,6 +432,8 @@ grows immediately, with new uploads landing there automatically.
 backend/   Go API + SQLite metadata store; streams files through to providers
   internal/provider/   one package per provider, implementing a shared interface
   internal/pool/       routing + stream-through orchestration
+  internal/discovery/  background, resumable indexing of existing provider content
+  internal/store/      SQLite metadata + numbered schema migrations
   internal/api/        HTTP handlers, RBAC middleware, OAuth, presigned links
   internal/crypto/     AES-GCM encryption for credentials at rest
 web/       React + TypeScript + Tailwind + shadcn/ui dashboard

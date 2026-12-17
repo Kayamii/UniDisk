@@ -103,6 +103,7 @@ pool, and new uploads start landing there without any migration.
 | --- | --- | --- |
 | File **contents** | Your provider accounts | Never written to UniDisk's disk |
 | File **metadata** (name, size, parent, which account) | SQLite in `/data` | The map from your file tree to provider objects |
+| Index of **existing provider content** | SQLite (`files` with `origin='discovered'`, `scans`) | Metadata only; rebuilt by rescanning |
 | Users, roles, privileges | SQLite | Admin-managed; no open sign-up |
 | Provider credentials & OAuth tokens | SQLite, **AES-256-GCM encrypted** | Key auto-generated and persisted in `/data` |
 | API keys | SQLite, hashed | Shown once at creation |
@@ -110,6 +111,37 @@ pool, and new uploads start landing there without any migration.
 
 Because `/data` holds both the database and the encryption key, it is the one
 thing to back up — and the one thing to protect.
+
+## Indexing existing content (discovery)
+
+Connected accounts usually already contain files. A **scan** indexes them so
+they can be browsed in the same file manager:
+
+- Each provider implements `provider.Lister`: one page of one folder's direct
+  children at a time, using only the provider's listing API.
+- The scanner walks the account **breadth-first**. Each page is committed in a
+  **short transaction**, together with the scan's position: the folder being
+  listed, its page token, and the queue of folders still to list
+  (`scan_queue`). No transaction is held open while a provider is called.
+- Because the position is in the database, a scan interrupted by a restart or
+  crash **resumes** from its last committed page.
+- Pages are retried with backoff. A folder deleted mid-scan is skipped. A scan
+  that still fails is marked `failed` with a short message (details go to the
+  server log), and the existing index is left untouched.
+- Index entries are `files` rows with `origin = 'discovered'`, unique per
+  `(account_id, remote_id)`. That makes rescans idempotent, and objects uploaded
+  through UniDisk (`origin = 'managed'`) are recognised rather than indexed
+  twice.
+- Entries for objects that disappeared from the provider are removed only when
+  a scan **completes**.
+- Discovered nodes are read-only: the API refuses to rename or delete them, or
+  to create anything inside them, and the pool refuses to delete their provider
+  objects even if asked.
+- Provider names and types are untrusted. Names are stripped of control
+  characters and bounded in length. Malformed MIME types are discarded. Every
+  download response carries `nosniff` and a sandboxing CSP.
+
+At most two scans run at a time, one per account.
 
 ## Access control
 

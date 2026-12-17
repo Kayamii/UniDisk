@@ -5,49 +5,15 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"mime"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/unidisk/unidisk/internal/pool"
+	"github.com/unidisk/unidisk/internal/provider"
 	"github.com/unidisk/unidisk/internal/store"
 )
-
-// commonMimeTypes covers frequent extensions so detection doesn't depend on
-// the OS mime database (the slim runtime image lacks entries for some, e.g.
-// .txt). mime.TypeByExtension is consulted first; this is the fallback.
-var commonMimeTypes = map[string]string{
-	".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv",
-	".log": "text/plain", ".html": "text/html", ".css": "text/css",
-	".js": "text/javascript", ".json": "application/json", ".xml": "application/xml",
-	".pdf": "application/pdf", ".zip": "application/zip", ".gz": "application/gzip",
-	".tar": "application/x-tar", ".png": "image/png", ".jpg": "image/jpeg",
-	".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
-	".svg": "image/svg+xml", ".mp4": "video/mp4", ".webm": "video/webm",
-	".mp3": "audio/mpeg", ".wav": "audio/wav", ".doc": "application/msword",
-	".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-	".xls":  "application/vnd.ms-excel",
-	".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-}
-
-// mimeByExtension returns the MIME type for a filename's extension, or "" if
-// unknown. The charset suffix (e.g. "; charset=utf-8") is stripped.
-func mimeByExtension(name string) string {
-	ext := strings.ToLower(filepath.Ext(name))
-	if ext == "" {
-		return ""
-	}
-	if t := mime.TypeByExtension(ext); t != "" {
-		if i := strings.IndexByte(t, ';'); i >= 0 {
-			t = strings.TrimSpace(t[:i])
-		}
-		return t
-	}
-	return commonMimeTypes[ext] // "" if not found
-}
 
 // pathID reads the {id} path value (Go 1.22 routing) and parses it as an int.
 func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
@@ -104,6 +70,64 @@ func (s *Server) checkParent(w http.ResponseWriter, r *http.Request, parent *int
 		writeError(w, http.StatusBadRequest, "parent is not a folder")
 		return false
 	}
+	if p.Discovered() {
+		writeError(w, http.StatusForbidden, readOnlyMessage)
+		return false
+	}
+	return true
+}
+
+// readOnlyMessage explains why discovered items can't be changed.
+const readOnlyMessage = "this item was discovered in a storage provider and is read-only in UniDisk"
+
+// maxListLimit caps an explicit ?limit= on folder listings.
+const maxListLimit = 5000
+
+// parseListWindow reads optional ?limit=&offset= paging. Without limit the
+// whole folder is returned, as in v1.0.0.
+func parseListWindow(r *http.Request) (limit, offset int, ok bool) {
+	q := r.URL.Query()
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > maxListLimit {
+			return 0, 0, false
+		}
+		limit = n
+	}
+	if v := q.Get("offset"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return 0, 0, false
+		}
+		offset = n
+	}
+	return limit, offset, true
+}
+
+// setDownloadHeaders hardens responses that carry file bytes. The content
+// type is stored metadata (from an uploader or a provider), so it must never
+// let a file render as active content on UniDisk's origin.
+func setDownloadHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+}
+
+// checkMutable rejects changes to discovered nodes (403). It writes the
+// error response and returns false if the node can't be changed.
+func (s *Server) checkMutable(w http.ResponseWriter, r *http.Request, id int64) bool {
+	f, err := s.store.FileByID(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "file not found")
+		return false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not load file")
+		return false
+	}
+	if f.Discovered() {
+		writeError(w, http.StatusForbidden, readOnlyMessage)
+		return false
+	}
 	return true
 }
 
@@ -126,7 +150,12 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid parent id")
 		return
 	}
-	files, err := s.store.ListChildren(r.Context(), parent)
+	limit, offset, ok := parseListWindow(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("limit must be 1-%d and offset >= 0", maxListLimit))
+		return
+	}
+	files, err := s.store.ListChildren(r.Context(), parent, limit, offset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not list files")
 		return
@@ -221,7 +250,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	// than the request Content-Type, which clients often omit or set to a
 	// generic value (e.g. application/x-www-form-urlencoded). Fall back to the
 	// request header, then to a generic binary type.
-	mime := mimeByExtension(name)
+	mime := provider.MimeByExtension(name)
 	if mime == "" {
 		mime = r.Header.Get("Content-Type")
 	}
@@ -255,6 +284,10 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "file not found")
 		return
 	}
+	if errors.Is(err, pool.ErrNotDownloadable) {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
 	if err != nil {
 		log.Printf("download of file %d failed: %v", id, err)
 		writeError(w, http.StatusBadGateway, "download failed: the storage provider returned an error")
@@ -268,6 +301,7 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("inline") == "1" {
 		disposition = "inline"
 	}
+	setDownloadHeaders(w)
 	w.Header().Set("Content-Type", f.MimeType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("%s; filename*=UTF-8''%s", disposition, url.PathEscape(f.Name)))
 	if f.SizeBytes > 0 {
@@ -296,6 +330,9 @@ func (s *Server) handleRenameFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid name: "+err.Error())
 		return
 	}
+	if !s.checkMutable(w, r, id) {
+		return
+	}
 	err := s.store.RenameFile(r.Context(), id, body.Name)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "file not found")
@@ -313,9 +350,16 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.checkMutable(w, r, id) {
+		return
+	}
 	err := s.pool.Delete(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "file not found")
+		return
+	}
+	if errors.Is(err, pool.ErrReadOnly) {
+		writeError(w, http.StatusForbidden, readOnlyMessage)
 		return
 	}
 	if err != nil {

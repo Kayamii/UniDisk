@@ -42,6 +42,15 @@ type Account struct {
 	LastCheckedAt   *time.Time `json:"last_checked_at,omitempty"`
 }
 
+// Origin values for File.Origin.
+const (
+	// OriginManaged marks nodes created through UniDisk (uploads, folders).
+	OriginManaged = "managed"
+	// OriginDiscovered marks nodes found in a provider account by a scan.
+	// They mirror the provider and are read-only in UniDisk.
+	OriginDiscovered = "discovered"
+)
+
 // File is a node in the unified pool — either a folder (IsDir) or a file
 // whose bytes live on AccountID under the provider's RemoteID.
 type File struct {
@@ -56,4 +65,42 @@ type File struct {
 	RemoteID  *string   `json:"-"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+
+	Origin string `json:"origin"`
+	// Downloadable is false for provider objects that have no byte content
+	// to stream (e.g. native Google Docs).
+	Downloadable       bool       `json:"downloadable"`
+	RemoteParentID     *string    `json:"-"`
+	ProviderCreatedAt  *time.Time `json:"provider_created_at,omitempty"`
+	ProviderModifiedAt *time.Time `json:"provider_modified_at,omitempty"`
+	DiscoveredAt       *time.Time `json:"discovered_at,omitempty"`
+	LastSyncedAt       *time.Time `json:"last_synced_at,omitempty"`
+}
+
+// Discovered reports whether the node was found in a provider by a scan
+// (and is therefore read-only in UniDisk).
+func (f *File) Discovered() bool { return f.Origin == OriginDiscovered }
+
+// Scan statuses.
+const (
+	ScanQueued    = "queued"
+	ScanRunning   = "running"
+	ScanCompleted = "completed"
+	ScanFailed    = "failed"
+)
+
+// Scan is one discovery pass over a provider account.
+type Scan struct {
+	ID           int64      `json:"id"`
+	AccountID    int64      `json:"account_id"`
+	RequestedBy  *int64     `json:"-"`
+	Status       string     `json:"status"`
+	ItemsSeen    int64      `json:"items_seen"`
+	FoldersDone  int64      `json:"folders_done"`
+	FoldersTotal int64      `json:"folders_total"`
+	Error        *string    `json:"error,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	UpdatedAt    *time.Time `json:"updated_at,omitempty"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
 }

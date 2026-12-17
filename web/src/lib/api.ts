@@ -55,6 +55,38 @@ export interface FileNode {
   account_id?: number;
   created_at: string;
   updated_at: string;
+  /**
+   * "managed": created through UniDisk. "discovered": found in a provider
+   * account by a scan; read-only in UniDisk. Absent means managed.
+   */
+  origin?: "managed" | "discovered";
+  /** False for provider objects with no byte content (e.g. Google Docs). */
+  downloadable?: boolean;
+  provider_created_at?: string;
+  provider_modified_at?: string;
+  discovered_at?: string;
+  /** When a scan last confirmed this item. */
+  last_synced_at?: string;
+}
+
+export const isDiscovered = (f: FileNode) => f.origin === "discovered";
+export const isDownloadable = (f: FileNode) => !f.is_dir && f.downloadable !== false;
+
+export type ScanStatus = "queued" | "running" | "completed" | "failed";
+
+/** One discovery pass over a provider account. */
+export interface Scan {
+  id: number;
+  account_id: number;
+  status: ScanStatus;
+  items_seen: number;
+  folders_done: number;
+  folders_total: number;
+  error?: string;
+  created_at: string;
+  started_at?: string;
+  updated_at?: string;
+  finished_at?: string;
 }
 
 export interface CredentialField {
@@ -225,9 +257,21 @@ export const api = {
       `/api/oauth/${provider}/start${accountId ? `?account=${accountId}` : ""}`,
     ),
 
-  // Files
-  files: (parent?: number | null) =>
-    request<FileNode[]>("GET", `/api/files${parent != null ? `?parent=${parent}` : ""}`),
+  // Discovery: index content that already exists in an account.
+  scans: () => request<Scan[]>("GET", "/api/scans"),
+  startScan: (accountId: number) => request<Scan>("POST", `/api/accounts/${accountId}/scan`),
+
+  // Files. Pass a page to fetch a window of a large folder.
+  files: (parent?: number | null, page?: { limit: number; offset: number }) => {
+    const q = new URLSearchParams();
+    if (parent != null) q.set("parent", String(parent));
+    if (page) {
+      q.set("limit", String(page.limit));
+      q.set("offset", String(page.offset));
+    }
+    const qs = q.toString();
+    return request<FileNode[]>("GET", `/api/files${qs ? `?${qs}` : ""}`);
+  },
   searchFiles: (q: string) =>
     request<FileNode[]>("GET", `/api/files/search?q=${encodeURIComponent(q)}`),
   createFolder: (name: string, parentId: number | null) =>
