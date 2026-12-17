@@ -1,9 +1,12 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 
 	"github.com/unidisk/unidisk/internal/provider"
 	"github.com/unidisk/unidisk/internal/store"
@@ -40,7 +43,32 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "provider does not support OAuth on this instance")
 		return
 	}
-	state, err := s.tokens.IssueState(userID(r))
+	// ?account=<id> re-authorizes an existing account (e.g. after its refresh
+	// token expired) instead of adding a new one, so files stored on it keep
+	// their link to it.
+	var accountID int64
+	if raw := r.URL.Query().Get("account"); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid account id")
+			return
+		}
+		acct, err := s.store.AccountByID(r.Context(), id)
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "account not found")
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not load account")
+			return
+		}
+		if acct.Provider != name {
+			writeError(w, http.StatusBadRequest, "account belongs to a different provider")
+			return
+		}
+		accountID = id
+	}
+	state, err := s.tokens.IssueState(userID(r), accountID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not start OAuth")
 		return
@@ -68,7 +96,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	uid, err := s.tokens.ValidateState(r.URL.Query().Get("state"))
+	uid, reconnectID, err := s.tokens.ValidateState(r.URL.Query().Get("state"))
 	if err != nil {
 		s.redirectToDashboard(w, r, "error", "invalid_state")
 		return
@@ -101,6 +129,12 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		s.redirectToDashboard(w, r, "error", "store_failed")
 		return
 	}
+
+	if reconnectID != 0 {
+		s.finishReconnect(w, r, name, reconnectID, result, credsJSON)
+		return
+	}
+
 	if _, err := s.store.CreateAccount(r.Context(), &store.Account{
 		UserID:          uid,
 		Provider:        name,
@@ -116,6 +150,32 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.redirectToDashboard(w, r, "connected", name)
+}
+
+// finishReconnect stores fresh credentials on an existing account. The user
+// must authorize the SAME provider login the account was created with:
+// otherwise the files recorded against it would point at objects that don't
+// exist in the newly connected account.
+func (s *Server) finishReconnect(w http.ResponseWriter, r *http.Request, providerName string, accountID int64, result provider.VerifyResult, encryptedCreds string) {
+	acct, err := s.store.AccountByID(r.Context(), accountID)
+	if err != nil || acct.Provider != providerName {
+		s.redirectToDashboard(w, r, "error", "account_not_found")
+		return
+	}
+	if !strings.EqualFold(strings.TrimSpace(acct.DisplayName), strings.TrimSpace(result.DisplayName)) {
+		s.redirectToDashboard(w, r, "error", "different_account")
+		return
+	}
+	if err := s.store.UpdateAccountCredentials(r.Context(), accountID, encryptedCreds); err != nil {
+		s.redirectToDashboard(w, r, "error", "save_failed")
+		return
+	}
+	// Also marks the account active again.
+	if err := s.store.UpdateAccountUsage(r.Context(), accountID, result.Usage.QuotaBytes, result.Usage.UsedBytes); err != nil {
+		s.redirectToDashboard(w, r, "error", "save_failed")
+		return
+	}
+	s.redirectToDashboard(w, r, "reconnected", providerName)
 }
 
 // redirectToDashboard sends the browser back to the providers page with a

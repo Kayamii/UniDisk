@@ -42,39 +42,49 @@ func (m *TokenManager) Issue(userID int64) (string, error) {
 	return tok.SignedString(m.secret)
 }
 
+// stateClaims are the claims of an OAuth state token. AccountID is set when
+// the flow re-authorizes an existing account instead of adding a new one.
+type stateClaims struct {
+	jwt.RegisteredClaims
+	AccountID int64 `json:"acct,omitempty"`
+}
+
 // IssueState mints a short-lived token (10 min) used as the OAuth `state`
-// parameter. It binds the connecting user to the round-trip so the unauthen-
-// ticated provider callback can attribute the new account correctly.
-func (m *TokenManager) IssueState(userID int64) (string, error) {
-	claims := jwt.RegisteredClaims{
-		Subject:   fmt.Sprintf("%d", userID),
-		Audience:  jwt.ClaimStrings{"oauth-state"},
-		IssuedAt:  jwt.NewNumericDate(time.Now()),
-		ExpiresAt: jwt.NewNumericDate(time.Now().Add(10 * time.Minute)),
+// parameter. It binds the connecting user — and, for a reconnect, the target
+// account — to the round-trip, so the unauthenticated provider callback knows
+// what to do. accountID is 0 when connecting a new account.
+func (m *TokenManager) IssueState(userID, accountID int64) (string, error) {
+	claims := stateClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   fmt.Sprintf("%d", userID),
+			Audience:  jwt.ClaimStrings{"oauth-state"},
+			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(10 * time.Minute)),
+		},
+		AccountID: accountID,
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return tok.SignedString(m.secret)
 }
 
-// ValidateState parses an OAuth state token and returns its user id. It
-// requires the oauth-state audience so a normal session token can't be
-// replayed here.
-func (m *TokenManager) ValidateState(tokenStr string) (int64, error) {
-	claims := &jwt.RegisteredClaims{}
-	_, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (interface{}, error) {
+// ValidateState parses an OAuth state token and returns its user id and target
+// account id (0 = new account). It requires the oauth-state audience so a
+// normal session token can't be replayed here.
+func (m *TokenManager) ValidateState(tokenStr string) (userID, accountID int64, err error) {
+	claims := &stateClaims{}
+	_, err = jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (interface{}, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method")
 		}
 		return m.secret, nil
 	}, jwt.WithAudience("oauth-state"))
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	var id int64
-	if _, err := fmt.Sscanf(claims.Subject, "%d", &id); err != nil {
-		return 0, fmt.Errorf("invalid subject: %w", err)
+	if _, err := fmt.Sscanf(claims.Subject, "%d", &userID); err != nil {
+		return 0, 0, fmt.Errorf("invalid subject: %w", err)
 	}
-	return id, nil
+	return userID, claims.AccountID, nil
 }
 
 // Validate parses a session token and returns the user id it was issued for.

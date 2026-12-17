@@ -217,9 +217,13 @@ export const api = {
     }),
   deleteAccount: (id: number) => request<void>("DELETE", `/api/accounts/${id}`),
   // Returns the provider consent URL to send the browser to for the
-  // one-click "Connect" flow.
-  oauthStart: (provider: string) =>
-    request<{ url: string }>("GET", `/api/oauth/${provider}/start`),
+  // one-click "Connect" flow. Pass accountId to re-authorize an existing
+  // account (keeps its files linked) instead of adding a new one.
+  oauthStart: (provider: string, accountId?: number) =>
+    request<{ url: string }>(
+      "GET",
+      `/api/oauth/${provider}/start${accountId ? `?account=${accountId}` : ""}`,
+    ),
 
   // Files
   files: (parent?: number | null) =>
