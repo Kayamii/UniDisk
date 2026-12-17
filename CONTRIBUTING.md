@@ -95,8 +95,8 @@ must pass:
 
 | Job              | What it runs                                                                              |
 | ---------------- | ----------------------------------------------------------------------------------------- |
-| **Backend**      | `go mod tidy` diff, `gofmt`, `go build`, `go vet`, golangci-lint, `go test -race`, govulncheck |
-| **Frontend**     | `npm ci`, ESLint, `tsc` type-check, production build, demo build                          |
+| **Backend**      | `go mod tidy` diff, `gofmt`, `go build`, `go vet`, golangci-lint, `go test -race` (incl. an S3 integration test against a real S3-compatible server), govulncheck |
+| **Frontend**     | `npm ci`, ESLint, `tsc` type-check, production build, demo build, Playwright UI tests      |
 | **Docker image** | Multi-arch (amd64 + arm64) image build, no push                                           |
 
 CodeQL runs on PRs too. Pushes to `main` and `v*` tags run
@@ -114,11 +114,24 @@ golangci-lint run ./...    # v2.x — https://golangci-lint.run
 go test -race ./...        # -race and the SQLite tests need cgo
 govulncheck ./...          # go install golang.org/x/vuln/cmd/govulncheck@latest
 
+# Optional: S3 integration test against any S3-compatible server
+UNIDISK_TEST_S3_ENDPOINT=http://127.0.0.1:7070 UNIDISK_TEST_S3_ACCESS_KEY=… \
+UNIDISK_TEST_S3_SECRET_KEY=… UNIDISK_TEST_S3_BUCKET=inttest go test ./internal/provider/s3/
+
 # Frontend
 cd web
 npm run lint
 npm run build              # type-check + production build
+npm run build:demo && npx playwright install chromium && npm run test:e2e
 ```
+
+### Database changes
+
+`backend/internal/store/schema.sql` is the v1.0.0 baseline and must not be
+edited. Add a numbered migration to `backend/internal/store/migrations.go`
+instead, with a test that upgrades a populated older database (see
+`migrations_test.go`). Existing databases are backed up automatically before
+migrating; document user-visible effects in `docs/UPGRADING.md`.
 
 Please match the existing code style, and update docs when behavior changes.
 
@@ -132,8 +145,10 @@ UniDisk providers implement a single interface — see
    browser "Connect" flow). Existing providers are good templates:
    - OAuth flow: `dropbox`, `googledrive`, `onedrive`, `box`, `pcloud`
    - Manual credentials: `s3`
-3. Register it in [`backend/cmd/unidisk/main.go`](backend/cmd/unidisk/main.go).
-4. Add any instance config (OAuth app id/secret) to `internal/config/config.go`
+3. Implement `provider.Lister` so existing content can be indexed. It must be
+   read-only, and a file's id must be the same value `Upload` returns.
+4. Register it in [`backend/cmd/unidisk/main.go`](backend/cmd/unidisk/main.go).
+5. Add any instance config (OAuth app id/secret) to `internal/config/config.go`
    and `docker-compose.yml`.
 
 Uploads must **never overwrite** an existing object at the provider: use the

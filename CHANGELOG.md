@@ -13,6 +13,10 @@ All notable changes to UniDisk are documented here. The format is based on
   client; details are logged server-side.
 - File and folder names are validated (no `/`, `\`, `.`/`..`, control
   characters, max 255 bytes), so a name can't escape its S3 key prefix.
+- File downloads (including public share links) are sent with
+  `X-Content-Type-Options: nosniff` and a sandboxing Content-Security-Policy,
+  so a stored MIME type can never make a file run as active content on
+  UniDisk's origin.
 - Go dependencies updated (x/net, grpc, otel) and the toolchain moved to the
   supported Go 1.26 line; frontend dependencies patched via `npm audit fix`.
 - Frontend: react-router-dom 6 → 7 (open-redirect and ReDoS advisories) and
@@ -20,6 +24,24 @@ All notable changes to UniDisk are documented here. The format is based on
   reports no known vulnerabilities.
 
 ### Added
+- **Indexing of existing provider content (UD-001).** A scan lists what an
+  account already holds, using metadata APIs only, and shows it in the file
+  manager under a folder named after the account. Indexed items are read-only
+  in UniDisk: browse, search, preview, download and share, but no rename,
+  delete or upload into them. Supported for all six providers.
+  - New accounts are scanned automatically. **Providers → Scan / Rescan** runs
+    a scan on demand and shows live progress and errors.
+  - Scans run in the background, retry transient failures, and resume after a
+    restart.
+  - Rescans are idempotent. Objects removed from the provider leave the index
+    only when a scan completes.
+  - Files uploaded through UniDisk are not indexed twice.
+  - New endpoints: `POST /api/accounts/{id}/scan` and `GET /api/scans`
+    (`providers.manage`).
+- `GET /api/files` accepts optional `limit`/`offset` paging. The file manager
+  loads large folders 500 entries at a time.
+- Numbered schema migrations, with an automatic database backup before
+  migrating. See [docs/UPGRADING.md](docs/UPGRADING.md).
 - **Reconnect** for an existing provider account whose authorization expired.
   It re-authorizes the same account, so files stored on it stay linked; the
   sign-in must be the same provider login.
@@ -39,6 +61,11 @@ All notable changes to UniDisk are documented here. The format is based on
   emulation, which had made the arm64 publish exceed the 6-hour CI limit.
 
 ### Changed
+- Names are now unique at the top level too, as they already were inside
+  folders. On upgrade, existing duplicate top-level names get a " (2)" style
+  suffix in UniDisk's metadata only.
+- Disconnecting an account also removes its index of existing content. Nothing
+  is deleted in the provider.
 - `main` is the only long-lived branch; the `dev` branch and `:dev` image are
   retired. See CONTRIBUTING.md for branch naming.
 - CI now also runs gofmt, golangci-lint, the race detector, store-backed API
