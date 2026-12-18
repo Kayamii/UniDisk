@@ -19,12 +19,21 @@
     --muted-foreground: 0 0% 63.9%;
     --accent: 0 0% 14.9%;
     --accent-foreground: 0 0% 98%;
-    --destructive: 0 62.8% 30.6%;
+    --destructive: 0 84.2% 60.2%; /* readable as text on the dark surface (~5:1) */
     --destructive-foreground: 0 0% 98%;
     --border: 0 0% 14.9%;
     --input: 0 0% 14.9%;
     --ring: 0 0% 83.1%;
     --radius: 0.5rem;
+
+    /* Brand accent (the logo's lids) and fill-state colours for capacity
+       bars. Warning/critical are fixed status steps and always ship with an
+       icon and a label, never colour alone. */
+    --brand: 188 86% 53%; /* cyan-400 */
+    --warning: 41 96% 54%; /* #fab219 */
+    --critical: 0 61% 52%; /* #d03b3b */
+
+    --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .light {
@@ -47,6 +56,7 @@
     --border: 0 0% 89.8%;
     --input: 0 0% 89.8%;
     --ring: 0 0% 3.9%;
+    --brand: 192 91% 36%; /* cyan-600 */
   }
 }
 
@@ -59,6 +69,17 @@
     font-feature-settings: "rlig" 1, "calt" 1;
     -webkit-font-smoothing: antialiased;
   }
+  ::selection {
+    background: hsl(var(--brand) / 0.3);
+  }
+  input, textarea {
+    caret-color: hsl(var(--brand));
+  }
+  /* Thin scrollbars in the palette instead of the platform default. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--muted-foreground) / 0.35) transparent;
+  }
 }
 
 /* Subtle page-content fade/slide so route changes feel intentional. */
@@ -67,5 +88,59 @@
   to   { opacity: 1; transform: translateY(0); }
 }
 .animate-page-in {
-  animation: page-in 0.2s ease-out;
+  animation: page-in 0.24s var(--ease-out);
+}
+
+/* Rows of a freshly opened folder settle in, top first. The delay is capped
+   (see FilesPage) so a long folder never makes anyone wait. */
+@keyframes row-in {
+  from { opacity: 0; transform: translateY(3px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.animate-row-in {
+  animation: row-in 0.22s var(--ease-out) both;
+}
+
+/* A capacity segment fills from the left, like a disk filling up. */
+@keyframes fill-in {
+  from { transform: scaleX(0); }
+  to   { transform: scaleX(1); }
+}
+.animate-fill-in {
+  transform-origin: left;
+  animation: fill-in 0.7s var(--ease-out) both;
+}
+
+/* Indeterminate progress: a short highlight sweeping the track while a
+   transfer hasn't reported any bytes yet. */
+@keyframes sweep {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(250%); }
+}
+.animate-sweep {
+  animation: sweep 1.1s ease-in-out infinite;
+}
+
+/* Reduced motion: no travel or scaling; state changes still show, as
+   colour and opacity, and loading indicators still say something is
+   happening. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-page-in,
+  .animate-row-in {
+    animation-name: fade;
+  }
+  .animate-fill-in {
+    animation: none;
+  }
+  .animate-sweep {
+    animation-duration: 2.4s;
+  }
+  [data-state="open"], [data-state="closed"] {
+    --tw-enter-scale: 1 !important;
+    --tw-exit-scale: 1 !important;
+  }
+}
+@keyframes fade {
+  from { opacity: 0; }
+  to   { opacity: 1; }
 }

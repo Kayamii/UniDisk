@@ -38,6 +38,12 @@ export default {
           DEFAULT: "hsl(var(--card))",
           foreground: "hsl(var(--card-foreground))",
         },
+        brand: "hsl(var(--brand))",
+        warning: "hsl(var(--warning))",
+        critical: "hsl(var(--critical))",
+      },
+      transitionTimingFunction: {
+        out: "var(--ease-out)",
       },
       borderRadius: {
         lg: "var(--radius)",

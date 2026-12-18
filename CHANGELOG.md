@@ -6,6 +6,25 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- The Storage Pool bar now shows the pool as its accounts side by side, each
+  as wide as its quota and filled as far as it's used. Accounts above the
+  routing threshold or almost full are marked in colour with an icon and a
+  label, and each account's bar shows where the threshold is. Pointing at an
+  account highlights it in both the bar and the list.
+- Motion and feedback across the app: the sidebar highlight slides to the
+  current page, folders' rows settle in when opened, dialogs and menus open
+  from where they belong, buttons respond to presses, and an upload shows
+  activity before its first bytes arrive. All of it is reduced when the
+  system asks for reduced motion.
+- Provider names are shown as "Google Drive", "S3", … instead of internal ids,
+  and file dates are shorter ("14 Dec 2026", "Today, 14:05"; the full time is
+  on hover).
+
+### Fixed
+- Destructive actions and error messages are readable in the dark theme
+  (their red was too dark against the background).
+
 ## [1.1.1] — 2026-12-18
 
 Upgrading from 1.1.0 needs no migration. If UniDisk runs behind a reverse
