@@ -3,13 +3,17 @@
 package box
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -156,11 +160,195 @@ func (p *Provider) Usage(ctx context.Context, creds map[string]string) (provider
 	return provider.Usage{QuotaBytes: me.SpaceAmount, UsedBytes: me.SpaceUsed}, nil
 }
 
-func (p *Provider) Upload(ctx context.Context, creds map[string]string, name string, _ int64, r io.Reader) (string, error) {
+// Box's single upload takes at most 50 MB; above that, files go through a
+// chunked upload session (which Box accepts from 20 MB and which needs the
+// total size up front). Variable so tests can use small sizes.
+var simpleMax int64 = 48 << 20
+
+func (p *Provider) Upload(ctx context.Context, creds map[string]string, name string, size int64, r io.Reader) (string, error) {
 	c, err := p.client(ctx, creds)
 	if err != nil {
 		return "", err
 	}
+	if size > simpleMax {
+		return sessionUpload(ctx, c, name, size, r)
+	}
+	if size < 0 {
+		buf := make([]byte, simpleMax+1)
+		n, eof, err := provider.ReadChunk(r, buf)
+		if err != nil {
+			return "", err
+		}
+		if !eof {
+			return "", provider.ErrSizeRequired
+		}
+		r = bytes.NewReader(buf[:n])
+	}
+	return simpleUpload(ctx, c, name, r)
+}
+
+// sessionUpload sends r (exactly size bytes) through a Box chunked upload
+// session: parts of the size Box chooses, each with its SHA-1, then a commit
+// with the whole file's SHA-1. One part is held in memory.
+func sessionUpload(ctx context.Context, c *http.Client, name string, size int64, r io.Reader) (string, error) {
+	var sess struct {
+		ID        string `json:"id"`
+		PartSize  int64  `json:"part_size"`
+		Endpoints struct {
+			UploadPart string `json:"upload_part"`
+			Commit     string `json:"commit"`
+			Abort      string `json:"abort"`
+		} `json:"session_endpoints"`
+	}
+	body, _ := json.Marshal(map[string]any{"folder_id": "0", "file_size": size, "file_name": name})
+	if err := doJSON(ctx, c, http.MethodPost, uploadBase+"/files/upload_sessions", nil, body, &sess); err != nil {
+		return "", fmt.Errorf("start box upload session: %w", err)
+	}
+	// The endpoints get the account's bearer token: only accept Box's own.
+	for _, u := range []string{sess.Endpoints.UploadPart, sess.Endpoints.Commit, sess.Endpoints.Abort} {
+		if !strings.HasPrefix(u, uploadBase+"/") {
+			return "", fmt.Errorf("box returned an unexpected upload session endpoint")
+		}
+	}
+	if sess.PartSize <= 0 || sess.PartSize > 256<<20 {
+		return "", fmt.Errorf("box returned an invalid part size %d", sess.PartSize)
+	}
+	done := false
+	defer func() {
+		if !done {
+			abortCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			_ = doJSON(abortCtx, c, http.MethodDelete, sess.Endpoints.Abort, nil, nil, nil)
+		}
+	}()
+
+	whole := sha1.New()
+	buf := make([]byte, sess.PartSize)
+	var parts []json.RawMessage
+	for off := int64(0); off < size; {
+		n := int(min(sess.PartSize, size-off))
+		if _, err := io.ReadFull(r, buf[:n]); err != nil {
+			return "", fmt.Errorf("read upload body at byte %d of %d: %w", off, size, err)
+		}
+		whole.Write(buf[:n])
+		sum := sha1.Sum(buf[:n])
+		headers := map[string]string{
+			"Digest":        "sha=" + base64.StdEncoding.EncodeToString(sum[:]),
+			"Content-Range": fmt.Sprintf("bytes %d-%d/%d", off, off+int64(n)-1, size),
+			"Content-Type":  "application/octet-stream",
+		}
+		var res struct {
+			Part json.RawMessage `json:"part"`
+		}
+		// Re-sending an identical part is idempotent in Box.
+		err := provider.RetryChunk(ctx, func() error {
+			return doJSON(ctx, c, http.MethodPut, sess.Endpoints.UploadPart, headers, buf[:n], &res)
+		}, nil)
+		if err != nil {
+			return "", fmt.Errorf("upload to box at byte %d of %d: %w", off, size, err)
+		}
+		parts = append(parts, res.Part)
+		off += int64(n)
+	}
+
+	commit, _ := json.Marshal(map[string]any{"parts": parts})
+	headers := map[string]string{"Digest": "sha=" + base64.StdEncoding.EncodeToString(whole.Sum(nil))}
+	for attempt := 1; ; attempt++ {
+		var out struct {
+			Entries []struct {
+				ID string `json:"id"`
+			} `json:"entries"`
+		}
+		busy, retryAfter, err := commitSession(ctx, c, sess.Endpoints.Commit, headers, commit, &out)
+		if err != nil {
+			return "", fmt.Errorf("commit box upload: %w", err)
+		}
+		if !busy {
+			if len(out.Entries) == 0 {
+				return "", fmt.Errorf("box upload returned no file id")
+			}
+			done = true
+			return out.Entries[0].ID, nil
+		}
+		// 202: Box is still assembling the parts.
+		if attempt >= 30 {
+			return "", fmt.Errorf("commit box upload: still processing after %d attempts", attempt)
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(retryAfter):
+		}
+	}
+}
+
+// commitSession posts the commit. busy is true when Box answers 202 (parts
+// still being processed); the caller waits retryAfter and commits again.
+func commitSession(ctx context.Context, c *http.Client, endpoint string, headers map[string]string, body []byte, out any) (busy bool, retryAfter time.Duration, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return false, 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return false, 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusAccepted {
+		wait := 2 * time.Second
+		if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 && s <= 60 {
+			wait = time.Duration(s) * time.Second
+		}
+		return true, commitWait(wait), nil
+	}
+	if resp.StatusCode/100 != 2 {
+		return false, 0, provider.ResponseError(resp)
+	}
+	return false, 0, json.NewDecoder(resp.Body).Decode(out)
+}
+
+// commitWait maps Box's requested wait; tests replace it.
+var commitWait = func(d time.Duration) time.Duration { return d }
+
+// doJSON sends body (raw bytes, may be nil) with headers and decodes a JSON
+// response into out (if non-nil). Non-2xx → *provider.StatusError.
+func doJSON(ctx context.Context, c *http.Client, method, endpoint string, headers map[string]string, body []byte, out any) error {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, rd)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.ContentLength = int64(len(body))
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return provider.ResponseError(resp)
+	}
+	if out == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// simpleUpload is Box's single multipart upload (up to 50 MB).
+func simpleUpload(ctx context.Context, c *http.Client, name string, r io.Reader) (string, error) {
 	// Box upload is multipart: an "attributes" JSON part (name + parent) then
 	// the file part. We pipe so the body streams rather than buffering.
 	pr, pw := io.Pipe()

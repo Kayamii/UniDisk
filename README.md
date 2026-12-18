@@ -311,6 +311,13 @@ curl "https://your-unidisk/api/files/123/download" \
   -H "X-API-Key: udk_xxxxxxxx" -o logo.png
 ```
 
+Uploads stream through UniDisk to the provider without being stored on the
+server. Large files use the providers' chunked upload sessions (OneDrive above
+4 MB, Dropbox above 8 MB, Box above 48 MB), so their single-request limits
+(250 MB, 150 MB and 50 MB) don't apply. Send a `Content-Length` (curl does
+with `--data-binary @file`): without one, uploads to OneDrive or Box that are
+too large for a single request are refused with `411 Length Required`.
+
 ### Presigned share links
 From a file's menu → **Share link**, choose an expiry, and get a public URL like
 `https://your-unidisk/s/<token>` that anyone can download from — no login. Revoke
