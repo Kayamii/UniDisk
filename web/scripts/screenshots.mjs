@@ -137,8 +137,9 @@ async function main() {
     // 6. Storage pool — the aggregation story in one screen. Captured tall so
     // every connected account is visible.
     await page.getByRole("link", { name: "Storage Pool" }).click();
-    await page.getByText("Total capacity").waitFor();
+    await page.getByText(/used of/).waitFor();
     await page.setViewportSize({ width: VIEWPORT.width, height: 1250 });
+    await page.waitForTimeout(1200); // let the capacity bars finish filling
     await shot(page, "pool");
     await page.setViewportSize(VIEWPORT);
 

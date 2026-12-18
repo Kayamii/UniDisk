@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { NavLink } from "react-router";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { NavLink, useLocation } from "react-router";
 import { Files, HardDrive, Plug, Users, Shield, KeyRound, KeySquare, Moon, Sun, LogOut } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/lib/auth";
@@ -27,10 +27,37 @@ function useTheme() {
   return { light, toggle: () => setLight((v) => !v) };
 }
 
+/**
+ * useNavPill measures the active nav link so a single highlight can slide
+ * between items. It doesn't animate on first paint (nothing to slide from),
+ * and fades out when the current page isn't in the list (e.g. /account).
+ */
+function useNavPill(pathname: string, count: number) {
+  const ref = useRef<HTMLElement>(null);
+  const [pill, setPill] = useState({ top: 0, height: 0, visible: false, animate: false });
+  useLayoutEffect(() => {
+    const measure = () => {
+      const nav = ref.current;
+      const active = nav?.querySelector<HTMLElement>('a[aria-current="page"]');
+      setPill((p) =>
+        active
+          ? { top: active.offsetTop, height: active.offsetHeight, visible: true, animate: p.visible }
+          : { ...p, visible: false, animate: true }
+      );
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [pathname, count]);
+  return { ref, ...pill };
+}
+
 export function AppLayout({ children }: { children: ReactNode }) {
   const { user, logout, can } = useAuth();
   const { light, toggle } = useTheme();
   const visibleNav = nav.filter((item) => can(item.priv));
+  const pill = useNavPill(useLocation().pathname, visibleNav.length);
+  const navRef = pill.ref;
 
   return (
     <div className="flex h-screen overflow-hidden bg-background">
@@ -40,7 +67,16 @@ export function AppLayout({ children }: { children: ReactNode }) {
           <span className="text-base font-semibold tracking-tight">UniDisk</span>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3">
+        <nav ref={navRef} className="relative flex-1 space-y-1 p-3">
+          {/* One highlight that slides to the active item. */}
+          <span
+            aria-hidden
+            className={cn(
+              "absolute inset-x-3 top-0 rounded-md bg-accent",
+              pill.animate && "transition-[transform,height,opacity] duration-300 ease-out",
+            )}
+            style={{ transform: `translateY(${pill.top}px)`, height: pill.height, opacity: pill.visible ? 1 : 0 }}
+          />
           {visibleNav.map((item) => (
             <NavLink
               key={item.to}
@@ -48,15 +84,24 @@ export function AppLayout({ children }: { children: ReactNode }) {
               end={item.end}
               className={({ isActive }) =>
                 cn(
-                  "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+                  "group relative flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors duration-150",
                   isActive
-                    ? "bg-accent text-accent-foreground"
-                    : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+                    ? "text-accent-foreground"
+                    : "text-muted-foreground hover:bg-accent/40 hover:text-foreground"
                 )
               }
             >
-              <item.icon className="h-4 w-4" />
-              {item.label}
+              {({ isActive }) => (
+                <>
+                  <item.icon
+                    className={cn(
+                      "h-4 w-4 transition-colors duration-150",
+                      isActive && "text-brand",
+                    )}
+                  />
+                  {item.label}
+                </>
+              )}
             </NavLink>
           ))}
         </nav>
