@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/unidisk/unidisk/internal/auth"
 	"github.com/unidisk/unidisk/internal/store"
@@ -23,15 +24,21 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
+	guard := s.guardFor(r, body.Email)
+	if guard.refuse(w) {
+		return
+	}
 	user, token, err := s.auth.Login(r.Context(), body.Email, body.Password)
 	switch {
 	case errors.Is(err, auth.ErrInvalidCredentials):
+		guard.failed()
 		writeError(w, http.StatusUnauthorized, "invalid email or password")
 		return
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "login failed")
 		return
 	}
+	guard.succeeded()
 	writeJSON(w, http.StatusOK, authResponse{Token: token, User: user})
 }
 
@@ -54,9 +61,15 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
+	// A stolen session must not become a way to guess the password.
+	guard := s.guardFor(r, "user:"+strconv.FormatInt(userID(r), 10))
+	if guard.refuse(w) {
+		return
+	}
 	err := s.auth.ChangePassword(r.Context(), userID(r), body.CurrentPassword, body.NewPassword)
 	switch {
 	case errors.Is(err, auth.ErrInvalidCredentials):
+		guard.failed()
 		writeError(w, http.StatusBadRequest, "current password is incorrect")
 		return
 	case errors.Is(err, auth.ErrWeakInput):
@@ -66,5 +79,6 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not change password")
 		return
 	}
+	guard.succeeded()
 	w.WriteHeader(http.StatusNoContent)
 }

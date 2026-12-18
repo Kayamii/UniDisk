@@ -6,6 +6,13 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+- Repeated failed sign-ins (and wrong current passwords when changing the
+  password) are throttled per client and account: after 5 failures in 15
+  minutes further attempts get `429 Too Many Requests` with `Retry-After`.
+  Behind a reverse proxy, set the new `UNIDISK_TRUSTED_PROXIES` so clients
+  are told apart.
+
 ### Changed
 - Releases are cut by merging a pull request that moves the Unreleased
   entries into a version section; the release, its tag and its notes are then

@@ -4,6 +4,7 @@ package api
 
 import (
 	"net/http"
+	"net/netip"
 
 	"github.com/unidisk/unidisk/internal/auth"
 	"github.com/unidisk/unidisk/internal/crypto"
@@ -23,12 +24,17 @@ type Server struct {
 	scanner   *discovery.Scanner
 	crypto    *crypto.Box
 	publicURL string
+
+	// Brute-force protection for password checks (ratelimit.go).
+	limiter        *failLimiter
+	trustedProxies []netip.Prefix
 }
 
 // NewServer builds the API server. publicURL is the externally reachable base
 // URL, used to construct OAuth redirect URIs.
 func NewServer(s *store.Store, a *auth.Service, tm *auth.TokenManager, reg *provider.Registry, p *pool.Service, sc *discovery.Scanner, box *crypto.Box, publicURL string) *Server {
-	return &Server{store: s, auth: a, tokens: tm, registry: reg, pool: p, scanner: sc, crypto: box, publicURL: publicURL}
+	return &Server{store: s, auth: a, tokens: tm, registry: reg, pool: p, scanner: sc, crypto: box, publicURL: publicURL,
+		limiter: newFailLimiter()}
 }
 
 // Handler returns the fully-routed HTTP handler, wrapped in CORS. The optional

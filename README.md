@@ -207,6 +207,7 @@ Everything is optional except the bootstrap admin on first run.
 | `UNIDISK_JWT_SECRET` | random each boot | Signs session tokens. **Set a fixed value in production** or users are logged out on restart. |
 | `UNIDISK_ENCRYPTION_KEY` | auto-generated, persisted | Encrypts provider credentials at rest. Leave empty to auto-manage. |
 | `UNIDISK_PUBLIC_URL` | auto-detected | Force a fixed base URL for share links / OAuth redirects. Empty = detect from the request (works by IP, DNS, or behind a proxy). |
+| `UNIDISK_TRUSTED_PROXIES` | empty | Reverse proxies (IPs or CIDR ranges, comma-separated) whose `X-Forwarded-For` identifies the client, for throttling failed sign-ins. Set it behind a proxy, e.g. `172.16.0.0/12` for a Docker network. |
 | `UNIDISK_ADDR` | `:8080` | Listen address inside the container. |
 | `UNIDISK_DATA_DIR` | `/data` | Where the SQLite DB and key file live (mount a volume here). |
 | Provider OAuth apps | — | See [Adding providers](#adding-providers). |

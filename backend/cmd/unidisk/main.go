@@ -84,6 +84,11 @@ func main() {
 	}
 
 	srv := api.NewServer(st, authSvc, tokens, registry, poolSvc, scanner, cryptoBox, cfg.PublicURL)
+	trusted, err := api.ParseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		log.Fatalf("config: %v", err)
+	}
+	srv.SetTrustedProxies(trusted)
 	handler := srv.Handler(spaHandler())
 
 	httpServer := &http.Server{
