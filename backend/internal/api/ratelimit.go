@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -13,15 +14,21 @@ import (
 
 // Brute-force protection for password checks (sign-in, change password).
 //
-// Failures are counted per (client IP, account) and per client IP over a
-// fixed window. Once a key reaches its limit, further attempts are refused
-// with 429 until the window ends — even with the right password, so a
-// guesser can't tell when they hit it. A success clears that account's
-// counter for the IP (not the IP-wide one).
+// Attempts are counted per (client, account) and per client over a fixed
+// window that starts at a key's first counted attempt (so up to about twice
+// the limit can land around a window boundary). An attempt is counted when
+// it is admitted — check and count happen under one lock, so a burst of
+// concurrent guesses can't all slip past the check — and a success takes it
+// back: the account counter is cleared and the client's is decremented.
+// Once a key reaches its limit, attempts are refused with 429 until the
+// window ends, even with the right password, so a guesser can't tell.
+//
+// A "client" is an IPv4 address or an IPv6 /64 (one host usually controls a
+// whole /64, so per-address keys would be trivial to rotate).
 const (
 	failWindow       = 15 * time.Minute
-	maxFailsPerKey   = 5  // per (IP, account)
-	maxFailsPerIP    = 30 // per IP, across accounts
+	maxFailsPerKey   = 5  // per (client, account), and per user for change-password
+	maxFailsPerIP    = 30 // per client, across accounts
 	maxTrackedKeys   = 100_000
 	retryAfterHeader = "Retry-After"
 )
@@ -36,14 +43,17 @@ type failLimiter struct {
 	now       func() time.Time
 	keys      map[string]*failCount
 	lastPurge time.Time
+	lastFull  time.Time // last "table full" log line
 }
 
 func newFailLimiter() *failLimiter {
 	return &failLimiter{now: time.Now, keys: map[string]*failCount{}}
 }
 
-// blocked reports whether any of keys is over its limit, and for how long.
-func (l *failLimiter) blocked(keys map[string]int) (bool, time.Duration) {
+// admit checks every key against its limit and, if none is over, counts
+// the attempt against all of them — atomically. It returns how long to wait
+// when refused.
+func (l *failLimiter) admit(keys map[string]int) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
@@ -53,15 +63,10 @@ func (l *failLimiter) blocked(keys map[string]int) (bool, time.Duration) {
 			wait = max(wait, c.reset.Sub(now))
 		}
 	}
-	return wait > 0, wait
-}
-
-// fail records a failed attempt against every key.
-func (l *failLimiter) fail(keys ...string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := l.now()
-	for _, k := range keys {
+	if wait > 0 {
+		return false, wait
+	}
+	for k := range keys {
 		c := l.keys[k]
 		if c == nil || !now.Before(c.reset) {
 			if c == nil && len(l.keys) >= maxTrackedKeys {
@@ -72,9 +77,13 @@ func (l *failLimiter) fail(keys ...string) {
 					l.lastPurge = now
 				}
 				if len(l.keys) >= maxTrackedKeys {
-					// Bounded memory under a wide attack: stop tracking new
-					// keys rather than grow without limit. Existing keys
-					// (and the per-IP ones already tracked) still apply.
+					// Bounded memory: new keys go untracked until expired
+					// ones can be purged (existing keys still apply).
+					// Refusing instead would lock out every new client.
+					if now.Sub(l.lastFull) >= time.Minute {
+						log.Printf("security: sign-in throttling table is full (%d keys); new clients are not being counted", len(l.keys))
+						l.lastFull = now
+					}
 					continue
 				}
 			}
@@ -83,13 +92,18 @@ func (l *failLimiter) fail(keys ...string) {
 		}
 		c.n++
 	}
+	return true, 0
 }
 
-// clear forgets a key (after a successful attempt).
-func (l *failLimiter) clear(key string) {
+// succeeded takes back an admitted attempt: the account key is forgotten,
+// and the client key loses the attempt that admit counted.
+func (l *failLimiter) succeeded(accountKey, clientKey string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.keys, key)
+	delete(l.keys, accountKey)
+	if c := l.keys[clientKey]; c != nil && c.n > 0 {
+		c.n--
+	}
 }
 
 func (l *failLimiter) purge(now time.Time) {
@@ -100,38 +114,49 @@ func (l *failLimiter) purge(now time.Time) {
 	}
 }
 
-// passwordGuard wraps one password check: it refuses (429) when the
-// client or account is over the limit, and records the outcome.
+// passwordGuard wraps one password check.
 type passwordGuard struct {
-	limiter *failLimiter
-	keyKey  string // per (IP, account)
-	ipKey   string
+	limiter    *failLimiter
+	accountKey string
+	clientKey  string // empty when only the account is limited
 }
 
-func (s *Server) guardFor(r *http.Request, account string) passwordGuard {
-	ip := s.clientIP(r)
+// loginGuard limits sign-in per (client, account) and per client.
+func (s *Server) loginGuard(r *http.Request, email string) passwordGuard {
+	client := s.clientKey(r)
 	return passwordGuard{
-		limiter: s.limiter,
-		keyKey:  "acct:" + ip + "|" + strings.ToLower(strings.TrimSpace(account)),
-		ipKey:   "ip:" + ip,
+		limiter:    s.limiter,
+		accountKey: "login:" + client + "|" + strings.ToLower(strings.TrimSpace(email)),
+		clientKey:  "client:" + client,
 	}
 }
 
-// refuse writes 429 and returns true when the attempt must not proceed.
-func (g passwordGuard) refuse(w http.ResponseWriter) bool {
-	blocked, wait := g.limiter.blocked(map[string]int{g.keyKey: maxFailsPerKey, g.ipKey: maxFailsPerIP})
-	if !blocked {
-		return false
+// userGuard limits checks of a signed-in user's current password per user,
+// whatever the client: the caller already holds a session, so this can't
+// lock anyone else out, and changing address doesn't buy more guesses.
+func (s *Server) userGuard(userID int64) passwordGuard {
+	return passwordGuard{limiter: s.limiter, accountKey: "user:" + strconv.FormatInt(userID, 10)}
+}
+
+// admit counts the attempt, or writes 429 and returns false.
+func (g passwordGuard) admit(w http.ResponseWriter) bool {
+	keys := map[string]int{g.accountKey: maxFailsPerKey}
+	if g.clientKey != "" {
+		keys[g.clientKey] = maxFailsPerIP
+	}
+	ok, wait := g.limiter.admit(keys)
+	if ok {
+		return true
 	}
 	minutes := int((wait + time.Minute - 1) / time.Minute)
 	w.Header().Set(retryAfterHeader, strconv.Itoa(int((wait+time.Second-1)/time.Second)))
 	writeError(w, http.StatusTooManyRequests,
 		fmt.Sprintf("too many failed attempts; try again in %d minute%s", minutes, plural(minutes)))
-	return true
+	return false
 }
 
-func (g passwordGuard) failed()    { g.limiter.fail(g.keyKey, g.ipKey) }
-func (g passwordGuard) succeeded() { g.limiter.clear(g.keyKey) }
+// succeeded takes the admitted attempt back after a correct password.
+func (g passwordGuard) succeeded() { g.limiter.succeeded(g.accountKey, g.clientKey) }
 
 func plural(n int) string {
 	if n == 1 {
@@ -140,31 +165,63 @@ func plural(n int) string {
 	return "s"
 }
 
+// clientKey identifies the client: its IPv4 address or IPv6 /64.
+func (s *Server) clientKey(r *http.Request) string {
+	a := s.clientIP(r)
+	if !a.IsValid() {
+		return r.RemoteAddr
+	}
+	if a.Is6() {
+		return netip.PrefixFrom(a, 64).Masked().String()
+	}
+	return a.String()
+}
+
 // clientIP is the address of the client. X-Forwarded-For is used only when
 // the direct peer is a trusted proxy (UNIDISK_TRUSTED_PROXIES); then the
 // right-most address that is not itself a trusted proxy is the client.
 // Otherwise anyone could pick their own "IP" and dodge the limits.
-func (s *Server) clientIP(r *http.Request) string {
-	peer := remoteAddr(r)
+func (s *Server) clientIP(r *http.Request) netip.Addr {
+	peer := parseHost(r.RemoteAddr)
 	if !peer.IsValid() {
-		return r.RemoteAddr
+		return peer
 	}
+	fwd := r.Header.Values("X-Forwarded-For")
 	if !s.trusted(peer) {
-		return peer.String()
+		if len(fwd) > 0 && len(s.trustedProxies) == 0 && (peer.IsPrivate() || peer.IsLoopback()) {
+			s.warnUntrustedProxy.Do(func() {
+				log.Printf("security: requests from %s carry X-Forwarded-For but UNIDISK_TRUSTED_PROXIES is not set, "+
+					"so every client behind that proxy shares one sign-in limit (anyone could lock all users out). "+
+					"Set UNIDISK_TRUSTED_PROXIES to the proxy's address.", peer)
+			})
+		}
+		return peer
 	}
-	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	hops := strings.Split(strings.Join(fwd, ","), ",")
 	for i := len(hops) - 1; i >= 0; i-- {
-		a, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
-		if err != nil {
+		a := parseHost(strings.TrimSpace(hops[i]))
+		if !a.IsValid() {
 			break // malformed: stop at the last address we could trust
 		}
-		a = a.Unmap()
 		if !s.trusted(a) {
-			return a.String()
+			return a
 		}
 		peer = a
 	}
-	return peer.String()
+	return peer
+}
+
+// parseHost parses "ip", "ip:port" or "[ipv6]:port", dropping any zone and
+// unmapping IPv4-in-IPv6.
+func parseHost(v string) netip.Addr {
+	if host, _, err := net.SplitHostPort(v); err == nil {
+		v = host
+	}
+	a, err := netip.ParseAddr(strings.Trim(v, "[]"))
+	if err != nil {
+		return netip.Addr{}
+	}
+	return a.WithZone("").Unmap()
 }
 
 func (s *Server) trusted(a netip.Addr) bool {
@@ -176,20 +233,8 @@ func (s *Server) trusted(a netip.Addr) bool {
 	return false
 }
 
-func remoteAddr(r *http.Request) netip.Addr {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	a, err := netip.ParseAddr(host)
-	if err != nil {
-		return netip.Addr{}
-	}
-	return a.Unmap()
-}
-
 // ParseTrustedProxies parses UNIDISK_TRUSTED_PROXIES: comma-separated IPs
-// or CIDR ranges (e.g. "10.0.0.0/8, 172.16.0.0/12, ::1").
+// or CIDR ranges (e.g. "172.18.0.5, 10.0.0.0/24").
 func ParseTrustedProxies(v string) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	for _, f := range strings.Split(v, ",") {

@@ -21,14 +21,26 @@ reverse proxy. When exposing an instance publicly:
 - Set a strong `UNIDISK_JWT_SECRET` and `UNIDISK_ADMIN_PASSWORD`.
 - Keep provider OAuth secrets in a `.env` file (never commit them).
 - Restrict who can reach the admin/management routes via your network setup.
-- Behind a reverse proxy, set `UNIDISK_TRUSTED_PROXIES` to the proxy's
-  address or network so failed sign-ins are throttled per real client.
+- Behind a reverse proxy, set `UNIDISK_TRUSTED_PROXIES` to the proxy's own
+  address and publish UniDisk's port on `127.0.0.1` only (or not at all).
+  Without it, every client behind the proxy shares one sign-in limit, so
+  anyone could lock all users out; UniDisk logs a warning when it sees
+  `X-Forwarded-For` from a private address while no proxy is trusted. Don't
+  trust wide ranges: any host inside one can claim any client address.
 
-Repeated failed password checks are throttled: after 5 failures for one
-account from one client, or 30 from one client across accounts, within 15
-minutes, further attempts (sign-in or change password) get `429 Too Many
-Requests` with `Retry-After` until the window ends — even with the right
-password. The counters live in memory and reset when UniDisk restarts.
+Repeated failed password checks are throttled:
+
+- **Sign-in:** after 5 failures for one account from one client, or 30 from
+  one client across accounts, within 15 minutes, further attempts get
+  `429 Too Many Requests` with `Retry-After` until the window ends — even
+  with the right password. A client is an IPv4 address or an IPv6 /64.
+- **Change password:** 5 wrong current passwords per user in 15 minutes,
+  from any address.
+- The window starts at a key's first failure, so up to about twice the limit
+  can happen around a window boundary.
+- Counters live in memory (up to 100,000 keys; beyond that new clients are
+  not counted until old entries expire, and a warning is logged) and reset
+  when UniDisk restarts.
 
 ## What UniDisk stores
 

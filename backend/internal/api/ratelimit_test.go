@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -131,12 +132,14 @@ func TestForwardedForIsTrustedOnlyFromConfiguredProxies(t *testing.T) {
 	}
 }
 
-func TestChangePasswordIsThrottled(t *testing.T) {
+func TestChangePasswordIsThrottledPerUserFromAnyAddress(t *testing.T) {
 	e := newLimitEnv(t)
+	n := 0
 	try := func(current string) int {
+		n++
 		body, _ := json.Marshal(map[string]string{"current_password": current, "new_password": "another-password"})
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/change-password", bytes.NewReader(body))
-		req.RemoteAddr = "203.0.113.7:1"
+		req.RemoteAddr = "203.0.113." + strconv.Itoa(n) + ":1" // a new address each time
 		req.Header.Set("Authorization", "Bearer "+e.token)
 		rec := httptest.NewRecorder()
 		e.h.ServeHTTP(rec, req)
@@ -173,9 +176,66 @@ func TestParseTrustedProxies(t *testing.T) {
 func TestLimiterMemoryIsBounded(t *testing.T) {
 	l := newFailLimiter()
 	for i := 0; i < maxTrackedKeys+500; i++ {
-		l.fail("ip:" + strconv.Itoa(i))
+		l.admit(map[string]int{"client:" + strconv.Itoa(i): 1})
 	}
 	if len(l.keys) > maxTrackedKeys {
 		t.Fatalf("tracked %d keys, cap is %d", len(l.keys), maxTrackedKeys)
+	}
+}
+
+// Check and count are atomic: a burst of concurrent wrong guesses gets at
+// most maxFailsPerKey password checks, not one per request.
+func TestConcurrentBurstIsLimited(t *testing.T) {
+	l := newFailLimiter()
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	admitted := 0
+	for i := 0; i < 200; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if ok, _ := l.admit(map[string]int{"login:x|a": maxFailsPerKey, "client:x": maxFailsPerIP}); ok {
+				mu.Lock()
+				admitted++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if admitted != maxFailsPerKey {
+		t.Fatalf("admitted %d concurrent attempts, want %d", admitted, maxFailsPerKey)
+	}
+}
+
+func TestClientKey(t *testing.T) {
+	s := &Server{}
+	key := func(remote string, xff ...string) string {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.RemoteAddr = remote
+		for _, v := range xff {
+			r.Header.Add("X-Forwarded-For", v)
+		}
+		return s.clientKey(r)
+	}
+	// IPv6 addresses in one /64 are one client; another /64 is another.
+	a, b := key("[2001:db8:1:2::1]:443"), key("[2001:db8:1:2:ffff::9]:443")
+	if a != b || a != "2001:db8:1:2::/64" || key("[2001:db8:1:3::1]:443") == a {
+		t.Fatalf("IPv6 grouping: %q %q", a, b)
+	}
+	if k := key("[::ffff:203.0.113.7]:1"); k != "203.0.113.7" {
+		t.Fatalf("IPv4-mapped = %q", k)
+	}
+	proxies, _ := ParseTrustedProxies("10.0.0.5")
+	s.SetTrustedProxies(proxies)
+	// Several header lines, spaces and ports on hops are handled.
+	if k := key("10.0.0.5:1", "198.51.100.1", " 203.0.113.9:4444 "); k != "203.0.113.9" {
+		t.Fatalf("multi-line X-Forwarded-For with port = %q", k)
+	}
+	if k := key("10.0.0.5:1", "[2001:db8:9::1]:80"); k != "2001:db8:9::/64" {
+		t.Fatalf("bracketed IPv6 hop = %q", k)
+	}
+	// A malformed hop stops the walk at the proxy.
+	if k := key("10.0.0.5:1", "203.0.113.9, garbage"); k != "10.0.0.5" {
+		t.Fatalf("malformed hop = %q", k)
 	}
 }

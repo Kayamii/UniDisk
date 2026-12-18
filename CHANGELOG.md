@@ -7,11 +7,12 @@ All notable changes to UniDisk are documented here. The format is based on
 ## [Unreleased]
 
 ### Security
-- Repeated failed sign-ins (and wrong current passwords when changing the
-  password) are throttled per client and account: after 5 failures in 15
-  minutes further attempts get `429 Too Many Requests` with `Retry-After`.
-  Behind a reverse proxy, set the new `UNIDISK_TRUSTED_PROXIES` so clients
-  are told apart.
+- Repeated failed sign-ins are throttled: after 5 failures for an account
+  from one client (or 30 from one client across accounts) within 15 minutes,
+  further attempts get `429 Too Many Requests` with `Retry-After`. Wrong
+  current passwords when changing the password are limited to 5 per user.
+  Behind a reverse proxy, set the new `UNIDISK_TRUSTED_PROXIES` to the
+  proxy's address so clients are told apart.
 
 ### Changed
 - Releases are cut by merging a pull request that moves the Unreleased

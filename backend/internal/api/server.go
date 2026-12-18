@@ -5,6 +5,7 @@ package api
 import (
 	"net/http"
 	"net/netip"
+	"sync"
 
 	"github.com/unidisk/unidisk/internal/auth"
 	"github.com/unidisk/unidisk/internal/crypto"
@@ -26,8 +27,9 @@ type Server struct {
 	publicURL string
 
 	// Brute-force protection for password checks (ratelimit.go).
-	limiter        *failLimiter
-	trustedProxies []netip.Prefix
+	limiter            *failLimiter
+	trustedProxies     []netip.Prefix
+	warnUntrustedProxy sync.Once
 }
 
 // NewServer builds the API server. publicURL is the externally reachable base
