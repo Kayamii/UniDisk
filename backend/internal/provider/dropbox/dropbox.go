@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -197,26 +198,118 @@ func (p *Provider) usage(ctx context.Context, c *http.Client) (provider.Usage, e
 	return provider.Usage{QuotaBytes: space.Allocation.Allocated, UsedBytes: space.Used}, nil
 }
 
-func (p *Provider) Upload(ctx context.Context, creds map[string]string, name string, _ int64, r io.Reader) (string, error) {
+// /2/files/upload takes at most 150 MB, so bodies larger than one chunk go
+// through an upload session (which needs no total size up front). The chunk
+// must be a multiple of 4 MiB. Variable so tests can use small sizes.
+var sessionChunk = 8 << 20
+
+func (p *Provider) Upload(ctx context.Context, creds map[string]string, name string, size int64, r io.Reader) (string, error) {
 	c, err := p.client(ctx, creds)
 	if err != nil {
 		return "", err
 	}
 	// Files are placed at the app/account root. "add" autorename avoids
 	// clobbering; "id:" is returned and reused for download/delete.
-	arg := map[string]any{
+	commit := map[string]any{
 		"path":       "/" + name,
 		"mode":       "add",
 		"autorename": true,
 		"mute":       true,
 	}
-	argJSON, _ := json.Marshal(arg)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, contentBase+"/2/files/upload", r)
+	if size >= 0 && size <= int64(sessionChunk) {
+		return uploadCall(ctx, c, "/2/files/upload", commit, r)
+	}
+
+	buf := make([]byte, sessionChunk)
+	n, eof, err := provider.ReadChunk(r, buf)
 	if err != nil {
 		return "", err
 	}
+	if eof { // unknown size, and it fit in one chunk after all
+		return uploadCall(ctx, c, "/2/files/upload", commit, bytes.NewReader(buf[:n]))
+	}
+
+	var sessionID string
+	err = provider.RetryChunk(ctx, func() error {
+		var start struct {
+			SessionID string `json:"session_id"`
+		}
+		err := contentCall(ctx, c, "/2/files/upload_session/start", map[string]any{"close": false}, buf[:n], &start)
+		sessionID = start.SessionID
+		return err
+	}, nil)
+	if err != nil {
+		return "", fmt.Errorf("upload to dropbox: start session: %w", err)
+	}
+	if sessionID == "" {
+		return "", fmt.Errorf("upload to dropbox: no session id")
+	}
+	offset := int64(n)
+
+	// Read one chunk ahead: the last chunk goes with "finish".
+	for {
+		n, eof, err = provider.ReadChunk(r, buf)
+		if err != nil {
+			return "", fmt.Errorf("read upload body at byte %d: %w", offset, err)
+		}
+		cursor := map[string]any{"session_id": sessionID, "offset": offset}
+		if eof {
+			var id string
+			err := provider.RetryChunk(ctx, func() error {
+				var meta struct {
+					ID string `json:"id"`
+				}
+				err := contentCall(ctx, c, "/2/files/upload_session/finish",
+					map[string]any{"cursor": cursor, "commit": commit}, buf[:n], &meta)
+				id = meta.ID
+				return err
+			}, nil)
+			if err != nil {
+				if ctx.Err() == nil {
+					provider.LogPossibleOrphan("dropbox", name, err)
+				}
+				return "", fmt.Errorf("upload to dropbox: finish at byte %d: %w", offset, err)
+			}
+			return id, nil
+		}
+		start := 0
+		err := provider.RetryChunk(ctx, func() error {
+			cursor["offset"] = offset + int64(start)
+			err := contentCall(ctx, c, "/2/files/upload_session/append_v2",
+				map[string]any{"cursor": cursor, "close": false}, buf[start:n], nil)
+			// A retry after a lost response: Dropbox says where it is.
+			if correct, ok := incorrectOffset(err); ok {
+				switch {
+				case correct == offset+int64(n):
+					return nil // the chunk was stored
+				case correct >= offset && correct < offset+int64(n):
+					// Retry from there; if attempts run out, this is the
+					// error reported, so it carries Dropbox's answer.
+					start = int(correct - offset)
+					se := err.(*provider.StatusError)
+					return &provider.StatusError{Code: http.StatusServiceUnavailable, Status: se.Status,
+						Body: fmt.Sprintf("resuming at byte %d: %s", correct, se.Body)}
+				}
+			}
+			return err
+		}, nil)
+		if err != nil {
+			return "", fmt.Errorf("upload to dropbox: append at byte %d: %w", offset, err)
+		}
+		offset += int64(n)
+	}
+}
+
+// uploadCall is the single-request upload.
+func uploadCall(ctx context.Context, c *http.Client, path string, arg map[string]any, r io.Reader) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, contentBase+path, r)
+	if err != nil {
+		return "", err
+	}
+	argJSON, _ := json.Marshal(arg)
 	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("Dropbox-API-Arg", string(argJSON))
+	// Header values must be ASCII; non-ASCII names are \u-escaped.
+	req.Header.Set("Dropbox-API-Arg", provider.ASCIIJSON(argJSON))
 	resp, err := c.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("upload to dropbox: %w", err)
@@ -233,6 +326,51 @@ func (p *Provider) Upload(ctx context.Context, creds map[string]string, name str
 		return "", err
 	}
 	return meta.ID, nil
+}
+
+// contentCall POSTs body to a content endpoint with a JSON Dropbox-API-Arg
+// and decodes the JSON response into out (if non-nil). Non-2xx responses
+// are returned as *provider.StatusError so chunk retries can classify them.
+func contentCall(ctx context.Context, c *http.Client, path string, arg map[string]any, body []byte, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, contentBase+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.ContentLength = int64(len(body))
+	argJSON, _ := json.Marshal(arg)
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("Dropbox-API-Arg", provider.ASCIIJSON(argJSON))
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return provider.ResponseError(resp)
+	}
+	if out == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// incorrectOffset extracts correct_offset from an append error.
+func incorrectOffset(err error) (int64, bool) {
+	var se *provider.StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusConflict {
+		return 0, false
+	}
+	var body struct {
+		Error struct {
+			Tag           string `json:".tag"`
+			CorrectOffset *int64 `json:"correct_offset"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(se.Body), &body) != nil || body.Error.Tag != "incorrect_offset" || body.Error.CorrectOffset == nil {
+		return 0, false
+	}
+	return *body.Error.CorrectOffset, true
 }
 
 func (p *Provider) Download(ctx context.Context, creds map[string]string, remoteID string) (io.ReadCloser, error) {
