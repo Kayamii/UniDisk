@@ -25,6 +25,10 @@ type Config struct {
 	// request (Host + X-Forwarded-* headers), so it works by IP or domain with
 	// no configuration.
 	PublicURL string
+	// TrustedProxies lists reverse proxies (IPs or CIDR ranges, comma
+	// separated) whose X-Forwarded-For header is believed when identifying
+	// clients for sign-in rate limiting. Empty: the direct peer is the client.
+	TrustedProxies string
 	// GoogleClientID / GoogleClientSecret are the instance-wide OAuth app
 	// credentials used by the "Connect with Google" flow. Set once by the
 	// operator; users then connect Drive accounts with a single click.
@@ -68,6 +72,7 @@ func Load() *Config {
 		// (host + proxy headers), so it works by IP or DNS with no config. Set
 		// this only to force a fixed public URL.
 		PublicURL:            os.Getenv("UNIDISK_PUBLIC_URL"),
+		TrustedProxies:       os.Getenv("UNIDISK_TRUSTED_PROXIES"),
 		GoogleClientID:       os.Getenv("UNIDISK_GOOGLE_CLIENT_ID"),
 		GoogleClientSecret:   os.Getenv("UNIDISK_GOOGLE_CLIENT_SECRET"),
 		DropboxAppKey:        os.Getenv("UNIDISK_DROPBOX_APP_KEY"),

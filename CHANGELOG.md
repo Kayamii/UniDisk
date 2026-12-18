@@ -6,6 +6,14 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+- Repeated failed sign-ins are throttled: after 5 failures for an account
+  from one client (or 30 from one client across accounts) within 15 minutes,
+  further attempts get `429 Too Many Requests` with `Retry-After`. Wrong
+  current passwords when changing the password are limited to 5 per user.
+  Behind a reverse proxy, set the new `UNIDISK_TRUSTED_PROXIES` to the
+  proxy's address so clients are told apart.
+
 ### Fixed
 - Uploads larger than 250 MB to OneDrive, 150 MB to Dropbox and 50 MB to Box
   no longer fail: large files now go through the providers' chunked upload
