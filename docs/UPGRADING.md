@@ -1,5 +1,22 @@
 # Upgrading UniDisk
 
+## From 1.1.0 to 1.1.1
+
+No schema change: replace the image and restart. You can roll back to 1.1.0
+the same way.
+
+**Behind a reverse proxy, set `UNIDISK_TRUSTED_PROXIES`.** 1.1.1 throttles
+repeated failed sign-ins per client. Without this setting, every request
+seems to come from the proxy, so all users share one limit and someone
+guessing passwords could lock everyone out for 15 minutes. Set it to the
+proxy's own address, for example `UNIDISK_TRUSTED_PROXIES=172.18.0.5`, and
+publish UniDisk's port on `127.0.0.1` only. UniDisk logs a warning when it sees
+`X-Forwarded-For` from a private address while the setting is empty. See
+[Configuration](../README.md#configuration).
+
+Large uploads to OneDrive, Dropbox and Box now use chunked upload sessions.
+Nothing needs to change.
+
 ## From 1.0.x to 1.1.0
 
 1.1.0 changes the database schema. The upgrade is automatic: on first start

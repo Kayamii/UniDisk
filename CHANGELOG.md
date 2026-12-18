@@ -6,6 +6,11 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.1.1] — 2026-12-18
+
+Upgrading from 1.1.0 needs no migration. If UniDisk runs behind a reverse
+proxy, see [Upgrading](https://github.com/Kayamii/UniDisk/blob/main/docs/UPGRADING.md#from-110-to-111).
+
 ### Security
 - Repeated failed sign-ins are throttled: after 5 failures for an account
   from one client (or 30 from one client across accounts) within 15 minutes,
@@ -141,6 +146,7 @@ First stable release. 🎉
 - Single container (Go API + React SPA + SQLite). Multi-arch images
   (`linux/amd64`, `linux/arm64`) on GHCR and Docker Hub.
 
-[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/Kayamii/UniDisk/releases/tag/v1.1.1
 [1.1.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.0.0
