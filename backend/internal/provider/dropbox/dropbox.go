@@ -265,6 +265,9 @@ func (p *Provider) Upload(ctx context.Context, creds map[string]string, name str
 				return err
 			}, nil)
 			if err != nil {
+				if ctx.Err() == nil {
+					provider.LogPossibleOrphan("dropbox", name, err)
+				}
 				return "", fmt.Errorf("upload to dropbox: finish at byte %d: %w", offset, err)
 			}
 			return id, nil
@@ -280,8 +283,12 @@ func (p *Provider) Upload(ctx context.Context, creds map[string]string, name str
 				case correct == offset+int64(n):
 					return nil // the chunk was stored
 				case correct >= offset && correct < offset+int64(n):
+					// Retry from there; if attempts run out, this is the
+					// error reported, so it carries Dropbox's answer.
 					start = int(correct - offset)
-					return &provider.StatusError{Code: http.StatusServiceUnavailable, Status: "retry", Body: "resume within chunk"}
+					se := err.(*provider.StatusError)
+					return &provider.StatusError{Code: http.StatusServiceUnavailable, Status: se.Status,
+						Body: fmt.Sprintf("resuming at byte %d: %s", correct, se.Body)}
 				}
 			}
 			return err

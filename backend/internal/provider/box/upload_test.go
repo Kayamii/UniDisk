@@ -28,6 +28,7 @@ type fakeBoxUpload struct {
 	failPart    int              // part upload call number answered 500 (not stored)
 	partCalls   int
 	commitBusy  int // commits answered 202 before success
+	failCommit  int // commit call number answered 503
 	commits     int
 	aborted     bool
 	simple      int
@@ -89,6 +90,9 @@ func (f *fakeBoxUpload) ctx(t *testing.T) context.Context {
 			return respond(200, fmt.Sprintf(`{"part":{"part_id":"P%d","offset":%d,"size":%d}}`, a, a, len(body))), nil
 		case r.Method == http.MethodPost && u == ep+"/commit":
 			f.commits++
+			if f.commits == f.failCommit {
+				return respond(503, `{}`), nil
+			}
 			if f.commits <= f.commitBusy {
 				resp := respond(202, ``)
 				resp.Header.Set("Retry-After", "1")
@@ -152,16 +156,29 @@ func TestLargeUploadUsesSessionRetriesAndWaitsForCommit(t *testing.T) {
 	}
 }
 
+func TestFailedCommitIsRetried(t *testing.T) {
+	smallBox(t)
+	data := randomBytes(t, 2100)
+	f := &fakeBoxUpload{size: 2100, partSize: 1000, parts: map[int64][]byte{}, failCommit: 1}
+	id, err := New("id", "secret").Upload(f.ctx(t), boxCreds, "big.bin", 2100, bytes.NewReader(data))
+	if err != nil || id != "BIG" || !bytes.Equal(f.got, data) || f.commits != 2 || f.aborted {
+		t.Fatalf("id=%q err=%v commits=%d aborted=%v", id, err, f.commits, f.aborted)
+	}
+}
+
 func TestSmallAndUnknownSizeUploads(t *testing.T) {
 	smallBox(t)
 	f := &fakeBoxUpload{parts: map[int64][]byte{}}
 	if id, err := New("id", "secret").Upload(f.ctx(t), boxCreds, "a.txt", -1, strings.NewReader("hello")); err != nil || id != "SIMPLE" || string(f.got) != "hello" {
 		t.Fatalf("small unknown size: id=%q err=%v got=%q", id, err, f.got)
 	}
+	// Without a size a session is impossible: the body streams through the
+	// single upload, as before this change.
 	f = &fakeBoxUpload{parts: map[int64][]byte{}}
-	_, err := New("id", "secret").Upload(f.ctx(t), boxCreds, "b.bin", -1, bytes.NewReader(randomBytes(t, 1001)))
-	if err == nil || !strings.Contains(err.Error(), provider.ErrSizeRequired.Error()) || f.simple != 0 {
-		t.Fatalf("large unknown size: err=%v simple=%d", err, f.simple)
+	data := randomBytes(t, 1001)
+	id, err := New("id", "secret").Upload(f.ctx(t), boxCreds, "b.bin", -1, bytes.NewReader(data))
+	if err != nil || id != "SIMPLE" || !bytes.Equal(f.got, data) || f.partCalls != 0 {
+		t.Fatalf("large unknown size: id=%q err=%v simple=%d parts=%d", id, err, f.simple, f.partCalls)
 	}
 }
 

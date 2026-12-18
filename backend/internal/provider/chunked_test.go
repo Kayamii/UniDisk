@@ -76,15 +76,15 @@ func TestRetryChunk(t *testing.T) {
 }
 
 func TestASCIIJSON(t *testing.T) {
-	in, _ := json.Marshal(map[string]string{"path": "/résumé 📄 \"q\".pdf"})
+	in, _ := json.Marshal(map[string]string{"path": "/résumé 📄 \"q\"\x7f.pdf"})
 	out := ASCIIJSON(in)
 	for _, c := range out {
-		if c > 127 {
+		if c > 126 {
 			t.Fatalf("non-ASCII left in %q", out)
 		}
 	}
 	var back map[string]string
-	if err := json.Unmarshal([]byte(out), &back); err != nil || back["path"] != "/résumé 📄 \"q\".pdf" {
+	if err := json.Unmarshal([]byte(out), &back); err != nil || back["path"] != "/résumé 📄 \"q\"\x7f.pdf" {
 		t.Fatalf("round trip = %q (%v)", back["path"], err)
 	}
 }

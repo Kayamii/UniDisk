@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -152,10 +151,13 @@ func TestUnknownSize(t *testing.T) {
 	if err != nil || id != "SIMPLE" || string(f.got) != "small" {
 		t.Fatalf("small unknown-size upload: id=%q err=%v got=%q", id, err, f.got)
 	}
+	// Without a size a session is impossible: the body streams through the
+	// single request, as before this change.
 	f = &fakeSession{}
-	_, err = New("id", "secret").Upload(f.ctx(t), odCreds, "b.bin", -1, bytes.NewReader(randomBytes(t, 1001)))
-	if !errors.Is(err, provider.ErrSizeRequired) || f.simple != 0 || f.puts != 0 {
-		t.Fatalf("large unknown-size upload: err=%v simple=%d puts=%d", err, f.simple, f.puts)
+	data := randomBytes(t, 1001)
+	id, err = New("id", "secret").Upload(f.ctx(t), odCreds, "b.bin", -1, bytes.NewReader(data))
+	if err != nil || id != "SIMPLE" || !bytes.Equal(f.got, data) || f.puts != 0 {
+		t.Fatalf("large unknown-size upload: id=%q err=%v puts=%d", id, err, f.puts)
 	}
 }
 

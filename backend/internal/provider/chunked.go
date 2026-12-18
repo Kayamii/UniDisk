@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -17,11 +18,6 @@ import (
 // Helpers for chunked ("upload session") uploads. Providers whose
 // single-request upload has a size limit (OneDrive, Dropbox, Box) switch to
 // their session API above a threshold, holding at most one chunk in memory.
-
-// ErrSizeRequired is returned when an upload of unknown size (no
-// Content-Length) is too large for the provider's single-request upload and
-// its session API needs the total size up front.
-var ErrSizeRequired = errors.New("the upload size must be known in advance for files this large")
 
 // ReadChunk fills buf from r. It returns the number of bytes read and
 // whether r is exhausted (fewer than len(buf) bytes were available, or r
@@ -106,16 +102,16 @@ func ResponseError(resp *http.Response) *StatusError {
 	return &StatusError{Code: resp.StatusCode, Status: resp.Status, Body: string(body)}
 }
 
-// ASCIIJSON escapes every non-ASCII character in a JSON document as \uXXXX,
-// for APIs that carry JSON in an HTTP header (Dropbox-API-Arg), where only
-// ASCII is allowed.
+// ASCIIJSON escapes every non-ASCII character (and DEL, 0x7F) in a JSON
+// document as \uXXXX, for APIs that carry JSON in an HTTP header
+// (Dropbox-API-Arg), where only printable ASCII is allowed.
 func ASCIIJSON(b []byte) string {
 	var sb strings.Builder
 	for len(b) > 0 {
 		r, size := utf8.DecodeRune(b)
 		b = b[size:]
 		switch {
-		case r < utf8.RuneSelf:
+		case r < 0x7F:
 			sb.WriteRune(r)
 		case r > 0xFFFF:
 			r -= 0x10000
@@ -125,4 +121,15 @@ func ASCIIJSON(b []byte) string {
 		}
 	}
 	return sb.String()
+}
+
+// LogPossibleOrphan records that the final request of a chunked upload
+// failed in a way that leaves it unknown whether the provider stored the
+// file (e.g. its response was lost). The upload is reported as failed; the
+// file may still exist in the account without a UniDisk entry. It is not
+// looked up by name, because a name conflict may have renamed it and the
+// lookup could pick an unrelated file.
+func LogPossibleOrphan(providerName, fileName string, err error) {
+	log.Printf("%s: the final request for %q failed (%v); the provider may still have stored the file "+
+		"(possibly renamed), which UniDisk did not record — check the account root", providerName, fileName, err)
 }

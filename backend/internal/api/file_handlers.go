@@ -264,10 +264,6 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInsufficientStorage, "no storage account has enough free space")
 			return
 		}
-		if errors.Is(err, provider.ErrSizeRequired) {
-			writeError(w, http.StatusLengthRequired, "this file is too large to upload without a Content-Length header")
-			return
-		}
 		// Provider errors can include upstream response bodies and request
 		// details; keep them in the server log rather than the response.
 		log.Printf("upload %q failed: %v", name, err)

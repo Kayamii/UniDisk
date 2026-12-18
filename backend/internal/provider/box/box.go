@@ -170,19 +170,11 @@ func (p *Provider) Upload(ctx context.Context, creds map[string]string, name str
 	if err != nil {
 		return "", err
 	}
+	// A session needs the total size up front, so a body of unknown size
+	// (no Content-Length) streams through the single upload as before,
+	// within Box's 50 MB limit for it.
 	if size > simpleMax {
 		return sessionUpload(ctx, c, name, size, r)
-	}
-	if size < 0 {
-		buf := make([]byte, simpleMax+1)
-		n, eof, err := provider.ReadChunk(r, buf)
-		if err != nil {
-			return "", err
-		}
-		if !eof {
-			return "", provider.ErrSizeRequired
-		}
-		r = bytes.NewReader(buf[:n])
 	}
 	return simpleUpload(ctx, c, name, r)
 }
@@ -210,7 +202,9 @@ func sessionUpload(ctx context.Context, c *http.Client, name string, size int64,
 			return "", fmt.Errorf("box returned an unexpected upload session endpoint")
 		}
 	}
-	if sess.PartSize <= 0 || sess.PartSize > 256<<20 {
+	// Box picks the part size (8–32 MiB in practice); one part is held in
+	// memory, so refuse anything unreasonable.
+	if sess.PartSize <= 0 || sess.PartSize > 128<<20 {
 		return "", fmt.Errorf("box returned an invalid part size %d", sess.PartSize)
 	}
 	done := false
@@ -253,14 +247,27 @@ func sessionUpload(ctx context.Context, c *http.Client, name string, size int64,
 
 	commit, _ := json.Marshal(map[string]any{"parts": parts})
 	headers := map[string]string{"Digest": "sha=" + base64.StdEncoding.EncodeToString(whole.Sum(nil))}
-	for attempt := 1; ; attempt++ {
+	// Box may answer 202 while it assembles large files; keep polling for a
+	// while. A failed commit request is retried like a part (network
+	// errors, 429, 5xx) rather than throwing the uploaded parts away.
+	deadline := time.Now().Add(commitPatience)
+	for {
 		var out struct {
 			Entries []struct {
 				ID string `json:"id"`
 			} `json:"entries"`
 		}
-		busy, retryAfter, err := commitSession(ctx, c, sess.Endpoints.Commit, headers, commit, &out)
+		var busy bool
+		var retryAfter time.Duration
+		err := provider.RetryChunk(ctx, func() error {
+			var err error
+			busy, retryAfter, err = commitSession(ctx, c, sess.Endpoints.Commit, headers, commit, &out)
+			return err
+		}, nil)
 		if err != nil {
+			if ctx.Err() == nil {
+				provider.LogPossibleOrphan("box", name, err)
+			}
 			return "", fmt.Errorf("commit box upload: %w", err)
 		}
 		if !busy {
@@ -271,8 +278,8 @@ func sessionUpload(ctx context.Context, c *http.Client, name string, size int64,
 			return out.Entries[0].ID, nil
 		}
 		// 202: Box is still assembling the parts.
-		if attempt >= 30 {
-			return "", fmt.Errorf("commit box upload: still processing after %d attempts", attempt)
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("commit box upload: still processing after %s", commitPatience)
 		}
 		select {
 		case <-ctx.Done():
@@ -310,6 +317,9 @@ func commitSession(ctx context.Context, c *http.Client, endpoint string, headers
 	}
 	return false, 0, json.NewDecoder(resp.Body).Decode(out)
 }
+
+// commitPatience is how long a 202 "still processing" commit is polled.
+const commitPatience = 15 * time.Minute
 
 // commitWait maps Box's requested wait; tests replace it.
 var commitWait = func(d time.Duration) time.Duration { return d }

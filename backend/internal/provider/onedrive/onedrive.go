@@ -180,21 +180,11 @@ func (p *Provider) Upload(ctx context.Context, creds map[string]string, name str
 	if err != nil {
 		return "", err
 	}
-	if size >= 0 && size <= simpleMax {
+	// A session needs the total size up front, so a body of unknown size
+	// (no Content-Length) streams through the single request as before,
+	// within Graph's ~250 MB limit for it.
+	if size < 0 || size <= simpleMax {
 		return simpleUpload(ctx, c, name, r)
-	}
-	if size < 0 {
-		// Unknown size: small bodies still fit one request; a session needs
-		// the total up front.
-		buf := make([]byte, simpleMax+1)
-		n, eof, err := provider.ReadChunk(r, buf)
-		if err != nil {
-			return "", err
-		}
-		if !eof {
-			return "", provider.ErrSizeRequired
-		}
-		return simpleUpload(ctx, c, name, bytes.NewReader(buf[:n]))
 	}
 	return sessionUpload(ctx, c, name, size, r)
 }
@@ -303,6 +293,9 @@ func sessionUpload(ctx context.Context, c *http.Client, name string, size int64,
 			return false, nil
 		}
 		if err := provider.RetryChunk(ctx, send, resume); err != nil {
+			if off+int64(n) == size && ctx.Err() == nil {
+				provider.LogPossibleOrphan("onedrive", name, err)
+			}
 			return "", fmt.Errorf("upload to onedrive at byte %d of %d: %w", off, size, err)
 		}
 		off += int64(n)
