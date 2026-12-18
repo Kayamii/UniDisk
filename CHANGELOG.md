@@ -9,12 +9,14 @@ All notable changes to UniDisk are documented here. The format is based on
 ## [1.1.1] — 2026-12-18
 
 Upgrading from 1.1.0 needs no migration. If UniDisk runs behind a reverse
-proxy, see [Upgrading](https://github.com/Kayamii/UniDisk/blob/main/docs/UPGRADING.md#from-110-to-111).
+proxy, see [Upgrading](https://github.com/Kayamii/UniDisk/blob/v1.1.1/docs/UPGRADING.md#from-110-to-111).
 
 ### Security
 - Repeated failed sign-ins are throttled: after 5 failures for an account
   from one client (or 30 from one client across accounts) within 15 minutes,
-  further attempts get `429 Too Many Requests` with `Retry-After`. Wrong
+  further attempts — even with the right password — get
+  `429 Too Many Requests` with `Retry-After` until the 15 minutes are up. A
+  client is an IPv4 address or an IPv6 /64. Wrong
   current passwords when changing the password are limited to 5 per user.
   Behind a reverse proxy, set the new `UNIDISK_TRUSTED_PROXIES` to the
   proxy's address so clients are told apart.
@@ -22,16 +24,13 @@ proxy, see [Upgrading](https://github.com/Kayamii/UniDisk/blob/main/docs/UPGRADI
 ### Fixed
 - Uploads larger than 250 MB to OneDrive, 150 MB to Dropbox and 50 MB to Box
   no longer fail: large files now go through the providers' chunked upload
-  sessions, holding one chunk in memory and retrying a failed chunk.
+  sessions, holding one chunk in memory and retrying a failed chunk. For
+  OneDrive and Box this needs the upload's `Content-Length` (browsers always
+  send it); an upload without one keeps the old limit.
 - Dropbox uploads escape non-ASCII file names (e.g. `résumé.pdf`) in the
   request header, as Dropbox's API requires; they were sent unescaped.
 - Uploads sent without a `Content-Length` are recorded with their real size
   instead of 0 bytes.
-
-### Changed
-- Releases are cut by merging a pull request that moves the Unreleased
-  entries into a version section; the release, its tag and its notes are then
-  created automatically, and the notes are that CHANGELOG section.
 
 ## [1.1.0] — 2026-12-17
 

@@ -9,13 +9,20 @@ the same way.
 repeated failed sign-ins per client. Without this setting, every request
 seems to come from the proxy, so all users share one limit and someone
 guessing passwords could lock everyone out for 15 minutes. Set it to the
-proxy's own address, for example `UNIDISK_TRUSTED_PROXIES=172.18.0.5`, and
-publish UniDisk's port on `127.0.0.1` only. UniDisk logs a warning when it sees
-`X-Forwarded-For` from a private address while the setting is empty. See
-[Configuration](../README.md#configuration).
+address UniDisk sees the proxy connect from, for example
+`UNIDISK_TRUSTED_PROXIES=172.18.0.5`, and publish UniDisk's port on
+`127.0.0.1` only, or not at all if the proxy shares its Docker network. That
+address is not always the obvious one: a proxy on the host reaching a port
+published on `127.0.0.1` arrives from Docker's bridge gateway (often
+`172.17.0.1`). While the setting is empty, UniDisk logs a warning naming the
+address, once per start, the first time it sees `X-Forwarded-For` from a
+private or loopback address. See [Configuration](../README.md#configuration).
 
 Large uploads to OneDrive, Dropbox and Box now use chunked upload sessions.
-Nothing needs to change.
+Nothing needs to change, but OneDrive and Box need the upload's
+`Content-Length` for this. Browsers always send it. A client that streams
+without one keeps the old single-request limit (250 MB on OneDrive, 50 MB on
+Box).
 
 ## From 1.0.x to 1.1.0
 
