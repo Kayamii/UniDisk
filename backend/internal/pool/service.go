@@ -159,9 +159,15 @@ func (s *Service) Upload(ctx context.Context, createdBy int64, parentID *int64, 
 		return nil, err
 	}
 
-	remoteID, err := p.Upload(ctx, creds, name, size, r)
+	// Count what actually streamed through: without a Content-Length the
+	// size is unknown (-1) until the upload is done.
+	counted := &countingReader{r: r}
+	remoteID, err := p.Upload(ctx, creds, name, size, counted)
 	if err != nil {
 		return nil, fmt.Errorf("provider upload: %w", err)
+	}
+	if size < 0 {
+		size = counted.n
 	}
 
 	if mimeType == "" {
@@ -262,4 +268,16 @@ func max0(n int64) int64 {
 		return 0
 	}
 	return n
+}
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }

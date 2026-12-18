@@ -6,6 +6,15 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- Uploads larger than 250 MB to OneDrive, 150 MB to Dropbox and 50 MB to Box
+  no longer fail: large files now go through the providers' chunked upload
+  sessions, holding one chunk in memory and retrying a failed chunk.
+- Dropbox uploads escape non-ASCII file names (e.g. `résumé.pdf`) in the
+  request header, as Dropbox's API requires; they were sent unescaped.
+- Uploads sent without a `Content-Length` are recorded with their real size
+  instead of 0 bytes.
+
 ### Changed
 - Releases are cut by merging a pull request that moves the Unreleased
   entries into a version section; the release, its tag and its notes are then
