@@ -359,9 +359,9 @@ export function FilesPage() {
     >
       {/* Drop overlay */}
       {dragging && (
-        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-primary bg-background/80 backdrop-blur-sm">
-          <div className="flex flex-col items-center gap-2 text-primary">
-            <Upload className="h-8 w-8" />
+        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-brand/70 bg-background/80 backdrop-blur-sm animate-in fade-in-0 zoom-in-[0.99] duration-150">
+          <div className="flex flex-col items-center gap-2">
+            <Upload className="h-8 w-8 text-brand" />
             <p className="text-sm font-medium">Drop files to upload</p>
           </div>
         </div>
@@ -460,16 +460,16 @@ export function FilesPage() {
       {uploads.map((u) => {
         const pct = u.total > 0 ? (u.loaded / u.total) * 100 : 0;
         return (
-          <Card key={u.name}>
+          <Card key={u.name} className="animate-row-in">
             <CardContent className="space-y-2 p-4">
               <div className="flex items-center justify-between text-sm">
                 <span className="truncate font-medium">{u.name}</span>
-                <span className="shrink-0 text-muted-foreground">
-                  {Math.round(pct)}% · {formatBytes(u.bps)}/s
+                <span className="shrink-0 tabular-nums text-muted-foreground">
+                  {u.loaded === 0 ? "Starting…" : `${Math.round(pct)}% · ${formatBytes(u.bps)}/s`}
                 </span>
               </div>
-              <Progress value={pct} />
-              <p className="text-xs text-muted-foreground">
+              <Progress value={pct} indeterminate={u.loaded === 0} indicatorClassName="bg-brand" />
+              <p className="text-xs tabular-nums text-muted-foreground">
                 {formatBytes(u.loaded)} of {formatBytes(u.total)}
               </p>
             </CardContent>
@@ -484,25 +484,26 @@ export function FilesPage() {
         <EmptyState searching={searching} readOnly={readOnly} canUpload={canAddHere && !searching} onUpload={() => fileInput.current?.click()} />
       ) : view === "grid" ? (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          {shown.map((node) => {
+          {shown.map((node, i) => {
             const { Icon, tint } = fileIcon(node);
             return (
               <div
                 key={node.id}
-                className="group relative flex flex-col items-center gap-2 rounded-lg border p-4 text-center transition-colors hover:bg-accent/50"
+                className="animate-row-in group relative flex flex-col items-center gap-2 rounded-lg border p-4 text-center transition-colors duration-150 hover:border-foreground/20 hover:bg-accent/40"
+                style={rowDelay(i)}
               >
                 <button
                   className="flex flex-col items-center gap-2"
                   onClick={() => (node.is_dir ? openFolder(node) : canDownload && isDownloadable(node) && setPreviewFile(node))}
                 >
-                  <Icon className={cn("h-10 w-10", tint)} />
+                  <Icon className={cn("h-10 w-10 transition-transform duration-200 ease-out motion-safe:group-hover:-translate-y-0.5", tint)} />
                   <span className="line-clamp-2 break-all text-sm font-medium">{node.name}</span>
                   <span className="text-xs text-muted-foreground">
                     {node.is_dir ? "Folder" : !isDownloadable(node) && node.size_bytes === 0 ? "—" : formatBytes(node.size_bytes)}
                   </span>
                   <ItemNote node={node} insideIndex={readOnly && !searching} accounts={accounts} />
                 </button>
-                <div className="absolute right-1 top-1 opacity-0 transition-opacity group-hover:opacity-100">
+                <div className="absolute right-1 top-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100">
                   {rowActions(node)}
                 </div>
               </div>
@@ -521,10 +522,10 @@ export function FilesPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {shown.map((node) => {
+              {shown.map((node, i) => {
                 const { Icon, tint } = fileIcon(node);
                 return (
-                  <TableRow key={node.id}>
+                  <TableRow key={node.id} className="animate-row-in" style={rowDelay(i)}>
                     <TableCell>
                       <button
                         className="flex items-center gap-2.5 text-left font-medium hover:underline"
@@ -537,11 +538,14 @@ export function FilesPage() {
                         </span>
                       </button>
                     </TableCell>
-                    <TableCell className="text-muted-foreground">
+                    <TableCell className="tabular-nums text-muted-foreground">
                       {node.is_dir || (!isDownloadable(node) && node.size_bytes === 0) ? "—" : formatBytes(node.size_bytes)}
                     </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {new Date(node.provider_modified_at ?? node.updated_at).toLocaleString()}
+                    <TableCell
+                      className="tabular-nums text-muted-foreground"
+                      title={new Date(node.provider_modified_at ?? node.updated_at).toLocaleString()}
+                    >
+                      {formatModified(node.provider_modified_at ?? node.updated_at)}
                     </TableCell>
                     <TableCell>{rowActions(node)}</TableCell>
                   </TableRow>
@@ -573,6 +577,21 @@ export function FilesPage() {
       />
     </div>
   );
+}
+
+// Stagger rows a little, top first; capped so long folders don't wait.
+function rowDelay(i: number): React.CSSProperties {
+  return { animationDelay: `${Math.min(i * 18, 160)}ms` };
+}
+
+const dateFmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
+const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+
+/** formatModified: "Today, 14:05" today, otherwise "14 Dec 2026". Full value on hover. */
+function formatModified(iso: string): string {
+  const d = new Date(iso);
+  const now = new Date();
+  return d.toDateString() === now.toDateString() ? `Today, ${timeFmt.format(d)}` : dateFmt.format(d);
 }
 
 function LoadingState({ view }: { view: ViewMode }) {

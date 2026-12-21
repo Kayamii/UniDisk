@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router";
 import { HardDrive, Loader2, RefreshCw, ScanSearch, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, type Account, type Scan } from "@/lib/api";
-import { formatAgo } from "@/lib/providers";
+import { formatAgo, providerTitle } from "@/lib/providers";
 import { formatBytes } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -135,11 +135,11 @@ export function ProvidersPage() {
         </Card>
       ) : (
         <div className="grid gap-3">
-          {accounts.map((a) => {
+          {accounts.map((a, i) => {
             const sc = scans[a.id];
             const needsReconnect = a.status !== "active";
             return (
-              <Card key={a.id}>
+              <Card key={a.id} className="animate-row-in" style={{ animationDelay: `${Math.min(i * 40, 200)}ms` }}>
                 <CardContent className="flex items-center justify-between gap-4 p-4">
                   <div className="flex min-w-0 items-center gap-3">
                     <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-secondary">
@@ -148,7 +148,7 @@ export function ProvidersPage() {
                     <div className="min-w-0">
                       <p className="text-sm font-medium">{a.display_name}</p>
                       <p className="text-xs text-muted-foreground">
-                        {a.provider} · {formatBytes(a.used_bytes)} of{" "}
+                        {providerTitle(a.provider)} · {formatBytes(a.used_bytes)} of{" "}
                         {a.quota_bytes > 0 ? formatBytes(a.quota_bytes) : "unlimited"} ·{" "}
                         <span className={a.status === "active" ? "text-foreground" : "text-destructive"}>
                           {a.status === "error" ? "needs reconnection" : a.status}
