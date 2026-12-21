@@ -19,7 +19,11 @@
     --muted-foreground: 0 0% 63.9%;
     --accent: 0 0% 14.9%;
     --accent-foreground: 0 0% 98%;
-    --destructive: 0 84.2% 60.2%; /* readable as text on the dark surface (~5:1) */
+    /* destructive is for text and icons (7.2:1 on the background, 5.5:1 on a
+       hovered menu item); destructive-solid is the fill behind white text
+       on destructive buttons (5.6:1). One red can't do both on dark. */
+    --destructive: 0 91% 71%;
+    --destructive-solid: 0 72% 45%;
     --destructive-foreground: 0 0% 98%;
     --border: 0 0% 14.9%;
     --input: 0 0% 14.9%;
@@ -51,12 +55,14 @@
     --muted-foreground: 0 0% 45.1%;
     --accent: 0 0% 96.1%;
     --accent-foreground: 0 0% 9%;
-    --destructive: 0 84.2% 60.2%;
+    --destructive: 0 74% 46%; /* 5.6:1 on white, 5.3:1 under white text */
+    --destructive-solid: 0 74% 46%;
     --destructive-foreground: 0 0% 98%;
     --border: 0 0% 89.8%;
     --input: 0 0% 89.8%;
     --ring: 0 0% 3.9%;
-    --brand: 192 91% 36%; /* cyan-600 */
+    --brand: 192 91% 36%; /* cyan-600; graphics only on white (3.8:1) */
+    --warning: 32 95% 38%; /* amber on white: 4.1:1 (the dark-theme amber is 1.8:1) */
   }
 }
 
@@ -91,24 +97,26 @@
   animation: page-in 0.24s var(--ease-out);
 }
 
-/* Rows of a freshly opened folder settle in, top first. The delay is capped
-   (see FilesPage) so a long folder never makes anyone wait. */
+/* Rows settle in when they first appear, top first. The delay is capped
+   (see FilesPage) so a long folder never makes anyone wait. `backwards`
+   holds the start frame only during the delay, so no row keeps a
+   transform (and its own stacking context) afterwards. */
 @keyframes row-in {
   from { opacity: 0; transform: translateY(3px); }
   to   { opacity: 1; transform: translateY(0); }
 }
 .animate-row-in {
-  animation: row-in 0.22s var(--ease-out) both;
+  animation: row-in 0.22s var(--ease-out) backwards;
 }
 
-/* A capacity segment fills from the left, like a disk filling up. */
+/* A capacity fill is revealed from the left, like a disk filling up. A clip,
+   not a scale, so the rounded end keeps its shape while it moves. */
 @keyframes fill-in {
-  from { transform: scaleX(0); }
-  to   { transform: scaleX(1); }
+  from { clip-path: inset(0 100% 0 0); }
+  to   { clip-path: inset(0 0 0 0); }
 }
 .animate-fill-in {
-  transform-origin: left;
-  animation: fill-in 0.7s var(--ease-out) both;
+  animation: fill-in 0.7s var(--ease-out) backwards;
 }
 
 /* Indeterminate progress: a short highlight sweeping the track while a
@@ -121,9 +129,10 @@
   animation: sweep 1.1s ease-in-out infinite;
 }
 
-/* Reduced motion: no travel or scaling; state changes still show, as
-   colour and opacity, and loading indicators still say something is
-   happening. */
+/* Reduced motion: nothing travels or scales; things fade instead, state
+   changes still show as colour and opacity, and loading indicators still
+   say something is happening. (The sidebar highlight and dialogs handle
+   it with motion-reduce: classes where they're defined.) */
 @media (prefers-reduced-motion: reduce) {
   .animate-page-in,
   .animate-row-in {
@@ -138,6 +147,14 @@
   [data-state="open"], [data-state="closed"] {
     --tw-enter-scale: 1 !important;
     --tw-exit-scale: 1 !important;
+  }
+  /* Menus: no slide. (Dialogs are centred with a translate, so they reset
+     their own travel in dialog.tsx instead of zeroing it here.) */
+  [role="menu"] {
+    --tw-enter-translate-x: 0 !important;
+    --tw-enter-translate-y: 0 !important;
+    --tw-exit-translate-x: 0 !important;
+    --tw-exit-translate-y: 0 !important;
   }
 }
 @keyframes fade {

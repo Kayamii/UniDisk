@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, HardDrive, OctagonAlert } from "lucide-react";
-import { api, type AccountSummary, type PoolStats } from "@/lib/api";
+import { toast } from "sonner";
+import { api, ApiError, type AccountSummary, type PoolStats } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { providerTitle } from "@/lib/providers";
 import { cn, formatBytes } from "@/lib/utils";
@@ -14,9 +15,10 @@ const CRITICAL_PCT = 95;
 
 type FillState = "ok" | "above" | "full";
 
-function fillState(pct: number, threshold: number): FillState {
+/** threshold is null when the routing setting couldn't be loaded. */
+function fillState(pct: number, threshold: number | null): FillState {
   if (pct >= CRITICAL_PCT) return "full";
-  if (pct >= threshold) return "above";
+  if (threshold != null && pct >= threshold) return "above";
   return "ok";
 }
 
@@ -26,28 +28,46 @@ const FILL: Record<FillState, string> = {
   full: "bg-critical",
 };
 
+const STATE_LABEL: Record<FillState, string> = {
+  ok: "",
+  above: "Above threshold",
+  full: "Almost full",
+};
+
+/** Percentage used; can exceed 100 when a provider reports more than the quota. */
 function pctOf(a: AccountSummary) {
-  return a.quota_bytes > 0 ? Math.min(100, (a.used_bytes / a.quota_bytes) * 100) : 0;
+  return a.quota_bytes > 0 ? (a.used_bytes / a.quota_bytes) * 100 : 0;
 }
 
 export function PoolPage() {
   const { can } = useAuth();
-  const [stats, setStats] = useState<PoolStats | null>(null);
+  const [data, setData] = useState<{ stats: PoolStats; threshold: number | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [threshold, setThreshold] = useState(80);
-  // The account under the pointer, highlighted in both the bar and the list.
+  // The account under the pointer, highlighted in the bar.
   const [hovered, setHovered] = useState<number | null>(null);
 
+  // Stats and the threshold arrive together, so nothing is drawn (or
+  // saved) against a placeholder threshold.
   useEffect(() => {
-    api.stats().then(setStats).catch((e) => setError(String(e.message ?? e)));
-    api.getSettings().then((s) => setThreshold(s.fill_threshold_pct)).catch(() => {});
+    Promise.all([api.stats(), api.getSettings().catch(() => null)])
+      .then(([stats, settings]) => setData({ stats, threshold: settings?.fill_threshold_pct ?? null }))
+      .catch((e) => setError(String(e.message ?? e)));
   }, []);
 
   if (error) return <p className="text-sm text-destructive">{error}</p>;
-  if (!stats) return <PoolSkeleton />;
+  if (!data) return <PoolSkeleton />;
 
+  const { stats, threshold } = data;
+  // The bar and the headline cover accounts that report a quota; usage on
+  // the others is mentioned separately so "used of" never exceeds "of".
   const sized = stats.accounts.filter((a) => a.quota_bytes > 0);
-  const unlimited = stats.accounts.length - sized.length;
+  const unsized = stats.accounts.filter((a) => a.quota_bytes <= 0);
+  const used = sized.reduce((n, a) => n + a.used_bytes, 0);
+  const total = sized.reduce((n, a) => n + a.quota_bytes, 0);
+  // Per account, so one account over its quota doesn't hide another's room.
+  const free = sized.reduce((n, a) => n + Math.max(0, a.quota_bytes - a.used_bytes), 0);
+  const unsizedUsed = unsized.reduce((n, a) => n + a.used_bytes, 0);
+  const showAboveKey = threshold != null && threshold < CRITICAL_PCT;
 
   return (
     <div className="space-y-8">
@@ -59,40 +79,64 @@ export function PoolPage() {
         </p>
       </div>
 
-      <Card>
-        <CardContent className="space-y-5 p-6">
-          <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-            <p className="text-sm text-muted-foreground">
-              <span className="text-3xl font-semibold tracking-tight text-foreground">
-                {formatBytes(stats.used_bytes)}
-              </span>{" "}
-              used of {formatBytes(stats.total_bytes)}
-            </p>
-            <p className="text-sm text-muted-foreground">
-              <span className="font-medium text-foreground">{formatBytes(stats.available_bytes)}</span> free
-            </p>
-          </div>
+      {stats.accounts.length > 0 && (
+        <Card>
+          <CardContent className="space-y-5 p-6">
+            {sized.length > 0 ? (
+              <>
+                <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+                  <p className="text-sm text-muted-foreground">
+                    <span className="text-3xl font-semibold tracking-tight text-foreground">
+                      {formatBytes(used)}
+                    </span>{" "}
+                    used of {formatBytes(total)}
+                  </p>
+                  <p className="text-sm text-muted-foreground">
+                    <span className="font-medium text-foreground">{formatBytes(free)}</span> free
+                  </p>
+                </div>
 
-          {sized.length > 0 ? (
-            <PoolBar accounts={sized} threshold={threshold} hovered={hovered} onHover={setHovered} />
-          ) : (
-            <div className="h-3 rounded-full bg-secondary" />
-          )}
+                <PoolBar accounts={sized} threshold={threshold} hovered={hovered} onHover={setHovered} />
 
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
-            <Key className="bg-brand" label="Has room" />
-            <Key className="bg-warning" label={`Above ${threshold}% — new files go elsewhere`} />
-            <Key className="bg-critical" label={`Over ${CRITICAL_PCT}% — almost full`} />
-            {unlimited > 0 && (
-              <span>
-                {unlimited} {unlimited === 1 ? "account reports" : "accounts report"} no quota and {unlimited === 1 ? "isn't" : "aren't"} shown
-              </span>
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
+                  <Key className="bg-brand" label="Has room" />
+                  {showAboveKey && (
+                    <Key className="bg-warning" label={`Above ${threshold}%: new files go to other accounts first`} />
+                  )}
+                  <Key className="bg-critical" label={`Over ${CRITICAL_PCT}%: almost full`} />
+                  {unsized.length > 0 && (
+                    <span>
+                      Plus {formatBytes(unsizedUsed)} on {unsized.length}{" "}
+                      {unsized.length === 1 ? "account" : "accounts"} without a quota
+                    </span>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="space-y-1">
+                <p className="text-sm text-muted-foreground">
+                  <span className="text-3xl font-semibold tracking-tight text-foreground">
+                    {formatBytes(unsizedUsed)}
+                  </span>{" "}
+                  used
+                </p>
+                <p className="text-sm text-muted-foreground">
+                  {stats.accounts.length === 1 ? "This account doesn't" : "None of these accounts"} report
+                  {stats.accounts.length === 1 ? "" : "s"} a storage quota, so the pool&apos;s total size
+                  isn&apos;t known.
+                </p>
+              </div>
             )}
-          </div>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      )}
 
-      {can("settings.manage") && <RoutingCard value={threshold} onSaved={setThreshold} />}
+      {can("settings.manage") &&
+        (threshold != null ? (
+          <RoutingCard value={threshold} onSaved={(pct) => setData({ stats, threshold: pct })} />
+        ) : (
+          <p className="text-sm text-muted-foreground">The routing setting couldn&apos;t be loaded.</p>
+        ))}
 
       <div className="space-y-3">
         <h2 className="text-sm font-medium text-muted-foreground">Accounts</h2>
@@ -108,7 +152,6 @@ export function PoolPage() {
                 account={a}
                 threshold={threshold}
                 highlighted={hovered === a.id}
-                dimmed={hovered !== null && hovered !== a.id}
                 onHover={setHovered}
               />
             ))}
@@ -121,51 +164,79 @@ export function PoolPage() {
 
 /**
  * PoolBar draws the pool as what it is: the accounts side by side, each
- * segment as wide as its quota and filled as far as it's used.
+ * segment as wide as its quota and filled as far as it's used. Each
+ * segment's details are in its accessible name and in the account list, so
+ * the segments aren't separate tab stops.
  */
 function PoolBar({
   accounts, threshold, hovered, onHover,
 }: {
   accounts: AccountSummary[];
-  threshold: number;
+  threshold: number | null;
   hovered: number | null;
   onHover: (id: number | null) => void;
 }) {
+  const total = accounts.reduce((n, a) => n + a.quota_bytes, 0);
+  // Dim the others only for an account that is in the bar.
+  const active = accounts.some((a) => a.id === hovered) ? hovered : null;
+
+  // Esc dismisses the tooltip (WCAG 1.4.13).
+  useEffect(() => {
+    if (hovered == null) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onHover(null);
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [hovered, onHover]);
+
+  let start = 0;
   return (
-    <div className="flex h-3 w-full gap-0.5" onMouseLeave={() => onHover(null)}>
+    <div
+      className={cn("flex h-3 w-full", accounts.length > 40 ? "gap-px" : "gap-0.5")}
+      onMouseLeave={() => onHover(null)}
+    >
       {accounts.map((a, i) => {
+        const share = a.quota_bytes / total;
+        // Where the segment's middle sits, to keep its tooltip in the card.
+        const mid = start + share / 2;
+        start += share;
         const pct = pctOf(a);
         const state = fillState(pct, threshold);
+        const stateText = STATE_LABEL[state] ? ` · ${STATE_LABEL[state].toLowerCase()}` : "";
+        const detail = `${formatBytes(a.used_bytes)} of ${formatBytes(a.quota_bytes)} · ${Math.round(pct)}%${stateText}`;
         return (
           <div
             key={a.id}
-            tabIndex={0}
             role="img"
-            aria-label={`${a.display_name}: ${formatBytes(a.used_bytes)} of ${formatBytes(a.quota_bytes)} used (${Math.round(pct)}%)`}
+            aria-label={`${a.display_name}: ${detail}`}
             className={cn(
-              "group relative h-full min-w-1.5 rounded-[3px] bg-secondary outline-none transition-opacity duration-200 focus-visible:ring-1 focus-visible:ring-ring",
-              hovered !== null && hovered !== a.id && "opacity-40",
+              "relative h-full min-w-[3px] rounded-[3px] bg-secondary transition-opacity duration-200",
+              active !== null && active !== a.id && "opacity-40",
             )}
-            style={{ flexGrow: a.quota_bytes, flexBasis: 0 }}
+            style={{ flexGrow: share, flexBasis: 0 }}
             onMouseEnter={() => onHover(a.id)}
-            onFocus={() => onHover(a.id)}
-            onBlur={() => onHover(null)}
           >
             <div className="h-full overflow-hidden rounded-[3px]">
               <div
                 className={cn("animate-fill-in h-full", FILL[state])}
-                style={{ width: `${pct}%`, animationDelay: `${Math.min(i * 70, 350)}ms` }}
+                style={{ width: `${Math.min(100, pct)}%`, animationDelay: `${Math.min(i * 70, 350)}ms` }}
               />
             </div>
-            <div
-              role="tooltip"
-              className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-2 w-max max-w-56 -translate-x-1/2 translate-y-1 rounded-md border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground opacity-0 shadow-md transition-[opacity,transform] duration-150 ease-out group-hover:translate-y-0 group-hover:opacity-100 group-focus-visible:translate-y-0 group-focus-visible:opacity-100"
-            >
-              <p className="font-medium">{a.display_name}</p>
-              <p className="tabular-nums text-muted-foreground">
-                {formatBytes(a.used_bytes)} of {formatBytes(a.quota_bytes)} · {Math.round(pct)}%
-              </p>
-            </div>
+            {hovered === a.id && (
+              // Outer: position (its transform must not be animated, or a
+              // centred tooltip slides sideways). Inner: the fade-in.
+              <div
+                aria-hidden
+                className={cn(
+                  "pointer-events-none absolute bottom-full z-10 mb-2 w-max max-w-56",
+                  mid < 1 / 3 ? "left-0" : mid > 2 / 3 ? "right-0" : "left-1/2 -translate-x-1/2",
+                )}
+              >
+                <div className="rounded-md border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground shadow-md animate-in fade-in-0 duration-150 motion-safe:slide-in-from-bottom-1">
+                  <p className="font-medium">{a.display_name}</p>
+                  <p className="tabular-nums text-muted-foreground">{detail}</p>
+                </div>
+              </div>
+            )}
           </div>
         );
       })}
@@ -183,24 +254,20 @@ function Key({ className, label }: { className: string; label: string }) {
 }
 
 function AccountCard({
-  account: a, threshold, highlighted, dimmed, onHover,
+  account: a, threshold, highlighted, onHover,
 }: {
   account: AccountSummary;
-  threshold: number;
+  threshold: number | null;
   highlighted: boolean;
-  dimmed: boolean;
   onHover: (id: number | null) => void;
 }) {
   const limited = a.quota_bytes > 0;
   const pct = pctOf(a);
   const state = fillState(pct, threshold);
+  const showTick = threshold != null && threshold < 100;
   return (
     <Card
-      className={cn(
-        "transition-[opacity,border-color] duration-200",
-        highlighted && "border-foreground/25",
-        dimmed && "opacity-60",
-      )}
+      className={cn("transition-[border-color] duration-200", highlighted && "border-foreground/30")}
       onMouseEnter={() => onHover(a.id)}
       onMouseLeave={() => onHover(null)}
     >
@@ -215,21 +282,26 @@ function AccountCard({
           </div>
           {limited && <StateBadge state={state} />}
         </div>
-        <div className="relative">
-          <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
-            {limited && (
-              <div className={cn("animate-fill-in h-full rounded-full", FILL[state])} style={{ width: `${pct}%` }} />
+        {/* No bar without a quota: there's nothing to fill. */}
+        {limited && (
+          <div className="relative">
+            <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
+              <div
+                className={cn("animate-fill-in h-full rounded-full", FILL[state])}
+                style={{ width: `${Math.min(100, pct)}%` }}
+              />
+            </div>
+            {showTick && (
+              // The routing threshold: past this mark, new files go to other
+              // accounts first.
+              <span
+                aria-hidden
+                className="absolute -top-0.5 h-3 w-px bg-foreground/50"
+                style={{ left: `calc(${threshold}% - 0.5px)` }}
+              />
             )}
           </div>
-          {limited && (
-            // The routing threshold: past this mark, new files go elsewhere.
-            <span
-              aria-hidden
-              className="absolute -top-0.5 h-3 w-px bg-foreground/50"
-              style={{ left: `${threshold}%` }}
-            />
-          )}
-        </div>
+        )}
         <p className="flex justify-between text-xs text-muted-foreground">
           <span className="tabular-nums">
             {formatBytes(a.used_bytes)} of {limited ? formatBytes(a.quota_bytes) : "unlimited"}
@@ -248,7 +320,7 @@ function StateBadge({ state }: { state: FillState }) {
   return (
     <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
       <Icon className={cn("h-3.5 w-3.5", full ? "text-critical" : "text-warning")} />
-      {full ? "Almost full" : "Above threshold"}
+      {STATE_LABEL[state]}
     </span>
   );
 }
@@ -260,7 +332,7 @@ function PoolSkeleton() {
         <Skeleton className="h-7 w-48" />
         <Skeleton className="h-4 w-64" />
       </div>
-      <Skeleton className="h-40 w-full rounded-xl" />
+      <Skeleton className="h-36 w-full rounded-xl" />
       <div className="grid gap-3 sm:grid-cols-2">
         {Array.from({ length: 4 }).map((_, i) => (
           <Skeleton key={i} className="h-28 rounded-xl" />
@@ -271,12 +343,15 @@ function PoolSkeleton() {
 }
 
 // RoutingCard lets the user set the fill threshold that drives upload routing.
+// It's rendered only once the saved value has loaded, so it starts from it
+// and needs no syncing; after a save the parent's value matches its own.
 function RoutingCard({ value, onSaved }: { value: number; onSaved: (pct: number) => void }) {
   const [pct, setPct] = useState<number | null>(value);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-  useEffect(() => setPct(value), [value]);
+  useEffect(() => () => clearTimeout(timer.current), []);
 
   async function save() {
     if (pct == null) return;
@@ -284,10 +359,13 @@ function RoutingCard({ value, onSaved }: { value: number; onSaved: (pct: number)
     setSaved(false);
     try {
       const s = await api.updateSettings({ fill_threshold_pct: pct });
+      setSaved(true);
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => setSaved(false), 2500);
       setPct(s.fill_threshold_pct);
       onSaved(s.fill_threshold_pct);
-      setSaved(true);
-      setTimeout(() => setSaved(false), 2500);
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : "Could not save the threshold");
     } finally {
       setBusy(false);
     }
@@ -322,16 +400,21 @@ function RoutingCard({ value, onSaved }: { value: number; onSaved: (pct: number)
               <span className="text-sm text-muted-foreground">% used</span>
             </div>
           </div>
-          <Button onClick={save} disabled={busy || pct == null}>
+          <Button onClick={save} disabled={busy || pct == null || pct === value}>
             {busy ? "Saving…" : "Save"}
           </Button>
+          {/* The visible word stays while it fades out; the live region
+              announces it once. */}
           <span
+            aria-hidden
             className={cn(
               "pb-2 text-sm text-muted-foreground transition-opacity duration-300",
               saved ? "opacity-100" : "opacity-0",
             )}
-            aria-live="polite"
           >
+            Saved
+          </span>
+          <span className="sr-only" aria-live="polite">
             {saved ? "Saved" : ""}
           </span>
         </div>
