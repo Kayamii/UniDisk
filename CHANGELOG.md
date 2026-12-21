@@ -8,22 +8,28 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ### Changed
 - The Storage Pool bar now shows the pool as its accounts side by side, each
-  as wide as its quota and filled as far as it's used. Accounts above the
-  routing threshold or almost full are marked in colour with an icon and a
-  label, and each account's bar shows where the threshold is. Pointing at an
-  account highlights it in both the bar and the list.
+  as wide as its quota and filled as far as it's used. In the account list,
+  accounts above the routing threshold or almost full are marked with an
+  icon, a label and a colour, and each account's bar shows where the
+  threshold is; in the bar, the state is in each segment's tooltip and
+  accessible name. The headline counts accounts that report a quota, and
+  usage on accounts without one is listed separately.
 - Motion and feedback across the app: the sidebar highlight slides to the
-  current page, folders' rows settle in when opened, dialogs and menus open
-  from where they belong, buttons respond to presses, and an upload shows
-  activity before its first bytes arrive. All of it is reduced when the
-  system asks for reduced motion.
-- Provider names are shown as "Google Drive", "S3", … instead of internal ids,
-  and file dates are shorter ("14 Dec 2026", "Today, 14:05"; the full time is
-  on hover).
+  current page, a folder's rows settle in when it opens (and new rows when
+  they appear), dialogs and menus open from where they belong, buttons
+  respond to presses, and an upload shows activity before its first bytes
+  arrive. With reduced motion turned on in the system, nothing slides or
+  scales; things fade instead.
+- Provider names are shown as "Google Drive", "S3", … instead of internal ids.
+- File dates are shorter: a time for today's changes, a date otherwise, in
+  the browser's language, with the full date and time on hover.
+- Text selection, the text cursor and scrollbars follow the theme. A grid
+  item's actions can be reached with the keyboard.
 
 ### Fixed
-- Destructive actions and error messages are readable in the dark theme
-  (their red was too dark against the background).
+- Error text and destructive menu items are readable in both themes (the
+  dark theme's red was about 2:1 against the background, the light theme's
+  3.8:1), and destructive buttons keep white text at 5:1 or more.
 
 ## [1.1.1] — 2026-12-18
 

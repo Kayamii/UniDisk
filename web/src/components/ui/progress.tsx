@@ -26,7 +26,8 @@ const Progress = React.forwardRef<HTMLDivElement, ProgressProps>(
         {...props}
       >
         {indeterminate ? (
-          <div className={cn("animate-sweep absolute inset-y-0 w-2/5 rounded-full bg-primary/60", indicatorClassName)} />
+          // Softer than a real fill, whatever colour is passed in.
+          <div className={cn("animate-sweep absolute inset-y-0 w-2/5 rounded-full bg-primary opacity-60", indicatorClassName)} />
         ) : (
           <div
             className={cn(

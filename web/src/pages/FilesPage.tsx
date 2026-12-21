@@ -56,7 +56,12 @@ export function FilesPage() {
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [accounts, setAccounts] = useState<Record<number, Account>>({});
-  const [loading, setLoading] = useState(true);
+  // The folder whose contents `items` holds. A refresh of the same folder
+  // (after an upload, rename, delete) keeps its rows on screen instead of
+  // flashing a skeleton and replaying every row's entrance; only a new
+  // folder shows the skeleton.
+  const [loadedFolder, setLoadedFolder] = useState<number | null | undefined>(undefined);
+  const loadedRef = useRef<number | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [uploads, setUploads] = useState<UploadState[]>([]);
   const [downloading, setDownloading] = useState<Record<number, string>>({});
@@ -78,7 +83,6 @@ export function FilesPage() {
   shownFolder.current = current.id;
 
   const load = useCallback(() => {
-    setLoading(true);
     setError(null);
     const folder = current.id;
     api
@@ -86,10 +90,19 @@ export function FilesPage() {
       .then((page) => {
         if (shownFolder.current !== folder) return;
         setItems(page);
+        loadedRef.current = folder;
+        setLoadedFolder(folder);
         setHasMore(page.length === PAGE_SIZE);
       })
-      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)))
-      .finally(() => setLoading(false));
+      .catch((e) => {
+        if (shownFolder.current !== folder) return;
+        setError(e instanceof ApiError ? e.message : String(e));
+        // A failed refresh keeps what's shown; a failed open must not show
+        // the previous folder's rows under this one's name.
+        if (loadedRef.current !== folder) setItems([]);
+        loadedRef.current = folder;
+        setLoadedFolder(folder);
+      });
   }, [current.id]);
 
   useEffect(load, [load]);
@@ -283,6 +296,7 @@ export function FilesPage() {
   const uploading = uploads.length > 0;
   const searching = results !== null;
   const shown = searching ? results! : items;
+  const today = new Date().toDateString();
 
   const rowActions = (node: FileNode) => {
     const dl = downloading[node.id];
@@ -459,16 +473,23 @@ export function FilesPage() {
       {/* Active uploads */}
       {uploads.map((u) => {
         const pct = u.total > 0 ? (u.loaded / u.total) * 100 : 0;
+        // Nothing reported yet (an empty file has nothing to report).
+        const waiting = u.loaded === 0 && u.total > 0;
         return (
           <Card key={u.name} className="animate-row-in">
             <CardContent className="space-y-2 p-4">
               <div className="flex items-center justify-between text-sm">
                 <span className="truncate font-medium">{u.name}</span>
                 <span className="shrink-0 tabular-nums text-muted-foreground">
-                  {u.loaded === 0 ? "Starting…" : `${Math.round(pct)}% · ${formatBytes(u.bps)}/s`}
+                  {waiting ? "Starting…" : `${Math.round(pct)}% · ${formatBytes(u.bps)}/s`}
                 </span>
               </div>
-              <Progress value={pct} indeterminate={u.loaded === 0} indicatorClassName="bg-brand" />
+              <Progress
+                value={pct}
+                indeterminate={waiting}
+                indicatorClassName="bg-brand"
+                aria-label={`Uploading ${u.name}`}
+              />
               <p className="text-xs tabular-nums text-muted-foreground">
                 {formatBytes(u.loaded)} of {formatBytes(u.total)}
               </p>
@@ -478,7 +499,7 @@ export function FilesPage() {
       })}
 
       {/* Content */}
-      {loading && !searching ? (
+      {loadedFolder !== current.id && !error && !searching ? (
         <LoadingState view={view} />
       ) : shown.length === 0 ? (
         <EmptyState searching={searching} readOnly={readOnly} canUpload={canAddHere && !searching} onUpload={() => fileInput.current?.click()} />
@@ -541,11 +562,8 @@ export function FilesPage() {
                     <TableCell className="tabular-nums text-muted-foreground">
                       {node.is_dir || (!isDownloadable(node) && node.size_bytes === 0) ? "—" : formatBytes(node.size_bytes)}
                     </TableCell>
-                    <TableCell
-                      className="tabular-nums text-muted-foreground"
-                      title={new Date(node.provider_modified_at ?? node.updated_at).toLocaleString()}
-                    >
-                      {formatModified(node.provider_modified_at ?? node.updated_at)}
+                    <TableCell className="tabular-nums text-muted-foreground">
+                      <Modified iso={node.provider_modified_at ?? node.updated_at} today={today} />
                     </TableCell>
                     <TableCell>{rowActions(node)}</TableCell>
                   </TableRow>
@@ -556,7 +574,7 @@ export function FilesPage() {
         </div>
       )}
 
-      {hasMore && !searching && !loading && (
+      {hasMore && !searching && loadedFolder === current.id && (
         <div className="flex justify-center">
           <Button variant="outline" size="sm" onClick={loadMore} disabled={loadingMore}>
             {loadingMore && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -584,14 +602,29 @@ function rowDelay(i: number): React.CSSProperties {
   return { animationDelay: `${Math.min(i * 18, 160)}ms` };
 }
 
-const dateFmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
-const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+// Dates follow the browser's locale, including the word for "today".
+const dateFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const timeFmt = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+const fullFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const todayWord = (() => {
+  const w = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(0, "day");
+  return w.charAt(0).toLocaleUpperCase() + w.slice(1);
+})();
 
-/** formatModified: "Today, 14:05" today, otherwise "14 Dec 2026". Full value on hover. */
-function formatModified(iso: string): string {
+/**
+ * Modified shows a time for today's changes and a date otherwise, with the
+ * full date and time on hover. `today` is computed once per render, not
+ * once per row.
+ */
+function Modified({ iso, today }: { iso: string; today: string }) {
   const d = new Date(iso);
-  const now = new Date();
-  return d.toDateString() === now.toDateString() ? `Today, ${timeFmt.format(d)}` : dateFmt.format(d);
+  if (Number.isNaN(d.getTime())) return <>—</>;
+  const label = d.toDateString() === today ? `${todayWord}, ${timeFmt.format(d)}` : dateFmt.format(d);
+  return (
+    <time dateTime={d.toISOString()} title={fullFmt.format(d)}>
+      {label}
+    </time>
+  );
 }
 
 function LoadingState({ view }: { view: ViewMode }) {

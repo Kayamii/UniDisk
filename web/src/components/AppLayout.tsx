@@ -29,26 +29,32 @@ function useTheme() {
 
 /**
  * useNavPill measures the active nav link so a single highlight can slide
- * between items. It doesn't animate on first paint (nothing to slide from),
- * and fades out when the current page isn't in the list (e.g. /account).
+ * between items. It slides only from one item to another; when it appears
+ * (first paint, or coming back from a page outside the list such as
+ * /account) it fades in where it belongs, and it fades out when the current
+ * page isn't in the list.
  */
-function useNavPill(pathname: string, count: number) {
+function useNavPill(pathname: string, items: string) {
   const ref = useRef<HTMLElement>(null);
-  const [pill, setPill] = useState({ top: 0, height: 0, visible: false, animate: false });
+  const [pill, setPill] = useState({ top: 0, height: 0, visible: false, slide: false });
   useLayoutEffect(() => {
+    const nav = ref.current;
+    if (!nav) return;
     const measure = () => {
-      const nav = ref.current;
-      const active = nav?.querySelector<HTMLElement>('a[aria-current="page"]');
+      const active = nav.querySelector<HTMLElement>('a[aria-current="page"]');
       setPill((p) =>
         active
-          ? { top: active.offsetTop, height: active.offsetHeight, visible: true, animate: p.visible }
-          : { ...p, visible: false, animate: true }
+          ? { top: active.offsetTop, height: active.offsetHeight, visible: true, slide: p.visible }
+          : { ...p, visible: false, slide: false }
       );
     };
     measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, [pathname, count]);
+    // Re-measure when the nav itself changes size (fonts, zoom, layout),
+    // not only when the window does.
+    const ro = new ResizeObserver(measure);
+    ro.observe(nav);
+    return () => ro.disconnect();
+  }, [pathname, items]);
   return { ref, ...pill };
 }
 
@@ -56,7 +62,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
   const { user, logout, can } = useAuth();
   const { light, toggle } = useTheme();
   const visibleNav = nav.filter((item) => can(item.priv));
-  const pill = useNavPill(useLocation().pathname, visibleNav.length);
+  const pill = useNavPill(useLocation().pathname, visibleNav.map((i) => i.to).join(" "));
   const navRef = pill.ref;
 
   return (
@@ -73,7 +79,9 @@ export function AppLayout({ children }: { children: ReactNode }) {
             aria-hidden
             className={cn(
               "absolute inset-x-3 top-0 rounded-md bg-accent",
-              pill.animate && "transition-[transform,height,opacity] duration-300 ease-out",
+              pill.slide
+                ? "transition-[transform,height,opacity] duration-300 ease-out motion-reduce:transition-opacity"
+                : "transition-opacity duration-200",
             )}
             style={{ transform: `translateY(${pill.top}px)`, height: pill.height, opacity: pill.visible ? 1 : 0 }}
           />
