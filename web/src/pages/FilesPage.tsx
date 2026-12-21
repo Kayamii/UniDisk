@@ -62,6 +62,7 @@ export function FilesPage() {
   // folder shows the skeleton.
   const [loadedFolder, setLoadedFolder] = useState<number | null | undefined>(undefined);
   const loadedRef = useRef<number | null | undefined>(undefined);
+  const shownCount = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [uploads, setUploads] = useState<UploadState[]>([]);
   const [downloading, setDownloading] = useState<Record<number, string>>({});
@@ -85,21 +86,27 @@ export function FilesPage() {
   const load = useCallback(() => {
     setError(null);
     const folder = current.id;
+    // A refresh re-reads as many rows as are shown, so rows added with
+    // "Load more" don't silently disappear.
+    const limit = loadedRef.current === folder ? Math.max(PAGE_SIZE, shownCount.current) : PAGE_SIZE;
     api
-      .files(folder, { limit: PAGE_SIZE, offset: 0 })
+      .files(folder, { limit, offset: 0 })
       .then((page) => {
         if (shownFolder.current !== folder) return;
         setItems(page);
         loadedRef.current = folder;
         setLoadedFolder(folder);
-        setHasMore(page.length === PAGE_SIZE);
+        setHasMore(page.length === limit);
       })
       .catch((e) => {
         if (shownFolder.current !== folder) return;
         setError(e instanceof ApiError ? e.message : String(e));
         // A failed refresh keeps what's shown; a failed open must not show
         // the previous folder's rows under this one's name.
-        if (loadedRef.current !== folder) setItems([]);
+        if (loadedRef.current !== folder) {
+          setItems([]);
+          setHasMore(false);
+        }
         loadedRef.current = folder;
         setLoadedFolder(folder);
       });
@@ -296,6 +303,7 @@ export function FilesPage() {
   const uploading = uploads.length > 0;
   const searching = results !== null;
   const shown = searching ? results! : items;
+  shownCount.current = items.length;
   const today = new Date().toDateString();
 
   const rowActions = (node: FileNode) => {
@@ -473,15 +481,17 @@ export function FilesPage() {
       {/* Active uploads */}
       {uploads.map((u) => {
         const pct = u.total > 0 ? (u.loaded / u.total) * 100 : 0;
-        // Nothing reported yet (an empty file has nothing to report).
-        const waiting = u.loaded === 0 && u.total > 0;
+        // Nothing reported yet (an empty file never reports any).
+        const waiting = u.loaded === 0;
         return (
           <Card key={u.name} className="animate-row-in">
             <CardContent className="space-y-2 p-4">
               <div className="flex items-center justify-between text-sm">
                 <span className="truncate font-medium">{u.name}</span>
                 <span className="shrink-0 tabular-nums text-muted-foreground">
-                  {waiting ? "Starting…" : `${Math.round(pct)}% · ${formatBytes(u.bps)}/s`}
+                  {waiting
+                    ? u.total > 0 ? "Starting…" : "Uploading…"
+                    : `${Math.round(pct)}% · ${formatBytes(u.bps)}/s`}
                 </span>
               </div>
               <Progress
@@ -499,10 +509,13 @@ export function FilesPage() {
       })}
 
       {/* Content */}
-      {loadedFolder !== current.id && !error && !searching ? (
+      {loadedFolder !== current.id && !searching ? (
         <LoadingState view={view} />
       ) : shown.length === 0 ? (
-        <EmptyState searching={searching} readOnly={readOnly} canUpload={canAddHere && !searching} onUpload={() => fileInput.current?.click()} />
+        // After a failed load the error says what happened; "empty" would be wrong.
+        error && !searching ? null : (
+          <EmptyState searching={searching} readOnly={readOnly} canUpload={canAddHere && !searching} onUpload={() => fileInput.current?.click()} />
+        )
       ) : view === "grid" ? (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
           {shown.map((node, i) => {

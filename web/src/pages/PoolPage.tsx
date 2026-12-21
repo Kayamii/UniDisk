@@ -64,7 +64,8 @@ export function PoolPage() {
   const unsized = stats.accounts.filter((a) => a.quota_bytes <= 0);
   const used = sized.reduce((n, a) => n + a.used_bytes, 0);
   const total = sized.reduce((n, a) => n + a.quota_bytes, 0);
-  const free = Math.max(0, total - used);
+  // Per account, so one account over its quota doesn't hide another's room.
+  const free = sized.reduce((n, a) => n + Math.max(0, a.quota_bytes - a.used_bytes), 0);
   const unsizedUsed = unsized.reduce((n, a) => n + a.used_bytes, 0);
   const showAboveKey = threshold != null && threshold < CRITICAL_PCT;
 
@@ -176,6 +177,8 @@ function PoolBar({
   onHover: (id: number | null) => void;
 }) {
   const total = accounts.reduce((n, a) => n + a.quota_bytes, 0);
+  // Dim the others only for an account that is in the bar.
+  const active = accounts.some((a) => a.id === hovered) ? hovered : null;
 
   // Esc dismisses the tooltip (WCAG 1.4.13).
   useEffect(() => {
@@ -207,7 +210,7 @@ function PoolBar({
             aria-label={`${a.display_name}: ${detail}`}
             className={cn(
               "relative h-full min-w-[3px] rounded-[3px] bg-secondary transition-opacity duration-200",
-              hovered !== null && hovered !== a.id && "opacity-40",
+              active !== null && active !== a.id && "opacity-40",
             )}
             style={{ flexGrow: share, flexBasis: 0 }}
             onMouseEnter={() => onHover(a.id)}
@@ -219,15 +222,19 @@ function PoolBar({
               />
             </div>
             {hovered === a.id && (
+              // Outer: position (its transform must not be animated, or a
+              // centred tooltip slides sideways). Inner: the fade-in.
               <div
                 aria-hidden
                 className={cn(
-                  "pointer-events-none absolute bottom-full z-10 mb-2 w-max max-w-56 rounded-md border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground shadow-md animate-in fade-in-0 duration-150 motion-safe:slide-in-from-bottom-1",
+                  "pointer-events-none absolute bottom-full z-10 mb-2 w-max max-w-56",
                   mid < 1 / 3 ? "left-0" : mid > 2 / 3 ? "right-0" : "left-1/2 -translate-x-1/2",
                 )}
               >
-                <p className="font-medium">{a.display_name}</p>
-                <p className="tabular-nums text-muted-foreground">{detail}</p>
+                <div className="rounded-md border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground shadow-md animate-in fade-in-0 duration-150 motion-safe:slide-in-from-bottom-1">
+                  <p className="font-medium">{a.display_name}</p>
+                  <p className="tabular-nums text-muted-foreground">{detail}</p>
+                </div>
               </div>
             )}
           </div>
@@ -257,7 +264,7 @@ function AccountCard({
   const limited = a.quota_bytes > 0;
   const pct = pctOf(a);
   const state = fillState(pct, threshold);
-  const showTick = limited && threshold != null && threshold < 100;
+  const showTick = threshold != null && threshold < 100;
   return (
     <Card
       className={cn("transition-[border-color] duration-200", highlighted && "border-foreground/30")}
@@ -275,25 +282,26 @@ function AccountCard({
           </div>
           {limited && <StateBadge state={state} />}
         </div>
-        <div className="relative">
-          <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
-            {limited && (
+        {/* No bar without a quota: there's nothing to fill. */}
+        {limited && (
+          <div className="relative">
+            <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
               <div
                 className={cn("animate-fill-in h-full rounded-full", FILL[state])}
                 style={{ width: `${Math.min(100, pct)}%` }}
               />
+            </div>
+            {showTick && (
+              // The routing threshold: past this mark, new files go to other
+              // accounts first.
+              <span
+                aria-hidden
+                className="absolute -top-0.5 h-3 w-px bg-foreground/50"
+                style={{ left: `calc(${threshold}% - 0.5px)` }}
+              />
             )}
           </div>
-          {showTick && (
-            // The routing threshold: past this mark, new files go to other
-            // accounts first.
-            <span
-              aria-hidden
-              className="absolute -top-0.5 h-3 w-px bg-foreground/50"
-              style={{ left: `calc(${threshold}% - 0.5px)` }}
-            />
-          )}
-        </div>
+        )}
         <p className="flex justify-between text-xs text-muted-foreground">
           <span className="tabular-nums">
             {formatBytes(a.used_bytes)} of {limited ? formatBytes(a.quota_bytes) : "unlimited"}
@@ -395,13 +403,18 @@ function RoutingCard({ value, onSaved }: { value: number; onSaved: (pct: number)
           <Button onClick={save} disabled={busy || pct == null || pct === value}>
             {busy ? "Saving…" : "Save"}
           </Button>
+          {/* The visible word stays while it fades out; the live region
+              announces it once. */}
           <span
+            aria-hidden
             className={cn(
               "pb-2 text-sm text-muted-foreground transition-opacity duration-300",
               saved ? "opacity-100" : "opacity-0",
             )}
-            aria-live="polite"
           >
+            Saved
+          </span>
+          <span className="sr-only" aria-live="polite">
             {saved ? "Saved" : ""}
           </span>
         </div>

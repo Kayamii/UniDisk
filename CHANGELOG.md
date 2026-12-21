@@ -19,7 +19,8 @@ All notable changes to UniDisk are documented here. The format is based on
   they appear), dialogs and menus open from where they belong, buttons
   respond to presses, and an upload shows activity before its first bytes
   arrive. With reduced motion turned on in the system, nothing slides or
-  scales; things fade instead.
+  scales: the sidebar highlight moves without sliding, and dialogs, menus,
+  tooltips and new rows only fade.
 - Provider names are shown as "Google Drive", "S3", … instead of internal ids.
 - File dates are shorter: a time for today's changes, a date otherwise, in
   the browser's language, with the full date and time on hover.
@@ -29,7 +30,8 @@ All notable changes to UniDisk are documented here. The format is based on
 ### Fixed
 - Error text and destructive menu items are readable in both themes (the
   dark theme's red was about 2:1 against the background, the light theme's
-  3.8:1), and destructive buttons keep white text at 5:1 or more.
+  3.8:1), and destructive buttons have white text at 4.5:1 or more, hover
+  included.
 
 ## [1.1.1] — 2026-12-18
 
