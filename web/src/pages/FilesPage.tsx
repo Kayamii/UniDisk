@@ -415,14 +415,14 @@ export function FilesPage() {
           )}
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="relative">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          <div className="relative w-full sm:w-auto">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               placeholder="Search files…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              className="h-9 w-44 pl-8 pr-8"
+              className="h-9 w-full pl-8 pr-8 sm:w-44"
             />
             {query && (
               <button
@@ -453,9 +453,9 @@ export function FilesPage() {
 
           {canAddHere && !searching && (
             <>
-              <Button variant="outline" size="sm" onClick={newFolder}>
+              <Button variant="outline" size="sm" onClick={newFolder} aria-label="New folder">
                 <FolderPlus className="h-4 w-4" />
-                New folder
+                <span className="hidden sm:inline">New folder</span>
               </Button>
               <Button size="sm" disabled={uploading} onClick={() => fileInput.current?.click()}>
                 <Upload className="h-4 w-4" />
@@ -551,7 +551,7 @@ export function FilesPage() {
               <TableRow>
                 <TableHead>Name</TableHead>
                 <TableHead className="w-32">Size</TableHead>
-                <TableHead className="w-44">Modified</TableHead>
+                <TableHead className="hidden w-44 sm:table-cell">Modified</TableHead>
                 <TableHead className="w-12" />
               </TableRow>
             </TableHeader>
@@ -575,7 +575,7 @@ export function FilesPage() {
                     <TableCell className="tabular-nums text-muted-foreground">
                       {node.is_dir || (!isDownloadable(node) && node.size_bytes === 0) ? "—" : formatBytes(node.size_bytes)}
                     </TableCell>
-                    <TableCell className="tabular-nums text-muted-foreground">
+                    <TableCell className="hidden tabular-nums text-muted-foreground sm:table-cell">
                       <Modified iso={node.provider_modified_at ?? node.updated_at} today={today} />
                     </TableCell>
                     <TableCell>{rowActions(node)}</TableCell>

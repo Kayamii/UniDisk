@@ -32,19 +32,20 @@ export function DemoBanner() {
         <FlaskConical className="h-3.5 w-3.5 text-primary" />
         Live demo
       </span>
-      <span className="text-muted-foreground">
+      <span className="text-muted-foreground sm:hidden">Runs only in this browser.</span>
+      <span className="hidden text-muted-foreground sm:inline">
         Runs entirely in your browser — no server, no account. Changes are saved
         to this browser's local storage and are visible only to you.
       </span>
       <div className="ml-auto flex items-center gap-2">
-        <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={reset}>
+        <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={reset} aria-label="Reset demo">
           <RotateCcw className="h-3.5 w-3.5" />
-          Reset demo
+          <span className="hidden sm:inline">Reset demo</span>
         </Button>
         <Button asChild variant="outline" size="sm" className="h-7 text-xs">
-          <a href={REPO_URL} target="_blank" rel="noreferrer">
+          <a href={REPO_URL} target="_blank" rel="noreferrer" aria-label="Source on GitHub">
             <Github className="h-3.5 w-3.5" />
-            Source
+            <span className="hidden sm:inline">Source</span>
           </a>
         </Button>
       </div>

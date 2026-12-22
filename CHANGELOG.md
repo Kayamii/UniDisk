@@ -6,6 +6,13 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- Phone layout: below 768 px the sidebar becomes a drawer opened from a top
+  bar, pages use tighter margins, and wide content adapts. The Files toolbar
+  stacks, the Modified column and some secondary table columns are hidden,
+  provider actions move under each account, and dialogs keep a margin and
+  scroll when taller than the screen. Nothing overflows sideways at 390 px.
+
 ### Changed
 - The Storage Pool bar now shows the pool as its accounts side by side, each
   as wide as its quota and filled as far as it's used. In the account list,

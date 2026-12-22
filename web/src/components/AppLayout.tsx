@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, useLocation } from "react-router";
-import { Files, HardDrive, Plug, Users, Shield, KeyRound, KeySquare, Moon, Sun, LogOut } from "lucide-react";
+import { Files, HardDrive, Plug, Users, Shield, KeyRound, KeySquare, Moon, Sun, LogOut, Menu } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/lib/auth";
 import type { Privilege } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/Logo";
 import { DemoBanner } from "@/components/DemoBanner";
+import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 
 // Each nav item is shown only if the user holds its required privilege.
 const nav: { to: string; label: string; icon: typeof Files; end: boolean; priv: Privilege }[] = [
@@ -58,101 +59,150 @@ function useNavPill(pathname: string, items: string) {
   return { ref, ...pill };
 }
 
-export function AppLayout({ children }: { children: ReactNode }) {
+/** The logo and product name, as shown at the top of the navigation. */
+function Brand() {
+  return (
+    <div className="flex items-center gap-2">
+      <Logo brand className="h-7 w-7" />
+      <span className="text-base font-semibold tracking-tight">UniDisk</span>
+    </div>
+  );
+}
+
+/**
+ * SidebarBody is the navigation and the account footer, shared by the
+ * desktop sidebar and the phone drawer.
+ */
+function SidebarBody({ light, toggle, onNavigate }: { light: boolean; toggle: () => void; onNavigate?: () => void }) {
   const { user, logout, can } = useAuth();
-  const { light, toggle } = useTheme();
   const visibleNav = nav.filter((item) => can(item.priv));
   const pill = useNavPill(useLocation().pathname, visibleNav.map((i) => i.to).join(" "));
   const navRef = pill.ref;
 
   return (
-    <div className="flex h-screen overflow-hidden bg-background">
-      <aside className="flex w-60 shrink-0 flex-col border-r">
-        <div className="flex h-14 items-center gap-2 border-b px-5">
-          <Logo brand className="h-7 w-7" />
-          <span className="text-base font-semibold tracking-tight">UniDisk</span>
-        </div>
-
-        <nav ref={navRef} className="relative flex-1 space-y-1 p-3">
-          {/* One highlight that slides to the active item. */}
-          <span
-            aria-hidden
-            className={cn(
-              "absolute inset-x-3 top-0 rounded-md bg-accent",
-              pill.slide
-                ? "transition-[transform,height,opacity] duration-300 ease-out motion-reduce:transition-opacity"
-                : "transition-opacity duration-200",
-            )}
-            style={{ transform: `translateY(${pill.top}px)`, height: pill.height, opacity: pill.visible ? 1 : 0 }}
-          />
-          {visibleNav.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              className={({ isActive }) =>
-                cn(
-                  "group relative flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors duration-150",
-                  isActive
-                    ? "text-accent-foreground"
-                    : "text-muted-foreground hover:bg-accent/40 hover:text-foreground"
-                )
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  <item.icon
-                    className={cn(
-                      "h-4 w-4 transition-colors duration-150",
-                      isActive && "text-brand",
-                    )}
-                  />
-                  {item.label}
-                </>
-              )}
-            </NavLink>
-          ))}
-        </nav>
-
-        <div className="space-y-2 border-t p-3">
-          <div className="flex items-center justify-between px-1">
-            <div className="min-w-0">
-              <p className="truncate text-xs font-medium" title={user?.email}>
-                {user?.email}
-              </p>
-              {user?.role_name && (
-                <p className="text-[11px] text-muted-foreground">{user.role_name}</p>
-              )}
-            </div>
-            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={toggle} title="Toggle theme">
-              {light ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
-            </Button>
-          </div>
+    <>
+      <nav ref={navRef} className="relative flex-1 space-y-1 p-3">
+        {/* One highlight that slides to the active item. */}
+        <span
+          aria-hidden
+          className={cn(
+            "absolute inset-x-3 top-0 rounded-md bg-accent",
+            pill.slide
+              ? "transition-[transform,height,opacity] duration-300 ease-out motion-reduce:transition-opacity"
+              : "transition-opacity duration-200",
+          )}
+          style={{ transform: `translateY(${pill.top}px)`, height: pill.height, opacity: pill.visible ? 1 : 0 }}
+        />
+        {visibleNav.map((item) => (
           <NavLink
-            to="/account"
+            key={item.to}
+            to={item.to}
+            end={item.end}
+            onClick={onNavigate}
             className={({ isActive }) =>
               cn(
-                "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+                "group relative flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors duration-150",
                 isActive
-                  ? "bg-accent text-accent-foreground"
-                  : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+                  ? "text-accent-foreground"
+                  : "text-muted-foreground hover:bg-accent/40 hover:text-foreground"
               )
             }
           >
-            <KeyRound className="h-4 w-4" />
-            Change password
+            {({ isActive }) => (
+              <>
+                <item.icon
+                  className={cn(
+                    "h-4 w-4 transition-colors duration-150",
+                    isActive && "text-brand",
+                  )}
+                />
+                {item.label}
+              </>
+            )}
           </NavLink>
-          <Button variant="outline" size="sm" className="w-full justify-start" onClick={logout}>
-            <LogOut className="h-4 w-4" />
-            Sign out
+        ))}
+      </nav>
+
+      <div className="space-y-2 border-t p-3">
+        <div className="flex items-center justify-between px-1">
+          <div className="min-w-0">
+            <p className="truncate text-xs font-medium" title={user?.email}>
+              {user?.email}
+            </p>
+            {user?.role_name && (
+              <p className="text-[11px] text-muted-foreground">{user.role_name}</p>
+            )}
+          </div>
+          <Button variant="ghost" size="icon" className="h-7 w-7" onClick={toggle} title="Toggle theme">
+            {light ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
           </Button>
         </div>
+        <NavLink
+          to="/account"
+          onClick={onNavigate}
+          className={({ isActive }) =>
+            cn(
+              "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+              isActive
+                ? "bg-accent text-accent-foreground"
+                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+            )
+          }
+        >
+          <KeyRound className="h-4 w-4" />
+          Change password
+        </NavLink>
+        <Button variant="outline" size="sm" className="w-full justify-start" onClick={logout}>
+          <LogOut className="h-4 w-4" />
+          Sign out
+        </Button>
+      </div>
+    </>
+  );
+}
+
+export function AppLayout({ children }: { children: ReactNode }) {
+  const { light, toggle } = useTheme();
+  const { pathname } = useLocation();
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  // Going to another page closes the phone menu.
+  useEffect(() => setMenuOpen(false), [pathname]);
+
+  return (
+    <div className="flex h-dvh overflow-hidden bg-background">
+      <aside className="hidden w-60 shrink-0 flex-col border-r md:flex">
+        <div className="flex h-14 items-center border-b px-5">
+          <Brand />
+        </div>
+        <SidebarBody light={light} toggle={toggle} />
       </aside>
 
-      <main className="flex flex-1 flex-col overflow-y-auto">
-        <DemoBanner />
-        <div className="animate-page-in mx-auto w-full max-w-5xl px-8 py-8">{children}</div>
-      </main>
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Phone: a slim bar with the menu; the sidebar becomes a drawer. */}
+        <header className="flex h-14 shrink-0 items-center gap-2 border-b px-2 md:hidden">
+          <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
+            <SheetTrigger asChild>
+              <Button variant="ghost" size="icon" aria-label="Open menu">
+                <Menu className="h-5 w-5" />
+              </Button>
+            </SheetTrigger>
+            <SheetContent aria-describedby={undefined}>
+              <SheetTitle className="sr-only">Navigation</SheetTitle>
+              <div className="flex h-14 shrink-0 items-center border-b px-5">
+                <Brand />
+              </div>
+              <SidebarBody light={light} toggle={toggle} onNavigate={() => setMenuOpen(false)} />
+            </SheetContent>
+          </Sheet>
+          <Brand />
+        </header>
+
+        <main className="flex flex-1 flex-col overflow-y-auto">
+          <DemoBanner />
+          <div className="animate-page-in mx-auto w-full max-w-5xl px-4 py-6 sm:px-8 sm:py-8">{children}</div>
+        </main>
+      </div>
     </div>
   );
 }

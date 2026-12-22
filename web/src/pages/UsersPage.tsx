@@ -107,7 +107,7 @@ export function UsersPage() {
               <TableRow>
                 <TableHead>Email</TableHead>
                 <TableHead className="w-48">Role</TableHead>
-                <TableHead className="w-40">Status</TableHead>
+                <TableHead className="hidden w-40 sm:table-cell">Status</TableHead>
                 <TableHead className="w-24" />
               </TableRow>
             </TableHeader>
@@ -137,7 +137,7 @@ export function UsersPage() {
                       </SelectContent>
                     </Select>
                   </TableCell>
-                  <TableCell className="text-sm text-muted-foreground">
+                  <TableCell className="hidden text-sm text-muted-foreground sm:table-cell">
                     {u.must_change_password ? "Must change password" : "Active"}
                   </TableCell>
                   <TableCell>
