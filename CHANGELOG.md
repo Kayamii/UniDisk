@@ -7,11 +7,14 @@ All notable changes to UniDisk are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
-- Phone layout: below 768 px the sidebar becomes a drawer opened from a top
-  bar, pages use tighter margins, and wide content adapts. The Files toolbar
-  stacks, the Modified column and some secondary table columns are hidden,
-  provider actions move under each account, and dialogs keep a margin and
-  scroll when taller than the screen. Nothing overflows sideways at 390 px.
+- Phone and tablet layout: below 1024 px the sidebar becomes a drawer opened
+  from a top bar, so content gets the full width. Below 640 px pages use
+  tighter margins, the Files toolbar stacks, the Modified column, a user's
+  status and an API key's prefix and permissions move under the name instead of their own
+  columns, provider actions move under each account, buttons get larger tap
+  targets, and form fields use 16 px text so iOS doesn't zoom in.
+- Dialogs keep a margin on small screens and scroll when taller than the
+  window.
 
 ### Changed
 - The Storage Pool bar now shows the pool as its accounts side by side, each

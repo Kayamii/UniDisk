@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { UserPlus, Trash2, KeyRound } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, type Role, type User } from "@/lib/api";
@@ -106,18 +106,24 @@ export function UsersPage() {
             <TableHeader>
               <TableRow>
                 <TableHead>Email</TableHead>
-                <TableHead className="w-48">Role</TableHead>
+                <TableHead className="w-32 sm:w-48">Role</TableHead>
                 <TableHead className="hidden w-40 sm:table-cell">Status</TableHead>
-                <TableHead className="w-24" />
+                <TableHead className="w-auto sm:w-24" />
               </TableRow>
             </TableHeader>
             <TableBody>
               {users.map((u) => (
                 <TableRow key={u.id}>
                   <TableCell className="font-medium">
-                    {u.email}
+                    <Email value={u.email} />
                     {u.id === me?.id && (
                       <span className="ml-2 text-xs text-muted-foreground">(you)</span>
+                    )}
+                    {/* The Status column is hidden on phones; keep what matters. */}
+                    {u.must_change_password && (
+                      <span className="block text-xs font-normal text-muted-foreground sm:hidden">
+                        Must change password
+                      </span>
                     )}
                   </TableCell>
                   <TableCell>
@@ -142,13 +148,13 @@ export function UsersPage() {
                   </TableCell>
                   <TableCell>
                     <div className="flex justify-end gap-1">
-                      <Button variant="ghost" size="icon" className="h-8 w-8"
-                        title="Reset password" onClick={() => resetPassword(u)}>
+                      <Button variant="ghost" size="icon" className="h-10 w-10 sm:h-8 sm:w-8"
+                        title="Reset password" aria-label={`Reset password for ${u.email}`} onClick={() => resetPassword(u)}>
                         <KeyRound className="h-4 w-4" />
                       </Button>
                       {u.id !== me?.id && (
-                        <Button variant="ghost" size="icon" className="h-8 w-8"
-                          title="Delete user" onClick={() => remove(u)}>
+                        <Button variant="ghost" size="icon" className="h-10 w-10 sm:h-8 sm:w-8"
+                          title="Delete user" aria-label={`Delete ${u.email}`} onClick={() => remove(u)}>
                           <Trash2 className="h-4 w-4" />
                         </Button>
                       )}
@@ -245,5 +251,23 @@ function CreateUserDialog({ roles, onCreated }: { roles: Role[]; onCreated: () =
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * Email lets a narrow column wrap an address only before the "@" and after
+ * dots ("maya" / "@unidisk." / "local"), never in the middle of a word.
+ */
+function Email({ value }: { value: string }) {
+  const parts = value.split(/(?=@)|(?<=\.)/);
+  return (
+    <>
+      {parts.map((part, i) => (
+        <Fragment key={i}>
+          {i > 0 && <wbr />}
+          {part}
+        </Fragment>
+      ))}
+    </>
   );
 }

@@ -19,6 +19,10 @@ const nav: { to: string; label: string; icon: typeof Files; end: boolean; priv: 
   { to: "/roles", label: "Roles", icon: Shield, end: false, priv: "roles.manage" },
 ];
 
+// Below this width (Tailwind's lg) the sidebar is a drawer, so phones and
+// tablets get the full width for content.
+const DRAWER_BELOW = 1024;
+
 function useTheme() {
   const [light, setLight] = useState(() => localStorage.getItem("unidisk_theme") === "light");
   useEffect(() => {
@@ -42,7 +46,9 @@ function useNavPill(pathname: string, items: string) {
     const nav = ref.current;
     if (!nav) return;
     const measure = () => {
-      const active = nav.querySelector<HTMLElement>('a[aria-current="page"]');
+      const found = nav.querySelector<HTMLElement>('a[aria-current="page"]');
+      // A hidden nav (the desktop sidebar on a phone) has nothing to measure.
+      const active = found && found.offsetParent !== null ? found : null;
       setPill((p) =>
         active
           ? { top: active.offsetTop, height: active.offsetHeight, visible: true, slide: p.visible }
@@ -101,7 +107,7 @@ function SidebarBody({ light, toggle, onNavigate }: { light: boolean; toggle: ()
             onClick={onNavigate}
             className={({ isActive }) =>
               cn(
-                "group relative flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors duration-150",
+                "group relative flex items-center gap-3 rounded-md px-3 py-2.5 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring lg:py-2",
                 isActive
                   ? "text-accent-foreground"
                   : "text-muted-foreground hover:bg-accent/40 hover:text-foreground"
@@ -133,7 +139,7 @@ function SidebarBody({ light, toggle, onNavigate }: { light: boolean; toggle: ()
               <p className="text-[11px] text-muted-foreground">{user.role_name}</p>
             )}
           </div>
-          <Button variant="ghost" size="icon" className="h-7 w-7" onClick={toggle} title="Toggle theme">
+          <Button variant="ghost" size="icon" className="h-10 w-10 lg:h-7 lg:w-7" onClick={toggle} title="Toggle theme" aria-label="Toggle theme">
             {light ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
           </Button>
         </div>
@@ -168,10 +174,18 @@ export function AppLayout({ children }: { children: ReactNode }) {
 
   // Going to another page closes the phone menu.
   useEffect(() => setMenuOpen(false), [pathname]);
+  // So does growing past the breakpoint (rotating a tablet), where the
+  // sidebar takes over and the menu button disappears.
+  useEffect(() => {
+    const mq = window.matchMedia(`(min-width: ${DRAWER_BELOW}px)`);
+    const onChange = () => mq.matches && setMenuOpen(false);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   return (
-    <div className="flex h-dvh overflow-hidden bg-background">
-      <aside className="hidden w-60 shrink-0 flex-col border-r md:flex">
+    <div className="flex h-screen overflow-hidden bg-background supports-[height:100dvh]:h-dvh">
+      <aside className="hidden w-60 shrink-0 flex-col overflow-y-auto border-r lg:flex">
         <div className="flex h-14 items-center border-b px-5">
           <Brand />
         </div>
@@ -180,7 +194,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
 
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Phone: a slim bar with the menu; the sidebar becomes a drawer. */}
-        <header className="flex h-14 shrink-0 items-center gap-2 border-b px-2 md:hidden">
+        <header className="flex h-14 shrink-0 items-center gap-2 border-b px-2 lg:hidden">
           <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
             <SheetTrigger asChild>
               <Button variant="ghost" size="icon" aria-label="Open menu">
