@@ -51,8 +51,12 @@ func (s *Store) ResolvePresigned(ctx context.Context, token string) (*PresignedU
 	if err != nil {
 		return nil, nil, err
 	}
-	_, _ = s.db.ExecContext(ctx, `UPDATE presigned_urls SET downloads = downloads + 1 WHERE id = ?`, p.ID)
 	return p, file, nil
+}
+
+// CountPresignedDownload records one download through a public link.
+func (s *Store) CountPresignedDownload(ctx context.Context, id int64) {
+	_, _ = s.db.ExecContext(ctx, `UPDATE presigned_urls SET downloads = downloads + 1 WHERE id = ?`, id)
 }
 
 // ListPresignedByUser returns links created by a user, newest first.

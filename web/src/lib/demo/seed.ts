@@ -15,7 +15,7 @@ function daysAgo(n: number): string {
 }
 
 export const ALL_PRIVILEGES: Privilege[] = [
-  "files.view", "files.upload", "files.download", "files.delete",
+  "files.view", "files.upload", "files.download", "files.delete", "files.all",
   "providers.manage", "users.manage", "roles.manage", "settings.manage",
 ];
 

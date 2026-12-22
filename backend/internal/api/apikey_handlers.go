@@ -13,6 +13,7 @@ import (
 // Keys never grant providers/users/roles/settings management.
 var fileKeyPrivileges = []store.Privilege{
 	store.PrivFilesView, store.PrivFilesUpload, store.PrivFilesDownload, store.PrivFilesDelete,
+	store.PrivFilesAll, // only if the user holds it, like the others
 }
 
 func isFileKeyPrivilege(p store.Privilege) bool {

@@ -20,6 +20,7 @@ const PRIV_LABELS: Partial<Record<Privilege, string>> = {
   "files.upload": "Upload files & folders",
   "files.download": "Download files",
   "files.delete": "Delete files",
+  "files.all": "All files, whoever owns them",
 };
 
 export function ApiKeysPage() {

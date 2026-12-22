@@ -30,6 +30,9 @@ type Server struct {
 	limiter            *failLimiter
 	trustedProxies     []netip.Prefix
 	warnUntrustedProxy sync.Once
+
+	// routes lists the registered route patterns (set by Handler).
+	routes []string
 }
 
 // NewServer builds the API server. publicURL is the externally reachable base
@@ -44,85 +47,92 @@ func NewServer(s *store.Store, a *auth.Service, tm *auth.TokenManager, reg *prov
 // dev (Vite serves the SPA on its own port).
 func (s *Server) Handler(spa http.Handler) http.Handler {
 	mux := http.NewServeMux()
+	// handle registers a route and records its pattern, so tests can check
+	// that every route declares its access rule (authz_test.go).
+	s.routes = s.routes[:0]
+	handle := func(pattern string, h http.HandlerFunc) {
+		mux.HandleFunc(pattern, h)
+		s.routes = append(s.routes, pattern)
+	}
 
 	// Health check (unauthenticated).
-	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+	handle("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
 	// Auth. The first admin is seeded from env on boot; there is no
 	// self-registration endpoint.
-	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
-	mux.HandleFunc("GET /api/auth/me", s.requireAuth(s.handleMe))
+	handle("POST /api/auth/login", s.handleLogin)
+	handle("GET /api/auth/me", s.requireAuth(s.handleMe))
 	// Changing your own password is allowed even with a pending forced change,
 	// so it uses requireAuth (not requirePrivilege).
-	mux.HandleFunc("POST /api/auth/change-password", s.requireAuth(s.handleChangePassword))
+	handle("POST /api/auth/change-password", s.requireAuth(s.handleChangePassword))
 
 	// Providers & accounts (providers.manage to mutate; view is part of the
 	// dashboard, gated by files.view).
-	mux.HandleFunc("GET /api/providers", s.requirePrivilege(store.PrivProvidersManage, s.handleListProviders))
-	mux.HandleFunc("GET /api/accounts", s.requirePrivilege(store.PrivFilesView, s.handleListAccounts))
-	mux.HandleFunc("POST /api/accounts", s.requirePrivilege(store.PrivProvidersManage, s.handleAddAccount))
-	mux.HandleFunc("DELETE /api/accounts/{id}", s.requirePrivilege(store.PrivProvidersManage, s.handleDeleteAccount))
+	handle("GET /api/providers", s.requirePrivilege(store.PrivProvidersManage, s.handleListProviders))
+	handle("GET /api/accounts", s.requirePrivilege(store.PrivFilesView, s.handleListAccounts))
+	handle("POST /api/accounts", s.requirePrivilege(store.PrivProvidersManage, s.handleAddAccount))
+	handle("DELETE /api/accounts/{id}", s.requirePrivilege(store.PrivProvidersManage, s.handleDeleteAccount))
 
 	// Discovery: index content that already exists in an account. Scans are
 	// managed with providers.manage; the indexed files are then visible
 	// through the normal file endpoints (files.view).
-	mux.HandleFunc("POST /api/accounts/{id}/scan", s.requirePrivilege(store.PrivProvidersManage, s.handleStartScan))
-	mux.HandleFunc("GET /api/scans", s.requirePrivilege(store.PrivProvidersManage, s.handleListScans))
+	handle("POST /api/accounts/{id}/scan", s.requirePrivilege(store.PrivProvidersManage, s.handleStartScan))
+	handle("GET /api/scans", s.requirePrivilege(store.PrivProvidersManage, s.handleListScans))
 
 	// OAuth "Connect" flow. /start needs providers.manage; /callback is the
 	// provider redirect target and authenticates via the signed state param.
-	mux.HandleFunc("GET /api/oauth/{provider}/start", s.requirePrivilege(store.PrivProvidersManage, s.handleOAuthStart))
-	mux.HandleFunc("GET /api/oauth/{provider}/callback", s.handleOAuthCallback)
+	handle("GET /api/oauth/{provider}/start", s.requirePrivilege(store.PrivProvidersManage, s.handleOAuthStart))
+	handle("GET /api/oauth/{provider}/callback", s.handleOAuthCallback)
 
 	// Files.
-	mux.HandleFunc("GET /api/files", s.requirePrivilege(store.PrivFilesView, s.handleListFiles))
-	mux.HandleFunc("GET /api/files/search", s.requirePrivilege(store.PrivFilesView, s.handleSearchFiles))
-	mux.HandleFunc("POST /api/files/folder", s.requirePrivilege(store.PrivFilesUpload, s.handleCreateFolder))
-	mux.HandleFunc("POST /api/files/upload", s.requirePrivilege(store.PrivFilesUpload, s.handleUpload))
-	mux.HandleFunc("GET /api/files/{id}/download", s.requirePrivilege(store.PrivFilesDownload, s.handleDownload))
-	mux.HandleFunc("PUT /api/files/{id}", s.requirePrivilege(store.PrivFilesUpload, s.handleRenameFile))
-	mux.HandleFunc("DELETE /api/files/{id}", s.requirePrivilege(store.PrivFilesDelete, s.handleDeleteFile))
+	handle("GET /api/files", s.requirePrivilege(store.PrivFilesView, s.handleListFiles))
+	handle("GET /api/files/search", s.requirePrivilege(store.PrivFilesView, s.handleSearchFiles))
+	handle("POST /api/files/folder", s.requirePrivilege(store.PrivFilesUpload, s.handleCreateFolder))
+	handle("POST /api/files/upload", s.requirePrivilege(store.PrivFilesUpload, s.handleUpload))
+	handle("GET /api/files/{id}/download", s.requirePrivilege(store.PrivFilesDownload, s.handleDownload))
+	handle("PUT /api/files/{id}", s.requirePrivilege(store.PrivFilesUpload, s.handleRenameFile))
+	handle("DELETE /api/files/{id}", s.requirePrivilege(store.PrivFilesDelete, s.handleDeleteFile))
 
 	// Dashboard.
-	mux.HandleFunc("GET /api/stats", s.requirePrivilege(store.PrivFilesView, s.handleStats))
+	handle("GET /api/stats", s.requirePrivilege(store.PrivFilesView, s.handleStats))
 
 	// Settings (routing threshold).
-	mux.HandleFunc("GET /api/settings", s.requirePrivilege(store.PrivFilesView, s.handleGetSettings))
-	mux.HandleFunc("PUT /api/settings", s.requirePrivilege(store.PrivSettingsManage, s.handleUpdateSettings))
+	handle("GET /api/settings", s.requirePrivilege(store.PrivFilesView, s.handleGetSettings))
+	handle("PUT /api/settings", s.requirePrivilege(store.PrivSettingsManage, s.handleUpdateSettings))
 
 	// User management (users.manage).
-	mux.HandleFunc("GET /api/users", s.requirePrivilege(store.PrivUsersManage, s.handleListUsers))
-	mux.HandleFunc("POST /api/users", s.requirePrivilege(store.PrivUsersManage, s.handleCreateUser))
-	mux.HandleFunc("PUT /api/users/{id}/role", s.requirePrivilege(store.PrivUsersManage, s.handleSetUserRole))
-	mux.HandleFunc("PUT /api/users/{id}/password", s.requirePrivilege(store.PrivUsersManage, s.handleResetUserPassword))
-	mux.HandleFunc("DELETE /api/users/{id}", s.requirePrivilege(store.PrivUsersManage, s.handleDeleteUser))
+	handle("GET /api/users", s.requirePrivilege(store.PrivUsersManage, s.handleListUsers))
+	handle("POST /api/users", s.requirePrivilege(store.PrivUsersManage, s.handleCreateUser))
+	handle("PUT /api/users/{id}/role", s.requirePrivilege(store.PrivUsersManage, s.handleSetUserRole))
+	handle("PUT /api/users/{id}/password", s.requirePrivilege(store.PrivUsersManage, s.handleResetUserPassword))
+	handle("DELETE /api/users/{id}", s.requirePrivilege(store.PrivUsersManage, s.handleDeleteUser))
 
 	// Roles. Listing is needed both by user managers (to assign) and role
 	// managers (to edit), so it's gated by either; the rest need roles.manage.
-	mux.HandleFunc("GET /api/roles", s.requireAuth(s.handleListRolesGated))
-	mux.HandleFunc("GET /api/privileges", s.requirePrivilege(store.PrivRolesManage, s.handleListPrivileges))
-	mux.HandleFunc("POST /api/roles", s.requirePrivilege(store.PrivRolesManage, s.handleCreateRole))
-	mux.HandleFunc("PUT /api/roles/{id}", s.requirePrivilege(store.PrivRolesManage, s.handleUpdateRole))
-	mux.HandleFunc("DELETE /api/roles/{id}", s.requirePrivilege(store.PrivRolesManage, s.handleDeleteRole))
+	handle("GET /api/roles", s.requireAuth(s.handleListRolesGated))
+	handle("GET /api/privileges", s.requirePrivilege(store.PrivRolesManage, s.handleListPrivileges))
+	handle("POST /api/roles", s.requirePrivilege(store.PrivRolesManage, s.handleCreateRole))
+	handle("PUT /api/roles/{id}", s.requirePrivilege(store.PrivRolesManage, s.handleUpdateRole))
+	handle("DELETE /api/roles/{id}", s.requirePrivilege(store.PrivRolesManage, s.handleDeleteRole))
 
 	// API keys — session-only (a key can never mint or revoke keys). The
 	// create handler caps requested privileges to what the user holds.
-	mux.HandleFunc("GET /api/keys", s.requireSession(s.handleListAPIKeys))
-	mux.HandleFunc("GET /api/keys/grantable", s.requireSession(s.handleListGrantablePrivileges))
-	mux.HandleFunc("POST /api/keys", s.requireSession(s.handleCreateAPIKey))
-	mux.HandleFunc("DELETE /api/keys/{id}", s.requireSession(s.handleDeleteAPIKey))
+	handle("GET /api/keys", s.requireSession(s.handleListAPIKeys))
+	handle("GET /api/keys/grantable", s.requireSession(s.handleListGrantablePrivileges))
+	handle("POST /api/keys", s.requireSession(s.handleCreateAPIKey))
+	handle("DELETE /api/keys/{id}", s.requireSession(s.handleDeleteAPIKey))
 
 	// Presigned public download links — session-only management; creating one
 	// needs files.download.
-	mux.HandleFunc("GET /api/presigned", s.requireSessionPrivilege(store.PrivFilesDownload, s.handleListPresigned))
-	mux.HandleFunc("POST /api/presigned", s.requireSessionPrivilege(store.PrivFilesDownload, s.handleCreatePresigned))
-	mux.HandleFunc("DELETE /api/presigned/{id}", s.requireSessionPrivilege(store.PrivFilesDownload, s.handleDeletePresigned))
+	handle("GET /api/presigned", s.requireSessionPrivilege(store.PrivFilesDownload, s.handleListPresigned))
+	handle("POST /api/presigned", s.requireSessionPrivilege(store.PrivFilesDownload, s.handleCreatePresigned))
+	handle("DELETE /api/presigned/{id}", s.requireSessionPrivilege(store.PrivFilesDownload, s.handleDeletePresigned))
 
 	// Public, unauthenticated download via presigned token. The token is the
 	// credential; this must NOT be behind auth middleware.
-	mux.HandleFunc("GET /s/{token}", s.handlePublicDownload)
+	handle("GET /s/{token}", s.handlePublicDownload)
 
 	// SPA fallback for the built frontend (production single-container mode).
 	if spa != nil {

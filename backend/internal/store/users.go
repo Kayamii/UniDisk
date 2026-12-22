@@ -126,9 +126,34 @@ func (s *Store) ResetPassword(ctx context.Context, userID int64, passwordHash st
 }
 
 // DeleteUser removes a user.
-func (s *Store) DeleteUser(ctx context.Context, userID int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, userID)
-	return affected(res, err)
+// DeleteUser removes a user. Their files and connected storage accounts go
+// to transferTo first, in the same transaction: the schema cascades both on
+// user deletion, which would drop the records of everything they uploaded
+// (including into other people's shared folders) and of every account they
+// connected, leaving the objects orphaned in the providers. Their API keys
+// and public links go with them.
+func (s *Store) DeleteUser(ctx context.Context, userID, transferTo int64) error {
+	if userID == transferTo {
+		return errors.New("cannot transfer a user's files to themselves")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, q := range []string{
+		`UPDATE files SET user_id = ? WHERE user_id = ?`,
+		`UPDATE accounts SET user_id = ? WHERE user_id = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, transferTo, userID); err != nil {
+			return err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, userID)
+	if err := affected(res, err); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) scanUser(ctx context.Context, row *sql.Row) (*User, error) {

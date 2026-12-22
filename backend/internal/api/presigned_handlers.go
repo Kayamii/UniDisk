@@ -16,13 +16,25 @@ import (
 )
 
 func (s *Server) handleListPresigned(w http.ResponseWriter, r *http.Request) {
-	links, err := s.store.ListPresignedByUser(r.Context(), userID(r))
+	all, err := s.store.ListPresignedByUser(r.Context(), userID(r))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not list links")
 		return
 	}
-	if links == nil {
-		links = []*store.PresignedURL{}
+	// Links to files the caller can no longer see don't work (see
+	// handlePublicDownload) and would reveal those files' names: leave
+	// them out.
+	links := []*store.PresignedURL{}
+	c := s.caller(r)
+	for _, l := range all {
+		level, err := s.store.Access(r.Context(), c, l.FileID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusInternalServerError, "could not list links")
+			return
+		}
+		if level >= store.AccessView {
+			links = append(links, l)
+		}
 	}
 	writeJSON(w, http.StatusOK, s.withURLs(r, links))
 }
@@ -48,13 +60,9 @@ func (s *Server) handleCreatePresigned(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "expires_in_hours must be 0 (never) or positive")
 		return
 	}
-	file, err := s.store.FileByID(r.Context(), body.FileID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "file not found")
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not load file")
+	// A public link can be made for any file the caller can see.
+	file, _, ok := s.loadVisible(w, r, body.FileID)
+	if !ok {
 		return
 	}
 	if file.IsDir {
@@ -109,7 +117,16 @@ func (s *Server) handlePublicDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not resolve link")
 		return
 	}
-	_ = link
+	// A link works only while its creator can still see the file: revoking
+	// a share (or changing the creator's role) also stops their links.
+	if ok, err := s.creatorCanSee(r, link); err != nil {
+		writeError(w, http.StatusInternalServerError, "could not resolve link")
+		return
+	} else if !ok {
+		writeError(w, http.StatusNotFound, "link not found or expired")
+		return
+	}
+	s.store.CountPresignedDownload(r.Context(), link.ID)
 
 	_, rc, err := s.pool.Download(r.Context(), file.ID)
 	if err != nil {
