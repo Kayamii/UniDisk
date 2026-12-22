@@ -12,20 +12,22 @@
 import type {
   Account, APIKey, PresignedURL, Role, Scan, Settings, User,
 } from "../api";
+import type { DemoShare } from "./access";
 import {
   seedAccounts, seedApiKeys, seedFiles, seedPresigned, seedRoles,
-  seedScans, seedSettings, seedUsers, type SeedFile,
+  seedScans, seedSettings, seedShares, seedUsers, type SeedFile,
 } from "./seed";
 
-// v2: adds discovery (indexed provider content and scans). Bumping the key
-// gives returning visitors the new seed instead of a half-migrated state.
-const STORAGE_KEY = "unidisk_demo_state_v2";
+// v3: adds owners and sharing. Bumping the key gives returning visitors the
+// new seed instead of a half-migrated state.
+const STORAGE_KEY = "unidisk_demo_state_v3";
 
 export interface DemoState {
   users: User[];
   roles: Role[];
   accounts: Account[];
   files: SeedFile[];
+  shares: DemoShare[];
   apiKeys: APIKey[];
   presigned: PresignedURL[];
   scans: Scan[];
@@ -42,6 +44,7 @@ function freshState(): DemoState {
     roles: seedRoles(),
     accounts: seedAccounts(),
     files: seedFiles(),
+    shares: seedShares(),
     apiKeys: seedApiKeys(),
     presigned: seedPresigned(),
     scans: seedScans(),

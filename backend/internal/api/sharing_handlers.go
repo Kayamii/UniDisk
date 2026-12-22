@@ -136,9 +136,12 @@ func (s *Server) requireFull(w http.ResponseWriter, r *http.Request, id int64) (
 type accessResponse struct {
 	Owner   string             `json:"owner,omitempty"` // email; empty for indexed content
 	Entries []store.ShareEntry `json:"entries"`
+	// Inherited are the entries on folders above, which apply here too.
+	Inherited []store.InheritedShare `json:"inherited"`
 }
 
-// handleGetAccess lists who an item is shared with (its own entries).
+// handleGetAccess lists who an item is shared with: its own entries, and
+// those it inherits from the folders above.
 func (s *Server) handleGetAccess(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -152,7 +155,12 @@ func (s *Server) handleGetAccess(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not load shares")
 		return
 	}
-	resp := accessResponse{Entries: entries}
+	inherited, err := s.store.InheritedShares(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not load shares")
+		return
+	}
+	resp := accessResponse{Entries: entries, Inherited: inherited}
 	if owner, err := s.store.TreeOwner(r.Context(), id); err == nil && owner > 0 {
 		if emails, err := s.store.OwnerEmails(r.Context(), []int64{owner}); err == nil {
 			resp.Owner = emails[owner]
@@ -244,7 +252,18 @@ func (s *Server) handleSharedWithMe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not list shared items")
 		return
 	}
-	writeJSON(w, http.StatusOK, items)
+	// Top-most items in someone else's tree: the share is all the caller has
+	// (they can't reach the folder above), except with files.all.
+	all := s.caller(r).All
+	out := make([]sharedView, len(items))
+	for i, it := range items {
+		access := it.Permission
+		if all {
+			access = store.AccessFull.String()
+		}
+		out[i] = sharedView{SharedItem: it, Access: access, CanModify: all && !it.Discovered(), Shared: all}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleSharedByMe(w http.ResponseWriter, r *http.Request) {
@@ -257,7 +276,20 @@ func (s *Server) handleSharedByMe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not list shared items")
 		return
 	}
-	writeJSON(w, http.StatusOK, items)
+	out := make([]sharedView, len(items))
+	for i, it := range items {
+		out[i] = sharedView{SharedItem: it, Access: store.AccessFull.String(), CanModify: true, Shared: true}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// sharedView is a shared-list row with the same "what can I do" fields as
+// every listing (see fileView).
+type sharedView struct {
+	*store.SharedItem
+	Access    string `json:"access"`
+	CanModify bool   `json:"can_modify"`
+	Shared    bool   `json:"shared,omitempty"`
 }
 
 // handleDirectory lets the share picker find users (by email, ?q=) and roles.
@@ -282,31 +314,96 @@ func (s *Server) applyVisibility(r *http.Request, f *store.File, shares []store.
 	}
 }
 
-// fileWithOwner is a root item as files.all users see it, with its owner.
-type fileWithOwner struct {
+// fileView is a listed file with what the caller can do with it, so a client
+// offers only actions that will work. Privileges still apply on top.
+type fileView struct {
 	*store.File
-	Owner string `json:"owner,omitempty"` // email; empty for indexed content
+	Access    string `json:"access"`           // view, edit or full
+	CanModify bool   `json:"can_modify"`       // rename and delete
+	Shared    bool   `json:"shared,omitempty"` // has shares of its own; only told to who manages them
+	Owner     string `json:"owner,omitempty"`  // email; root items listed for files.all
 }
 
-func (s *Server) withOwners(r *http.Request, files []*store.File) []fileWithOwner {
-	var ids []int64
-	for _, f := range files {
-		if !f.Discovered() {
-			ids = append(ids, f.UserID)
+func newFileView(f *store.File, level, parent store.AccessLevel, own store.EntrySummary) fileView {
+	level = max(level, own.Level)
+	return fileView{
+		File:      f,
+		Access:    level.String(),
+		CanModify: !f.Discovered() && (level == store.AccessFull || parent >= store.AccessEdit),
+		Shared:    own.Shared && level == store.AccessFull,
+	}
+}
+
+func fileIDs(files []*store.File) []int64 {
+	ids := make([]int64, len(files))
+	for i, f := range files {
+		ids[i] = f.ID
+	}
+	return ids
+}
+
+// viewFolder describes the items of one folder, all of which the caller has
+// at least the folder's access to (AccessFull at the root: it lists what is
+// theirs, or everything for files.all).
+func (s *Server) viewFolder(r *http.Request, files []*store.File, folder store.AccessLevel, owners bool) ([]fileView, error) {
+	own, err := s.store.EntrySummaries(r.Context(), s.caller(r), fileIDs(files))
+	if err != nil {
+		return nil, err
+	}
+	emails := map[int64]string{}
+	if owners {
+		var ids []int64
+		for _, f := range files {
+			if !f.Discovered() {
+				ids = append(ids, f.UserID)
+			}
+		}
+		if emails, err = s.store.OwnerEmails(r.Context(), dedupe(ids)); err != nil {
+			return nil, err
 		}
 	}
-	emails, err := s.store.OwnerEmails(r.Context(), ids)
-	if err != nil {
-		log.Printf("owner emails: %v", err)
-	}
-	out := make([]fileWithOwner, len(files))
+	out := make([]fileView, len(files))
 	for i, f := range files {
-		out[i] = fileWithOwner{File: f}
+		out[i] = newFileView(f, folder, folder, own[f.ID])
 		if !f.Discovered() {
 			out[i].Owner = emails[f.UserID]
 		}
 	}
-	return out
+	return out, nil
+}
+
+// viewScattered describes files from anywhere (search results, at most 100).
+func (s *Server) viewScattered(r *http.Request, files []*store.File) ([]fileView, error) {
+	c := s.caller(r)
+	own, err := s.store.EntrySummaries(r.Context(), c, fileIDs(files))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]fileView, 0, len(files))
+	parents := map[int64]store.AccessLevel{}
+	for _, f := range files {
+		level, parent := store.AccessFull, store.AccessFull
+		if !c.All {
+			if level, err = s.store.Access(r.Context(), c, f.ID); errors.Is(err, store.ErrNotFound) {
+				continue // deleted meanwhile
+			} else if err != nil {
+				return nil, err
+			}
+			parent = store.AccessNone
+			if f.ParentID != nil {
+				known, ok := parents[*f.ParentID]
+				if !ok {
+					if known, err = s.store.Access(r.Context(), c, *f.ParentID); err != nil && !errors.Is(err, store.ErrNotFound) {
+						return nil, err
+					}
+					parents[*f.ParentID] = known
+				}
+				parent = known
+			}
+		}
+		out = append(out, newFileView(f, level, parent, own[f.ID]))
+	}
+	return out, nil
 }
 
 // Shared lists are paged: ?limit= (default 200, at most 1000) and ?offset=.

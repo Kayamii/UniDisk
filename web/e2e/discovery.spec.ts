@@ -18,6 +18,15 @@ async function signIn(page: Page, email?: string) {
   await expect(page.getByText("Sign out")).toBeVisible();
 }
 
+/** Signs in as someone else, keeping the demo's state. */
+async function switchUser(page: Page, email: string) {
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill("demo");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByText("Sign out")).toBeVisible();
+}
+
 function row(page: Page, name: string) {
   return page.getByRole("row").filter({ has: page.getByRole("button", { name, exact: false }) });
 }
@@ -29,7 +38,7 @@ test.describe("indexed content in the file manager", () => {
     const accountRow = row(page, INDEXED);
     await expect(accountRow).toContainText("Google Drive · indexed");
 
-    await accountRow.getByRole("button", { name: INDEXED }).click();
+    await accountRow.getByRole("button", { name: new RegExp(`^${INDEXED}`) }).click();
     await expect(page.getByText(/Indexed from Google Drive \(Google Drive · personal\) · read-only in UniDisk/)).toBeVisible();
     await expect(page.getByRole("button", { name: "Upload" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "New folder" })).toHaveCount(0);
@@ -43,30 +52,32 @@ test.describe("indexed content in the file manager", () => {
     await page.getByRole("button", { name: "Taxes", exact: true }).click();
     await expect(page.getByRole("button", { name: "receipts.zip", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Home" }).click();
+    await expect(page.getByRole("button", { name: "Everyone’s files" })).toBeVisible();
     await expect(page.getByRole("button", { name: "New folder" })).toBeVisible();
   });
 
   test("offers only the operations an indexed item supports", async ({ page }) => {
-    await page.getByRole("button", { name: INDEXED }).click();
+    await page.getByRole("button", { name: new RegExp(`^${INDEXED}`) }).click();
 
     // A regular file: view, download and share — no rename or delete.
     await row(page, "trip-plan.md").getByRole("button").last().click();
     await expect(page.getByRole("menuitem", { name: "Download" })).toBeVisible();
-    await expect(page.getByRole("menuitem", { name: "Share link" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Share" })).toBeVisible();
     await expect(page.getByRole("menuitem", { name: "Rename" })).toHaveCount(0);
     await expect(page.getByRole("menuitem", { name: "Delete" })).toHaveCount(0);
     await page.getByRole("menuitem", { name: "View" }).click();
     await expect(page.getByText("Lisbon, May")).toBeVisible();
     await page.keyboard.press("Escape");
 
-    // A Google Doc has no bytes to fetch: flagged, and no actions at all.
+    // A Google Doc has no bytes to fetch: flagged, and it can only be shared.
     const doc = row(page, "Meeting notes");
     await expect(doc).toContainText("no downloadable content");
-    await expect(doc.getByRole("button")).toHaveCount(1); // just the name
+    await doc.getByRole("button").last().click();
+    await expect(page.getByRole("menuitem")).toHaveText(["Share"]);
   });
 
   test("shows an empty indexed folder", async ({ page }) => {
-    await page.getByRole("button", { name: INDEXED }).click();
+    await page.getByRole("button", { name: new RegExp(`^${INDEXED}`) }).click();
     await page.getByRole("button", { name: "Old projects", exact: true }).click();
     await expect(page.getByText("This folder is empty in the provider too.")).toBeVisible();
   });
@@ -92,7 +103,7 @@ test.describe("scans on the Providers page", () => {
     await expect(card.getByRole("button", { name: "Rescan" })).toBeEnabled();
 
     await page.getByRole("link", { name: "Files" }).click();
-    await expect(page.getByRole("button", { name: "OneDrive · work" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^OneDrive · work/ })).toBeVisible();
   });
 
   test("shows a failed scan", async ({ page }) => {
@@ -108,7 +119,7 @@ test.describe("scans on the Providers page", () => {
     // The demo store fills anything missing from a saved state with its
     // seed, so a minimal state with just this account is enough.
     await page.evaluate(() => {
-      localStorage.setItem("unidisk_demo_state_v2", JSON.stringify({
+      localStorage.setItem("unidisk_demo_state_v3", JSON.stringify({
         session: "admin@unidisk.local",
         accounts: [{
           id: 4, provider: "dropbox", display_name: "Dropbox · shared", status: "error",
@@ -127,10 +138,27 @@ test.describe("scans on the Providers page", () => {
 test("a viewer sees indexed files but cannot manage scans", async ({ page }) => {
   await signIn(page, "maya@unidisk.local");
   await expect(page.getByRole("link", { name: "Providers" })).toHaveCount(0);
-  await page.getByRole("button", { name: INDEXED }).click();
+  // Someone who can't upload starts where their files are.
+  await expect(page).toHaveURL(/#\/shared$/);
+  await page.getByRole("button", { name: new RegExp(`^${INDEXED}`) }).click();
   await row(page, "trip-plan.md").getByRole("button").last().click();
   await expect(page.getByRole("menuitem", { name: "Download" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "Delete" })).toHaveCount(0);
+
+  // Once an admin stops sharing it, it's gone for them, by search too.
+  await signIn(page);
+  await page.getByRole("button", { name: `Actions for ${INDEXED}` }).click();
+  await page.getByRole("menuitem", { name: "Share" }).click();
+  await page.getByRole("combobox", { name: "What everyone can do" }).click();
+  await expect(page.getByRole("option", { name: "Can edit" })).toHaveCount(0); // indexed: view only
+  await page.getByRole("option", { name: "Can’t open" }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Done" }).click();
+  await switchUser(page, "maya@unidisk.local");
+  await expect(page.getByRole("button", { name: "Photos" })).toBeVisible();
+  await expect(page.getByRole("button", { name: INDEXED })).toHaveCount(0);
+  await page.getByPlaceholder("Search files…").fill("trip-plan");
+  await expect(page.getByText("No matching files")).toBeVisible();
 
   await page.goto("./#/providers");
   await expect(page.getByRole("heading", { name: "Providers" })).toHaveCount(0);

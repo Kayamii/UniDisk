@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router";
 import {
   Upload, FolderPlus, MoreVertical, Download, Pencil, Trash2, ChevronRight,
-  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud,
+  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api, ApiError, isDiscovered, isDownloadable, type Account, type FileNode } from "@/lib/api";
+import {
+  api, ApiError, isDiscovered, isDownloadable,
+  type Access, type Account, type FileNode, type Page, type SharedItem, type Visibility,
+} from "@/lib/api";
 import { formatAgo, providerTitle } from "@/lib/providers";
 import { useAuth } from "@/lib/auth";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { usePrompt } from "@/components/PromptDialog";
+import { NewItemDialog, type NewItem } from "@/components/NewItemDialog";
 import { ShareDialog } from "@/components/ShareDialog";
 import { PreviewDialog } from "@/components/PreviewDialog";
 import { fileIcon } from "@/lib/fileIcon";
@@ -17,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Card, CardContent } from "@/components/ui/card";
+import { Segmented } from "@/components/ui/segmented";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
@@ -34,7 +40,15 @@ interface Crumb {
   accountId?: number;
   /** When the indexed account was last scanned. */
   syncedAt?: string;
+  /** What the user can do in this folder. */
+  access?: Access;
+  /** The folder has shares of its own (known to its owner). */
+  shared?: boolean;
 }
+/** A listed item; the sharing fields come with the shared lists. */
+type Item = FileNode & Partial<SharedItem>;
+/** What the top level shows. */
+type RootView = "mine" | "all" | "with-me" | "by-me";
 interface UploadState {
   name: string;
   loaded: number;
@@ -46,22 +60,39 @@ type ViewMode = "list" | "grid";
 // Folders are fetched in pages so an indexed provider folder with tens of
 // thousands of entries doesn't arrive as one huge response.
 const PAGE_SIZE = 500;
+/** The most rows one request may ask for: in a folder, and in the shared lists. */
+const MAX_PAGE = 5000;
+const MAX_SHARED_PAGE = 1000;
 
-export function FilesPage() {
-  const { can } = useAuth();
+function fetchItems(folder: number | null, root: RootView, page: Page): Promise<Item[]> {
+  if (folder == null && root === "with-me") return api.sharedWithMe(page);
+  if (folder == null && root === "by-me") return api.sharedByMe(page);
+  return api.files(folder, page, root === "mine");
+}
+
+/**
+ * FilesPage browses the user's own files, or (scope "shared") what others
+ * share with them and what they share.
+ */
+export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
+  const { can, user } = useAuth();
   const confirm = useConfirm();
   const prompt = usePrompt();
-  const [path, setPath] = useState<Crumb[]>([{ id: null, name: "Home" }]);
-  const [items, setItems] = useState<FileNode[]>([]);
+  const [path, setPath] = useState<Crumb[]>([{ id: null, name: scope === "mine" ? "Home" : "Shared with me" }]);
+  const seesAll = can("files.all");
+  const [root, setRoot] = useState<RootView>(() =>
+    scope === "shared" ? "with-me"
+      : seesAll && localStorage.getItem("unidisk_root") !== "mine" ? "all" : "mine");
+  const [items, setItems] = useState<Item[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [accounts, setAccounts] = useState<Record<number, Account>>({});
   // The folder whose contents `items` holds. A refresh of the same folder
   // (after an upload, rename, delete) keeps its rows on screen instead of
   // flashing a skeleton and replaying every row's entrance; only a new
-  // folder shows the skeleton.
-  const [loadedFolder, setLoadedFolder] = useState<number | null | undefined>(undefined);
-  const loadedRef = useRef<number | null | undefined>(undefined);
+  // folder (or another view of the top level) shows the skeleton.
+  const [loadedFolder, setLoadedFolder] = useState<number | RootView | undefined>(undefined);
+  const loadedRef = useRef<number | RootView | undefined>(undefined);
   const shownCount = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [uploads, setUploads] = useState<UploadState[]>([]);
@@ -70,36 +101,42 @@ export function FilesPage() {
     () => (localStorage.getItem("unidisk_view") as ViewMode) || "list"
   );
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<FileNode[] | null>(null);
+  const [results, setResults] = useState<Item[] | null>(null);
   const [dragging, setDragging] = useState(false);
   const [shareFile, setShareFile] = useState<FileNode | null>(null);
   const [previewFile, setPreviewFile] = useState<FileNode | null>(null);
+  const [newItem, setNewItem] = useState<NewItem | null>(null);
+  const [defaultMode, setDefaultMode] = useState<"private" | "everyone">("private");
   const fileInput = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
 
   const current = path[path.length - 1];
-  // The folder on screen, for discarding responses that arrive after the
-  // user has moved on.
-  const shownFolder = useRef(current.id);
-  shownFolder.current = current.id;
+  const atRoot = current.id == null;
+  // What's on screen, for discarding responses that arrive after the user
+  // has moved on.
+  const place: number | RootView = current.id ?? root;
+  const shownPlace = useRef(place);
+  shownPlace.current = place;
 
   const load = useCallback(() => {
     setError(null);
-    const folder = current.id;
+    const folder = current.id ?? root;
     // A refresh re-reads as many rows as are shown, so rows added with
     // "Load more" don't silently disappear.
-    const limit = loadedRef.current === folder ? Math.max(PAGE_SIZE, shownCount.current) : PAGE_SIZE;
-    api
-      .files(folder, { limit, offset: 0 })
+    const limit = loadedRef.current === folder
+      ? Math.min(folder === "with-me" || folder === "by-me" ? MAX_SHARED_PAGE : MAX_PAGE,
+        Math.max(PAGE_SIZE, shownCount.current))
+      : PAGE_SIZE;
+    fetchItems(current.id, root, { limit, offset: 0 })
       .then((page) => {
-        if (shownFolder.current !== folder) return;
+        if (shownPlace.current !== folder) return;
         setItems(page);
         loadedRef.current = folder;
         setLoadedFolder(folder);
         setHasMore(page.length === limit);
       })
       .catch((e) => {
-        if (shownFolder.current !== folder) return;
+        if (shownPlace.current !== folder) return;
         setError(e instanceof ApiError ? e.message : String(e));
         // A failed refresh keeps what's shown; a failed open must not show
         // the previous folder's rows under this one's name.
@@ -110,16 +147,21 @@ export function FilesPage() {
         loadedRef.current = folder;
         setLoadedFolder(folder);
       });
-  }, [current.id]);
+  }, [current.id, root]);
 
   useEffect(load, [load]);
 
+  // The instance's default for "who can see it" on new top-level items.
+  useEffect(() => {
+    api.getSettings().then((s) => setDefaultMode(s.default_upload_visibility)).catch(() => {});
+  }, []);
+
   async function loadMore() {
-    const folder = current.id;
+    const from = place;
     setLoadingMore(true);
     try {
-      const page = await api.files(folder, { limit: PAGE_SIZE, offset: items.length });
-      if (shownFolder.current !== folder) return;
+      const page = await fetchItems(current.id, root, { limit: PAGE_SIZE, offset: items.length });
+      if (shownPlace.current !== from) return;
       // A scan can add or rename entries between pages, shifting offsets;
       // never show the same entry twice.
       setItems((prev) => {
@@ -142,31 +184,48 @@ export function FilesPage() {
       .catch(() => setAccounts({}));
   }, []);
 
-  // Debounced search across the whole pool.
-  useEffect(() => {
+  // Debounced search across everything the user can open.
+  const search = useCallback(() => {
     const q = query.trim();
     if (!q) {
       setResults(null);
       return;
     }
+    let stale = false;
     const t = setTimeout(() => {
-      api.searchFiles(q).then(setResults).catch(() => setResults([]));
+      api.searchFiles(q)
+        .then((r) => { if (!stale) setResults(r); })
+        .catch(() => { if (!stale) setResults([]); });
     }, 250);
-    return () => clearTimeout(t);
+    return () => { stale = true; clearTimeout(t); };
   }, [query]);
+  useEffect(search, [search]);
+
+  /** Refreshes what's on screen after a change. */
+  function refresh() {
+    load();
+    if (results !== null) search();
+  }
 
   function setViewMode(v: ViewMode) {
     setView(v);
     localStorage.setItem("unidisk_view", v);
   }
 
-  function openFolder(node: FileNode) {
+  function changeRoot(v: RootView) {
+    setRoot(v);
+    if (scope === "mine") localStorage.setItem("unidisk_root", v);
+  }
+
+  function openFolder(node: Item) {
     const discovered = isDiscovered(node);
     setPath([
       ...path,
       {
         id: node.id,
         name: node.name,
+        access: node.access,
+        shared: node.shared,
         discovered,
         accountId: discovered ? node.account_id : undefined,
         syncedAt: discovered ? (node.last_synced_at ?? current.syncedAt) : undefined,
@@ -177,28 +236,34 @@ export function FilesPage() {
     setPath(path.slice(0, index + 1));
   }
 
-  async function uploadFiles(files: File[]) {
+  /** At the top level, uploads first ask who can see them. */
+  function startUpload(files: File[]) {
+    if (atRoot) setNewItem({ files });
+    else uploadFiles(files);
+  }
+
+  async function uploadFiles(files: File[], visibility?: Visibility) {
     setError(null);
     try {
       for (const f of files) {
         setUploads((u) => [...u, { name: f.name, loaded: 0, total: f.size, bps: 0 }]);
         await api.upload(f, current.id, ({ loaded, total, bps }) => {
           setUploads((u) => u.map((it) => (it.name === f.name ? { ...it, loaded, total, bps } : it)));
-        });
+        }, visibility);
         setUploads((u) => u.filter((it) => it.name !== f.name));
         toast.success(`Uploaded ${f.name}`);
       }
-      load();
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Upload failed");
       setUploads([]);
     }
+    refresh(); // files uploaded before a failure are there too
   }
 
-  async function onPick(e: React.ChangeEvent<HTMLInputElement>) {
-    const files = e.target.files;
-    if (files && files.length) await uploadFiles(Array.from(files));
-    if (fileInput.current) fileInput.current.value = "";
+  function onPick(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = ""; // so the same file can be picked again
+    if (files.length) startUpload(files);
   }
 
   // Drag-and-drop handlers (depth counter avoids flicker over child elements).
@@ -219,7 +284,7 @@ export function FilesPage() {
     setDragging(false);
     if (!canAddHere) return;
     const files = Array.from(e.dataTransfer.files);
-    if (files.length) uploadFiles(files);
+    if (files.length) startUpload(files);
   }
 
   async function download(node: FileNode) {
@@ -240,18 +305,11 @@ export function FilesPage() {
     }
   }
 
-  async function newFolder() {
-    const name = await prompt({
-      title: "New folder",
-      label: "Folder name",
-      placeholder: "e.g. Documents",
-      confirmLabel: "Create",
-    });
-    if (!name) return;
+  async function createFolder(name: string, visibility?: Visibility) {
     try {
-      await api.createFolder(name, current.id);
+      await api.createFolder(name, current.id, visibility);
       toast.success("Folder created");
-      load();
+      refresh();
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Could not create folder");
     }
@@ -268,7 +326,7 @@ export function FilesPage() {
     try {
       await api.renameFile(node.id, name);
       toast.success("Renamed");
-      load();
+      refresh();
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : "Rename failed");
     }
@@ -287,7 +345,7 @@ export function FilesPage() {
     try {
       await api.deleteFile(node.id);
       toast.success("Deleted");
-      load();
+      refresh();
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : "Delete failed");
     }
@@ -298,20 +356,26 @@ export function FilesPage() {
   const canDelete = can("files.delete");
   // Indexed provider content mirrors the provider and can't be changed here.
   const readOnly = !!current.discovered;
-  const canAddHere = canUpload && !readOnly;
+  const canAddHere = canUpload && !readOnly
+    && (atRoot ? scope === "mine" : current.access === "edit" || current.access === "full");
   const sourceAccount = current.accountId != null ? accounts[current.accountId] : undefined;
   const uploading = uploads.length > 0;
   const searching = results !== null;
   const shown = searching ? results! : items;
+  // One more column (a line on phones) where the top level needs it.
+  const extra = !atRoot || searching ? undefined : EXTRA_COLUMN[root];
+  const extraText = (node: Item) => extra?.text(node, (email) => (email === user?.email ? "You" : email));
+  // In the shared lists everything is shared: no need to mark it.
+  const markShared = !atRoot || searching || scope === "mine";
   shownCount.current = items.length;
   const today = new Date().toDateString();
 
-  const rowActions = (node: FileNode) => {
+  const rowActions = (node: Item) => {
     const dl = downloading[node.id];
-    const discovered = isDiscovered(node);
     const fetchable = canDownload && isDownloadable(node);
-    const mutable = !discovered;
-    if (!dl && !fetchable && !(mutable && (canUpload || canDelete))) {
+    const mutable = !!node.can_modify;
+    const shareable = canUpload && node.access === "full";
+    if (!dl && !fetchable && !shareable && !(mutable && (canUpload || canDelete))) {
       return null; // nothing this user can do with it
     }
     if (dl) {
@@ -342,10 +406,10 @@ export function FilesPage() {
               Download
             </DropdownMenuItem>
           )}
-          {fetchable && (
+          {(shareable || fetchable) && (
             <DropdownMenuItem onSelect={() => setShareFile(node)}>
-              <Link2 className="h-4 w-4" />
-              Share link
+              {shareable ? <Share2 className="h-4 w-4" /> : <Link2 className="h-4 w-4" />}
+              {shareable ? "Share" : "Public link"}
             </DropdownMenuItem>
           )}
           {mutable && canUpload && (
@@ -356,7 +420,7 @@ export function FilesPage() {
           )}
           {mutable && canDelete && (
             <>
-              {fetchable && <DropdownMenuSeparator />}
+              {(fetchable || shareable) && <DropdownMenuSeparator />}
               <DropdownMenuItem
                 className="text-destructive focus:text-destructive"
                 onSelect={() => remove(node)}
@@ -392,7 +456,21 @@ export function FilesPage() {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-1 text-sm [overflow-wrap:anywhere]">
-          {searching ? (
+          {!searching && atRoot && scope === "shared" ? (
+            <Segmented
+              label="Shared files"
+              value={root}
+              onChange={changeRoot}
+              options={[{ value: "with-me", label: "Shared with me" }, { value: "by-me", label: "Shared by me" }]}
+            />
+          ) : !searching && atRoot && seesAll ? (
+            <Segmented
+              label="Whose files"
+              value={root}
+              onChange={changeRoot}
+              options={[{ value: "all", label: "Everyone’s files" }, { value: "mine", label: "My files" }]}
+            />
+          ) : searching ? (
             <span className="text-muted-foreground">
               Search results for “{query.trim()}”
             </span>
@@ -408,7 +486,7 @@ export function FilesPage() {
                       : "text-muted-foreground hover:text-foreground"
                   }
                 >
-                  {c.name}
+                  {i === 0 && root === "by-me" ? "Shared by me" : c.name}
                 </button>
               </span>
             ))
@@ -454,7 +532,7 @@ export function FilesPage() {
 
           {canAddHere && !searching && (
             <>
-              <Button variant="outline" size="sm" onClick={newFolder} aria-label="New folder">
+              <Button variant="outline" size="sm" onClick={() => setNewItem({ folder: true })} aria-label="New folder">
                 <FolderPlus className="h-4 w-4" />
                 <span className="hidden sm:inline">New folder</span>
               </Button>
@@ -467,6 +545,10 @@ export function FilesPage() {
           )}
         </div>
       </div>
+
+      {!atRoot && !searching && (
+        <FolderAccess path={path} canUpload={canUpload} />
+      )}
 
       {readOnly && !searching && (
         <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -510,12 +592,16 @@ export function FilesPage() {
       })}
 
       {/* Content */}
-      {loadedFolder !== current.id && !searching ? (
+      {loadedFolder !== place && !searching ? (
         <LoadingState view={view} />
       ) : shown.length === 0 ? (
         // After a failed load the error says what happened; "empty" would be wrong.
         error && !searching ? null : (
-          <EmptyState searching={searching} readOnly={readOnly} canUpload={canAddHere && !searching} onUpload={() => fileInput.current?.click()} />
+          <EmptyState
+            place={searching ? "search" : !atRoot ? (readOnly ? "indexed" : "folder") : root}
+            canUpload={canAddHere && !searching}
+            onUpload={() => fileInput.current?.click()}
+          />
         )
       ) : view === "grid" ? (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
@@ -532,13 +618,19 @@ export function FilesPage() {
                   onClick={() => (node.is_dir ? openFolder(node) : canDownload && isDownloadable(node) && setPreviewFile(node))}
                 >
                   <Icon className={cn("h-10 w-10 transition-transform duration-200 ease-out motion-safe:group-hover:-translate-y-0.5", tint)} />
-                  <span className="line-clamp-2 break-all text-sm font-medium">{node.name}</span>
+                  <span className="line-clamp-2 break-all text-sm font-medium">
+                    {node.name}
+                    {markShared && node.shared && <SharedMark />}
+                  </span>
                   <span className="text-xs text-muted-foreground">
                     {node.is_dir ? "Folder" : !isDownloadable(node) && node.size_bytes === 0 ? "—" : formatBytes(node.size_bytes)}
                   </span>
                   <ItemNote node={node} insideIndex={readOnly && !searching} accounts={accounts} />
+                  {extra && (
+                    <span className="line-clamp-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">{extraText(node)}</span>
+                  )}
                 </button>
-                <div className="absolute right-1 top-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100">
+                <div className="absolute right-1 top-1 opacity-100 sm:opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100">
                   {rowActions(node)}
                 </div>
               </div>
@@ -551,6 +643,7 @@ export function FilesPage() {
             <TableHeader>
               <TableRow>
                 <TableHead>Name</TableHead>
+                {extra && <TableHead className="hidden w-56 md:table-cell">{extra.title}</TableHead>}
                 <TableHead className="w-32">Size</TableHead>
                 <TableHead className="hidden w-44 sm:table-cell">Modified</TableHead>
                 <TableHead className="w-12" />
@@ -569,7 +662,11 @@ export function FilesPage() {
                         <Icon className={cn("h-4 w-4 shrink-0", tint)} />
                         <span className="[overflow-wrap:anywhere]">
                           {node.name}
+                          {markShared && node.shared && <SharedMark />}
                           <ItemNote node={node} insideIndex={readOnly && !searching} accounts={accounts} block />
+                          {extra && (
+                            <span className="block text-xs font-normal text-muted-foreground md:hidden">{extraText(node)}</span>
+                          )}
                           {/* The Modified column is hidden on phones. */}
                           <span className="block text-xs font-normal text-muted-foreground sm:hidden">
                             <Modified iso={node.provider_modified_at ?? node.updated_at} today={today} />
@@ -577,6 +674,9 @@ export function FilesPage() {
                         </span>
                       </button>
                     </TableCell>
+                    {extra && (
+                      <TableCell className="hidden text-muted-foreground [overflow-wrap:anywhere] md:table-cell">{extraText(node)}</TableCell>
+                    )}
                     <TableCell className="tabular-nums text-muted-foreground">
                       {node.is_dir || (!isDownloadable(node) && node.size_bytes === 0) ? "—" : formatBytes(node.size_bytes)}
                     </TableCell>
@@ -592,7 +692,7 @@ export function FilesPage() {
         </div>
       )}
 
-      {hasMore && !searching && loadedFolder === current.id && (
+      {hasMore && !searching && loadedFolder === place && (
         <div className="flex justify-center">
           <Button variant="outline" size="sm" onClick={loadMore} disabled={loadingMore}>
             {loadingMore && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -601,17 +701,88 @@ export function FilesPage() {
         </div>
       )}
 
-      <ShareDialog
-        file={shareFile}
-        open={shareFile !== null}
-        onOpenChange={(o) => { if (!o) setShareFile(null); }}
-      />
+      {newItem && (
+        <NewItemDialog
+          item={newItem}
+          askAudience={atRoot}
+          defaultMode={defaultMode}
+          onCancel={() => setNewItem(null)}
+          onConfirm={(visibility, name) => {
+            setNewItem(null);
+            if ("files" in newItem) uploadFiles(newItem.files, visibility);
+            else createFolder(name, visibility);
+          }}
+        />
+      )}
+      {shareFile && (
+        <ShareDialog
+          key={shareFile.id}
+          file={shareFile}
+          onClose={() => setShareFile(null)}
+          onChanged={refresh}
+        />
+      )}
       <PreviewDialog
         file={previewFile}
         open={previewFile !== null}
         onOpenChange={(o) => { if (!o) setPreviewFile(null); }}
       />
     </div>
+  );
+}
+
+const EXTRA_COLUMN: Partial<Record<RootView, {
+  title: string;
+  /** who() turns the user's own email into "You". */
+  text: (n: Item, who: (email?: string) => string | undefined) => string;
+}>> = {
+  all: { title: "Owner", text: (n, who) => who(n.owner) ?? "" },
+  "with-me": {
+    title: "Shared by",
+    text: (n, who) => [who(n.shared_by), n.permission === "edit" && "you can edit"].filter(Boolean).join(" · "),
+  },
+  "by-me": {
+    title: "Shared with",
+    text: ({ entries = [] }) => entries.slice(0, 2).map((e) => e.name).join(", ")
+      + (entries.length > 2 ? ` and ${entries.length - 2} more` : ""),
+  },
+};
+
+/** SharedMark sits after the name of an item its owner has shared. */
+function SharedMark() {
+  return (
+    <span title="Shared" className="ml-1.5 inline-block align-[-2px] text-muted-foreground">
+      <Users className="h-3.5 w-3.5" aria-hidden />
+      <span className="sr-only">Shared</span>
+    </span>
+  );
+}
+
+/**
+ * FolderAccess says, inside a folder, what sharing means there: who will see
+ * what's added, or what someone it's shared with can do.
+ */
+function FolderAccess({ path, canUpload }: { path: Crumb[]; canUpload: boolean }) {
+  const current = path[path.length - 1];
+  const sharedAt = path.find((c) => c.shared);
+  let text = "";
+  if (current.access === "full") {
+    if (sharedAt && !current.discovered) {
+      text = sharedAt.id === current.id
+        ? "Shared folder. Anything added here can be opened by the people it’s shared with."
+        : `Inside the shared folder “${sharedAt.name}”. Anything added here can be opened by the people it’s shared with.`;
+    }
+  } else if (current.access === "edit" && canUpload) {
+    text = "Shared with you. You can add things here and change what’s inside.";
+  } else {
+    text = "Shared with you to view.";
+  }
+  if (!text) return null;
+  return (
+    <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+      <Users className="mt-px h-3.5 w-3.5 shrink-0" />
+      {text}
+    </p>
   );
 }
 
@@ -691,32 +862,44 @@ function ItemNote({
   );
 }
 
+const EMPTY: Record<RootView | "search" | "indexed" | "folder", { title: string; text: string }> = {
+  search: { title: "No matching files", text: "Try a different search term." },
+  indexed: { title: "This folder is empty", text: "This folder is empty in the provider too." },
+  folder: { title: "This folder is empty", text: "Nothing here yet." },
+  all: { title: "No files yet", text: "Files anyone uploads show up here." },
+  mine: { title: "You have no files yet", text: "Files others share with you are in Shared with me." },
+  "with-me": { title: "Nothing shared with you yet", text: "When someone shares a file or folder with you, it shows up here." },
+  "by-me": { title: "You’re not sharing anything", text: "Open a file’s menu and choose Share to let others see it." },
+};
+
 function EmptyState({
-  searching, readOnly, canUpload, onUpload,
-}: { searching: boolean; readOnly: boolean; canUpload: boolean; onUpload: () => void }) {
+  place, canUpload, onUpload,
+}: { place: keyof typeof EMPTY; canUpload: boolean; onUpload: () => void }) {
+  const Icon = place === "search" ? Search : place === "with-me" || place === "by-me" ? Users : FolderOpen;
   return (
-    <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed py-16 text-center">
+    <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed px-4 py-16 text-center">
       <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted">
-        {searching ? <Search className="h-6 w-6 text-muted-foreground" /> : <FolderOpen className="h-6 w-6 text-muted-foreground" />}
+        <Icon className="h-6 w-6 text-muted-foreground" />
       </div>
       <div>
-        <p className="text-sm font-medium">{searching ? "No matching files" : "This folder is empty"}</p>
+        <p className="text-sm font-medium">{EMPTY[place].title}</p>
         <p className="text-sm text-muted-foreground">
-          {searching
-            ? "Try a different search term."
-            : readOnly
-              ? "This folder is empty in the provider too."
-              : canUpload
-                ? "Drag files here or use the upload button."
-                : "Nothing here yet."}
+          {canUpload ? "Drag files here or use the upload button." : EMPTY[place].text}
         </p>
       </div>
-      {canUpload && !searching && (
-        <Button size="sm" variant="outline" onClick={onUpload}>
-          <Upload className="h-4 w-4" />
-          Upload files
-        </Button>
-      )}
+      <div className="flex flex-wrap justify-center gap-2">
+        {canUpload && (
+          <Button size="sm" variant="outline" onClick={onUpload}>
+            <Upload className="h-4 w-4" />
+            Upload files
+          </Button>
+        )}
+        {place === "mine" && (
+          <Button size="sm" variant={canUpload ? "ghost" : "outline"} asChild>
+            <Link to="/shared">See Shared with me</Link>
+          </Button>
+        )}
+      </div>
     </div>
   );
 }

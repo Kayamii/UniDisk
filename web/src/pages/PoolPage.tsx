@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, HardDrive, OctagonAlert } from "lucide-react";
 import { toast } from "sonner";
-import { api, ApiError, type AccountSummary, type PoolStats } from "@/lib/api";
+import { api, ApiError, type AccountSummary, type PoolStats, type Settings } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { providerTitle } from "@/lib/providers";
 import { cn, formatBytes } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Segmented } from "@/components/ui/segmented";
 import { Skeleton } from "@/components/ui/skeleton";
 
 // An account this full is about to run out, whatever the threshold.
@@ -41,7 +42,7 @@ function pctOf(a: AccountSummary) {
 
 export function PoolPage() {
   const { can } = useAuth();
-  const [data, setData] = useState<{ stats: PoolStats; threshold: number | null } | null>(null);
+  const [data, setData] = useState<{ stats: PoolStats; threshold: number | null; visibility?: Settings["default_upload_visibility"] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The account under the pointer, highlighted in the bar.
   const [hovered, setHovered] = useState<number | null>(null);
@@ -50,7 +51,9 @@ export function PoolPage() {
   // saved) against a placeholder threshold.
   useEffect(() => {
     Promise.all([api.stats(), api.getSettings().catch(() => null)])
-      .then(([stats, settings]) => setData({ stats, threshold: settings?.fill_threshold_pct ?? null }))
+      .then(([stats, settings]) => setData({
+        stats, threshold: settings?.fill_threshold_pct ?? null, visibility: settings?.default_upload_visibility,
+      }))
       .catch((e) => setError(String(e.message ?? e)));
   }, []);
 
@@ -133,10 +136,14 @@ export function PoolPage() {
 
       {can("settings.manage") &&
         (threshold != null ? (
-          <RoutingCard value={threshold} onSaved={(pct) => setData({ stats, threshold: pct })} />
+          <RoutingCard value={threshold} onSaved={(pct) => setData({ ...data, threshold: pct })} />
         ) : (
           <p className="text-sm text-muted-foreground">The routing setting couldn&apos;t be loaded.</p>
         ))}
+
+      {can("settings.manage") && data.visibility && (
+        <VisibilityCard value={data.visibility} onSaved={(visibility) => setData({ ...data, visibility })} />
+      )}
 
       <div className="space-y-3">
         <h2 className="text-sm font-medium text-muted-foreground">Accounts</h2>
@@ -339,6 +346,40 @@ function PoolSkeleton() {
         ))}
       </div>
     </div>
+  );
+}
+
+// VisibilityCard sets which "who can see it" choice uploads start with.
+function VisibilityCard({ value, onSaved }: {
+  value: Settings["default_upload_visibility"];
+  onSaved: (v: Settings["default_upload_visibility"]) => void;
+}) {
+  async function choose(v: Settings["default_upload_visibility"]) {
+    try {
+      onSaved((await api.updateSettings({ default_upload_visibility: v })).default_upload_visibility);
+      toast.success(v === "private" ? "New files start private" : "New files start visible to everyone");
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : "Could not save the setting");
+    }
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">New files</CardTitle>
+        <CardDescription>
+          Who can see a new file or folder, unless the person adding it chooses otherwise.
+          Inside a folder, it follows the folder.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <Segmented
+          label="Who can see new files"
+          value={value}
+          onChange={choose}
+          options={[{ value: "private", label: "Only the uploader" }, { value: "everyone", label: "Everyone" }]}
+        />
+      </CardContent>
+    </Card>
   );
 }
 

@@ -178,16 +178,19 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	// The root is the caller's own items (everything for files.all); inside
 	// a folder the caller can reach, everything in it is reachable too.
+	// ?owner=me narrows a files.all user's root to their own items.
 	var files []*store.File
 	var err error
 	c := s.caller(r)
+	folder := store.AccessFull
+	everyones := parent == nil && c.All && r.URL.Query().Get("owner") != "me"
 	switch {
-	case parent == nil && !c.All:
-		files, err = s.store.ListRootOwnedBy(r.Context(), c.UserID, limit, offset)
-	case parent == nil:
+	case everyones:
 		files, err = s.store.ListChildren(r.Context(), nil, limit, offset)
+	case parent == nil:
+		files, err = s.store.ListRootOwnedBy(r.Context(), c.UserID, limit, offset)
 	default:
-		if _, _, ok := s.loadVisible(w, r, *parent); !ok {
+		if _, folder, ok = s.loadVisible(w, r, *parent); !ok {
 			return
 		}
 		files, err = s.store.ListChildren(r.Context(), parent, limit, offset)
@@ -196,15 +199,13 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not list files")
 		return
 	}
-	if files == nil {
-		files = []*store.File{}
-	}
-	if parent == nil && c.All {
-		// Every user's root items are listed: say whose each is.
-		writeJSON(w, http.StatusOK, s.withOwners(r, files))
+	// Where every user's root items are listed, say whose each is.
+	views, err := s.viewFolder(r, files, folder, everyones)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not list files")
 		return
 	}
-	writeJSON(w, http.StatusOK, files)
+	writeJSON(w, http.StatusOK, views)
 }
 
 // handleSearchFiles finds files across the pool by name (?q=...).
@@ -219,10 +220,12 @@ func (s *Server) handleSearchFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "search failed")
 		return
 	}
-	if files == nil {
-		files = []*store.File{}
+	views, err := s.viewScattered(r, files)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "search failed")
+		return
 	}
-	writeJSON(w, http.StatusOK, files)
+	writeJSON(w, http.StatusOK, views)
 }
 
 type createFolderBody struct {

@@ -132,11 +132,17 @@ privileges of whoever created them.
 
 ![API keys](docs/screenshots/api-keys.png)
 
-### Presigned share links
+### Private by default, shared on purpose
 
-Public, expiring, direct-download URLs for a single file — revocable at any time.
+New files are yours alone unless you say otherwise, right where you upload them.
+Share with people, whole roles or everyone, to view or to edit, and make public
+links that expire, all from one dialog.
 
-![Share link](docs/screenshots/share-link.png)
+| Choose who sees an upload | Share a folder | Files and public links |
+| --- | --- | --- |
+| ![Upload](docs/screenshots/upload-visibility.png) | ![Share a folder](docs/screenshots/share-folder.png) | ![Public link](docs/screenshots/share-link.png) |
+
+![Shared with me](docs/screenshots/shared-with-me.png)
 
 ---
 
@@ -268,6 +274,14 @@ Define custom roles under **Roles** by ticking privileges:
 `files.view`, `files.upload`, `files.download`, `files.delete`, `files.all`,
 `providers.manage`, `users.manage`, `roles.manage`, `settings.manage`.
 
+**Sharing.** Uploading at the top level asks who can see the files: only you,
+everyone, or specific people and roles. Later, choose **Share** in an item's
+menu to add people or roles, open it to everyone, or make a public link;
+changes save as you make them. What others share with you is under **Shared**,
+along with what you share. Admins see everyone's files, with their owners, and
+can switch to just their own; they set what new files start as under
+**Storage Pool → New files**.
+
 **Who sees which files.** Files are private to the person who uploaded them.
 Everything inside a top-level folder belongs to that folder's owner, so files
 others add to your folder are yours to manage, and what someone adds to a
@@ -355,9 +369,10 @@ front for OneDrive and Box, so send a `Content-Length` (curl does with
 request and their limits apply.
 
 ### Presigned share links
-From a file's menu → **Share link**, choose an expiry, and get a public URL like
-`https://your-unidisk/s/<token>` that anyone can download from — no login. Revoke
-anytime. Also available via `POST /api/presigned`.
+From a file's menu → **Share** (**Public link** for a file shared with you),
+choose how long it works and get a public URL like
+`https://your-unidisk/s/<token>` that anyone can download from — no login. The
+same dialog lists the file's active links and removes them. Also available via `POST /api/presigned`.
 
 ---
 
@@ -369,7 +384,7 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `POST` | `/api/auth/login` | Log in, returns a token |
-| `GET` | `/api/files?parent=<id>` | List a folder (optional `&limit=&offset=` paging, max 5000) |
+| `GET` | `/api/files?parent=<id>` | List a folder (optional `&limit=&offset=` paging, max 5000). Each item says what you can do with it: `access` (`view`, `edit`, `full`) and `can_modify`. At the top level, `?owner=me` keeps a `files.all` user to their own items |
 | `POST` | `/api/files/upload` | Upload (filename in `X-Filename`, body = bytes; optional `?visibility=private\|everyone\|custom&roles=1,2&users=5&permission=view\|edit`) |
 | `GET` | `/api/files/{id}/download` | Download (add `?inline=1` to preview) |
 | `GET` | `/api/files/search?q=<term>` | Search files by name |

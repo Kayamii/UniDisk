@@ -8,7 +8,10 @@
 //   - file bytes live in the tab, not in a cloud account
 
 import { ApiError, type Account, type APIKey, type FileNode, type PresignedURL,
-  type Privilege, type ProviderDescriptor, type Role, type User } from "../api";
+  type Principal, type Privilege, type ProviderDescriptor, type Role, type Settings,
+  type User, type Visibility } from "../api";
+import { canSee, changeShares, directory, fileAccess, grant, listRoot, requireModifiable,
+  requireVisible, requireWritableFolder, sharedByMe, sharedWithMe, view } from "./access";
 import { advanceScans, isDiscoveredNode, latestScans, startScan } from "./discovery";
 import { DEMO_PASSWORD } from "./credentials";
 import { ALL_PRIVILEGES, DEMO_ADMIN, GB } from "./seed";
@@ -103,9 +106,19 @@ function collectDescendants(id: number): number[] {
   return out;
 }
 
-function stripBody(f: FileNode & { body?: string }): FileNode {
-  const { body: _body, ...rest } = f as FileNode & { body?: string };
-  return rest;
+/** The window of a list that ?limit=&offset= asks for. */
+function page<T>(list: T[], params: URLSearchParams): T[] {
+  if (!params.has("limit")) return list;
+  const offset = Number(params.get("offset") ?? 0);
+  return list.slice(offset, offset + Number(params.get("limit")));
+}
+
+/** The shares a new item gets; inside a folder it follows the folder's. */
+function newItemShares(parent: number | null, v?: Visibility): (Principal & { permission: Visibility["permission"] })[] {
+  const mode = v?.mode ?? (parent == null ? db().settings.default_upload_visibility : "private");
+  const permission = v?.permission ?? "view";
+  if (mode === "everyone") return [{ principal_kind: "everyone", principal_id: 0, name: "Everyone", permission }];
+  return mode === "custom" ? (v?.people ?? []).map((p) => ({ ...p, permission })) : [];
 }
 
 /** Files sort folders first, then by name — same as the real listing. */
@@ -207,6 +220,9 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   if (method === "DELETE" && userId) {
     const id = Number(userId[1]);
     if (id === DEMO_ADMIN.id) throw new ApiError(400, "cannot delete the last admin");
+    // Their files go to whoever deletes them; what was shared with them goes.
+    for (const f of state.files) if (f.owner_id === id) f.owner_id = currentUser().id;
+    state.shares = state.shares.filter((s) => !(s.kind === "user" && s.id === id));
     state.users = state.users.filter((u) => u.id !== id);
     persist();
     return send(undefined);
@@ -249,6 +265,7 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
       throw new ApiError(400, "role is still assigned to a user");
     }
     state.roles = state.roles.filter((r) => r.id !== id);
+    state.shares = state.shares.filter((s) => !(s.kind === "role" && s.id === id));
     persist();
     return send(undefined);
   }
@@ -322,49 +339,66 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   // --- Files --------------------------------------------------------------
   if (method === "GET" && path === "/api/files/search") {
     const q = (params.get("q") ?? "").toLowerCase();
+    const me = currentUser();
     const hits = state.files
-      .filter((f) => f.name.toLowerCase().includes(q))
-      .map(stripBody)
+      .filter((f) => !f.is_dir && f.name.toLowerCase().includes(q) && canSee(me, f))
+      .map((f) => view(me, f))
       .sort(sortNodes);
     return send(hits);
   }
 
+  if (method === "GET" && path === "/api/files/shared-with-me") return send(page(sharedWithMe(currentUser()), params));
+  if (method === "GET" && path === "/api/files/shared-by-me") return send(page(sharedByMe(currentUser()), params));
+  if (method === "GET" && path === "/api/directory") return send(directory(currentUser(), params.get("q") ?? ""));
+
+  const accessId = path.match(/^\/api\/files\/(\d+)\/access$/);
+  if (method === "GET" && accessId) return send(fileAccess(currentUser(), Number(accessId[1])));
+
+  if (method === "PUT" && path === "/api/files/access") {
+    const change = b as unknown as { ids: number[]; add?: Principal[]; remove?: Principal[] };
+    changeShares(currentUser(), change.ids, change.add ?? [], change.remove ?? []);
+    persist();
+    return send(undefined);
+  }
+
   if (method === "GET" && path === "/api/files") {
     const parent = params.has("parent") ? Number(params.get("parent")) : null;
-    const listing = state.files
-      .filter((f) => (f.parent_id ?? null) === parent)
-      .map(stripBody)
-      .sort(sortNodes);
-    if (params.has("limit")) {
-      const limit = Number(params.get("limit"));
-      const offset = Number(params.get("offset") ?? 0);
-      return send(listing.slice(offset, offset + limit));
-    }
-    return send(listing);
+    const me = currentUser();
+    if (parent == null) return send(page(listRoot(me, params.get("owner") === "me").sort(sortNodes), params));
+    requireVisible(me, parent);
+    const listing = state.files.filter((f) => f.parent_id === parent).map((f) => view(me, f)).sort(sortNodes);
+    return send(page(listing, params));
   }
 
   if (method === "POST" && path === "/api/files/folder") {
     const name = String((b as Record<string, unknown>).name ?? "").trim();
     if (!name) throw new ApiError(400, "name is required");
     const parentId = ((b as Record<string, unknown>).parent_id ?? null) as number | null;
-    assertWritableFolder(parentId);
-    if (state.files.some((f) => (f.parent_id ?? null) === parentId && f.name === name)) {
+    const me = currentUser();
+    requireWritableFolder(me, parentId);
+    if (state.files.some((f) => parentId != null && f.parent_id === parentId && f.name === name)) {
       throw new ApiError(409, "a file with that name already exists here");
     }
-    const folder: FileNode = {
-      id: nextId(), parent_id: parentId, name, is_dir: true,
+    const folder: FileNode & { owner_id: number } = {
+      id: nextId(), parent_id: parentId, name, is_dir: true, owner_id: me.id,
       size_bytes: 0, mime_type: "", created_at: now(), updated_at: now(),
     };
     state.files.push(folder);
+    const asked = b as unknown as { visibility?: Visibility["mode"]; permission?: Visibility["permission"]; users?: number[]; roles?: number[] };
+    grant(me, folder.id, newItemShares(parentId, asked.visibility && {
+      mode: asked.visibility, permission: asked.permission ?? "view",
+      people: [
+        ...(asked.users ?? []).map((id) => ({ principal_kind: "user" as const, principal_id: id, name: "" })),
+        ...(asked.roles ?? []).map((id) => ({ principal_kind: "role" as const, principal_id: id, name: "" })),
+      ],
+    }));
     persist();
     return send(folder);
   }
 
   const fileId = path.match(/^\/api\/files\/(\d+)$/);
   if (method === "PUT" && fileId) {
-    const file = state.files.find((f) => f.id === Number(fileId[1]));
-    if (!file) throw new ApiError(404, "file not found");
-    if (isDiscoveredNode(file)) throw new ApiError(403, READ_ONLY);
+    const file = requireModifiable(currentUser(), Number(fileId[1]));
     const name = String((b as Record<string, unknown>).name ?? "").trim();
     if (!name) throw new ApiError(400, "name is required");
     file.name = name;
@@ -374,8 +408,7 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   }
   if (method === "DELETE" && fileId) {
     const id = Number(fileId[1]);
-    const target = state.files.find((f) => f.id === id);
-    if (target && isDiscoveredNode(target)) throw new ApiError(403, READ_ONLY);
+    requireModifiable(currentUser(), id);
     const doomed = new Set(collectDescendants(id));
     // Give the freed space back to the accounts that held the bytes.
     for (const f of state.files) {
@@ -386,6 +419,7 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     }
     state.files = state.files.filter((f) => !doomed.has(f.id));
     state.presigned = state.presigned.filter((p) => !doomed.has(p.file_id));
+    state.shares = state.shares.filter((s) => !doomed.has(s.file_id));
     persist();
     return send(undefined);
   }
@@ -411,11 +445,10 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
 
   if (method === "GET" && path === "/api/settings") return send(state.settings);
   if (method === "PUT" && path === "/api/settings") {
-    const pct = Number((b as Record<string, unknown>).fill_threshold_pct);
-    if (!Number.isFinite(pct) || pct < 1 || pct > 100) {
-      throw new ApiError(400, "fill threshold must be between 1 and 100");
-    }
-    state.settings = { fill_threshold_pct: pct };
+    // Only the fields sent change; the threshold is clamped, as on the server.
+    const change = b as unknown as Partial<Settings>;
+    state.settings = { ...state.settings, ...change };
+    state.settings.fill_threshold_pct = Math.min(100, Math.max(1, state.settings.fill_threshold_pct));
     persist();
     return send(state.settings);
   }
@@ -451,8 +484,7 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   if (method === "GET" && path === "/api/presigned") return send(state.presigned);
   if (method === "POST" && path === "/api/presigned") {
     const id = Number((b as Record<string, unknown>).file_id);
-    const file = state.files.find((f) => f.id === id);
-    if (!file) throw new ApiError(404, "file not found");
+    const file = requireVisible(currentUser(), id);
     const hours = Number((b as Record<string, unknown>).expires_in_hours) || 0;
     const t = token(12);
     const link: PresignedURL = {
@@ -474,15 +506,6 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   }
 
   throw new ApiError(404, `demo backend has no route for ${method} ${path}`);
-}
-
-const READ_ONLY = "this item was discovered in a storage provider and is read-only in UniDisk";
-
-/** assertWritableFolder rejects creating things inside indexed content. */
-function assertWritableFolder(parentId: number | null) {
-  if (parentId == null) return;
-  const parent = db().files.find((f) => f.id === parentId);
-  if (parent && isDiscoveredNode(parent)) throw new ApiError(403, READ_ONLY);
 }
 
 /** addAccount creates and stores a connected account for a provider. */
@@ -511,17 +534,19 @@ function addAccount(provider: string, displayName: string): Account {
 export function demoUpload(
   file: File,
   parent: number | null,
-  onProgress?: (p: { loaded: number; total: number; bps: number }) => void
+  onProgress?: (p: { loaded: number; total: number; bps: number }) => void,
+  visibility?: Visibility
 ): Promise<FileNode> {
   return new Promise((resolve, reject) => {
     const state = db();
+    const me = currentUser();
     try {
-      assertWritableFolder(parent);
+      requireWritableFolder(me, parent);
     } catch (e) {
       reject(e);
       return;
     }
-    if (state.files.some((f) => (f.parent_id ?? null) === parent && f.name === file.name)) {
+    if (state.files.some((f) => parent != null && f.parent_id === parent && f.name === file.name)) {
       reject(new ApiError(409, "a file with that name already exists here"));
       return;
     }
@@ -550,8 +575,9 @@ export function demoUpload(
         return;
       }
 
-      const node: FileNode = {
+      const node: FileNode & { owner_id: number } = {
         id: nextId(),
+        owner_id: me.id,
         parent_id: parent,
         name: file.name,
         is_dir: false,
@@ -562,6 +588,7 @@ export function demoUpload(
         updated_at: now(),
       };
       state.files.push(node);
+      grant(me, node.id, newItemShares(parent, visibility));
       account.used_bytes += total;
       putBlob(node.id, file);
       persist();

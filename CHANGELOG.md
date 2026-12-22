@@ -7,6 +7,19 @@ All notable changes to UniDisk are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- Sharing in the app. Uploading or creating a folder at the top level asks
+  who can see it (only me, everyone, or specific people and roles). **Share**
+  in an item's menu adds people and roles, opens it to everyone and manages
+  its public links in one place, and says when a folder above already shares
+  it. A **Shared** page lists what's shared with you and by you; people who
+  can't upload start there. Shared items are marked, and only actions that
+  will work are offered.
+- Admins see everyone's files with their owners, or just their own, and
+  choose under Storage Pool what new files start as.
+- Listings and search say what the caller can do with each item (`access`,
+  `can_modify`) and, to its owner, whether it's `shared`;
+  `GET /api/files?owner=me` lists only the caller's own top-level items;
+  `GET /api/files/{id}/access` includes shares inherited from folders above.
 - Sharing API: choose who sees a new upload or folder (`visibility` =
   private, everyone, or custom roles and users, with view or edit); manage
   an item's shares (`GET`/`PUT /api/files/{id}/access`) or many at once
