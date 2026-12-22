@@ -12,6 +12,7 @@ export type Privilege =
   | "files.upload"
   | "files.download"
   | "files.delete"
+  | "files.all"
   | "providers.manage"
   | "users.manage"
   | "roles.manage"

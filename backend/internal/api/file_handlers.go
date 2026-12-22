@@ -51,11 +51,22 @@ func validateName(name string) error {
 	return nil
 }
 
-// checkParent verifies that a parent id (nil = root) refers to an existing
-// folder. It writes the error response and returns false if not.
+// checkParent verifies that a parent id (nil = the caller's root) refers to
+// a folder the caller can add to: one they own (or sit under) or that is
+// shared with them with edit. A folder they can't see is reported as not
+// found. It writes the error response and returns false if not.
 func (s *Server) checkParent(w http.ResponseWriter, r *http.Request, parent *int64) bool {
 	if parent == nil {
 		return true
+	}
+	level, err := s.store.Access(r.Context(), s.caller(r), *parent)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && level == store.AccessNone) {
+		writeError(w, http.StatusBadRequest, "parent folder not found")
+		return false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not check access")
+		return false
 	}
 	p, err := s.store.FileByID(r.Context(), *parent)
 	if errors.Is(err, store.ErrNotFound) {
@@ -72,6 +83,10 @@ func (s *Server) checkParent(w http.ResponseWriter, r *http.Request, parent *int
 	}
 	if p.Discovered() {
 		writeError(w, http.StatusForbidden, readOnlyMessage)
+		return false
+	}
+	if level < store.AccessEdit {
+		writeError(w, http.StatusForbidden, "this folder is shared with you to view only")
 		return false
 	}
 	return true
@@ -112,20 +127,26 @@ func setDownloadHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 }
 
-// checkMutable rejects changes to discovered nodes (403). It writes the
-// error response and returns false if the node can't be changed.
+// checkMutable lets a rename or delete through only for an item the caller
+// can see (else 404), that isn't discovered (403: read-only), and that they
+// may change (403; see canModify). It writes the error response and returns
+// false otherwise.
 func (s *Server) checkMutable(w http.ResponseWriter, r *http.Request, id int64) bool {
-	f, err := s.store.FileByID(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "file not found")
-		return false
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not load file")
+	f, level, ok := s.loadVisible(w, r, id)
+	if !ok {
 		return false
 	}
 	if f.Discovered() {
 		writeError(w, http.StatusForbidden, readOnlyMessage)
+		return false
+	}
+	allowed, err := s.canModify(r, f, level)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not check access")
+		return false
+	}
+	if !allowed {
+		writeError(w, http.StatusForbidden, noEditAccess)
 		return false
 	}
 	return true
@@ -155,7 +176,22 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("limit must be 1-%d and offset >= 0", maxListLimit))
 		return
 	}
-	files, err := s.store.ListChildren(r.Context(), parent, limit, offset)
+	// The root is the caller's own items (everything for files.all); inside
+	// a folder the caller can reach, everything in it is reachable too.
+	var files []*store.File
+	var err error
+	c := s.caller(r)
+	switch {
+	case parent == nil && !c.All:
+		files, err = s.store.ListRootOwnedBy(r.Context(), c.UserID, limit, offset)
+	case parent == nil:
+		files, err = s.store.ListChildren(r.Context(), nil, limit, offset)
+	default:
+		if _, _, ok := s.loadVisible(w, r, *parent); !ok {
+			return
+		}
+		files, err = s.store.ListChildren(r.Context(), parent, limit, offset)
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not list files")
 		return
@@ -173,7 +209,7 @@ func (s *Server) handleSearchFiles(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []*store.File{})
 		return
 	}
-	files, err := s.store.SearchFiles(r.Context(), q, 100)
+	files, err := s.store.SearchVisibleFiles(r.Context(), s.caller(r), q, 100)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "search failed")
 		return
@@ -277,6 +313,9 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
+		return
+	}
+	if _, _, ok := s.loadVisible(w, r, id); !ok {
 		return
 	}
 	f, rc, err := s.pool.Download(r.Context(), id)

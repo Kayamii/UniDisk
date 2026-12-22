@@ -275,14 +275,36 @@ func TestScanEndpointsRequireProvidersManage(t *testing.T) {
 		t.Errorf("API key start scan: %d, want 403", c)
 	}
 
-	// Indexed files follow the shared pool's rules: files.view sees them.
+	// Since v1.3.0, indexed content is visible to admins (files.all) only,
+	// until it's shared.
 	e.scanNow()
-	req := httptest.NewRequest(http.MethodGet, "/api/files/search?q=secret", nil)
-	req.Header.Set("Authorization", "Bearer "+viewerToken)
-	rec := httptest.NewRecorder()
-	e.handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "secret.txt") {
-		t.Fatalf("viewer search: %d %s", rec.Code, rec.Body)
+	search := func(tok string) string {
+		req := httptest.NewRequest(http.MethodGet, "/api/files/search?q=secret", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		e.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("search: %d %s", rec.Code, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	if body := search(viewerToken); strings.Contains(body, "secret.txt") {
+		t.Fatalf("viewer found unshared indexed content: %s", body)
+	}
+	if body := search(e.token); !strings.Contains(body, "secret.txt") {
+		t.Fatalf("admin can't find indexed content: %s", body)
+	}
+	var rootID int64
+	for _, f := range e.list(nil) {
+		if f.Origin == store.OriginDiscovered {
+			rootID = f.ID
+		}
+	}
+	if err := e.store.Share(ctx, rootID, store.PrincipalEveryone, 0, store.PermissionView, e.adminID); err != nil {
+		t.Fatal(err)
+	}
+	if body := search(viewerToken); !strings.Contains(body, "secret.txt") {
+		t.Fatalf("viewer can't find indexed content shared with everyone: %s", body)
 	}
 }
 

@@ -48,13 +48,9 @@ func (s *Server) handleCreatePresigned(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "expires_in_hours must be 0 (never) or positive")
 		return
 	}
-	file, err := s.store.FileByID(r.Context(), body.FileID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "file not found")
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not load file")
+	// A public link can be made for any file the caller can see.
+	file, _, ok := s.loadVisible(w, r, body.FileID)
+	if !ok {
 		return
 	}
 	if file.IsDir {

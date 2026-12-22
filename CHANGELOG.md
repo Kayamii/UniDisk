@@ -6,6 +6,23 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+- Files are private to the user who uploaded them. Everything inside a
+  folder also belongs to the folder's owner. Other users reach someone's
+  files only when they're shared with them, their role or everyone (view or
+  edit, covering everything inside a folder). Changing other people's files
+  needs ownership or an edit share on the folder holding them. Items a user
+  can't reach answer 404 in every file route, including search and public
+  link creation.
+- New privilege `files.all` ("See and manage all files"). The Admin role has
+  it; it can be added to custom roles and to API keys of users who hold it.
+
+### Changed
+- Upgrading shares every existing top-level item with everyone, view only,
+  so nobody loses sight of a file; new uploads are private.
+- A user's root folder lists the items they own (everything for `files.all`).
+- Indexed provider content is visible to `files.all` users until it's shared.
+
 ## [1.2.0] — 2026-12-22
 
 A livelier interface, a layout for phones and tablets, and real usage figures

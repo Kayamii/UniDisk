@@ -18,6 +18,7 @@ const PRIV_LABELS: Record<Privilege, string> = {
   "files.upload": "Upload files & create folders",
   "files.download": "Download files",
   "files.delete": "Delete files",
+  "files.all": "See and manage all files",
   "providers.manage": "Manage storage providers",
   "users.manage": "Manage users",
   "roles.manage": "Manage roles",
