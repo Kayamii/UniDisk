@@ -11,9 +11,11 @@ All notable changes to UniDisk are documented here. The format is based on
   private, everyone, or custom roles and users, with view or edit); manage
   an item's shares (`GET`/`PUT /api/files/{id}/access`) or many at once
   (`PUT /api/files/access`); list `shared-with-me` (each shared folder once)
-  and `shared-by-me`; a directory of users and roles to share with. Only an
-  item's owner or a `files.all` user manages its shares; indexed content
-  can only be shared to view.
+  and `shared-by-me`, both paged; a directory of users and roles to share
+  with (signed-in sessions only). Only an item's owner or a `files.all`
+  user manages its shares, and changing them needs `files.upload` (a
+  read-only API key can't); indexed content can only be shared to view.
+- JSON request bodies are limited to 1 MiB.
 - Setting `default_upload_visibility` (`private` or `everyone`) for new
   top-level items; private by default.
 - Users with `files.all` see each top-level item's owner.

@@ -291,3 +291,165 @@ func TestDirectoryAndOwnerColumn(t *testing.T) {
 		t.Error("a non-admin root listing carries the owner field")
 	}
 }
+
+// A read-only key can't change who sees its owner's files; a Viewer neither.
+func TestChangingSharesNeedsAChangingPrivilege(t *testing.T) {
+	e := newMatrixEnv(t)
+	body, _ := json.Marshal(map[string]any{"name": "ro", "privileges": []string{"files.view", "files.download"}, "expires_in_days": 1})
+	rec := e.as("owner", http.MethodPost, "/api/keys", body, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create key: %d %s", rec.Code, rec.Body)
+	}
+	e.tok["ownerReadKey"] = decode[map[string]any](t, rec)["key"].(string)
+	private := e.item["private"]
+	if c := e.as("ownerReadKey", http.MethodGet, "/api/files/"+itoa(private)+"/access", nil, nil).Code; c != http.StatusOK {
+		t.Errorf("read-only key reads shares of its owner's file: %d, want 200", c)
+	}
+	body, _ = json.Marshal(map[string]any{"entries": []map[string]any{{"principal_kind": "everyone", "permission": "edit"}}})
+	if c := e.as("ownerReadKey", http.MethodPut, "/api/files/"+itoa(private)+"/access", body, nil).Code; c != http.StatusForbidden {
+		t.Errorf("read-only key replaces shares: %d, want 403", c)
+	}
+	body, _ = json.Marshal(map[string]any{"ids": []int64{private}, "add": []map[string]any{{"principal_kind": "everyone"}}})
+	if c := e.as("ownerReadKey", http.MethodPut, "/api/files/access", body, nil).Code; c != http.StatusForbidden {
+		t.Errorf("read-only key bulk-shares: %d, want 403", c)
+	}
+	if got := e.entries("owner", private); len(got) != 0 {
+		t.Errorf("shares changed through a read-only key: %v", got)
+	}
+}
+
+// Inside a folder, items follow its audience: "private" is refused rather
+// than silently not honoured.
+func TestPrivateInsideAFolderIsRefused(t *testing.T) {
+	e := newMatrixEnv(t)
+	shared := e.item["shared"]
+	before := len(e.prov.Uploads())
+	for _, actor := range []string{"owner", "editUser"} {
+		rec := e.as(actor, http.MethodPost, "/api/files/upload?parent="+itoa(shared)+"&visibility=private", []byte("x"), map[string]string{"X-Filename": "p.txt"})
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s private inside a folder: %d, want 400", actor, rec.Code)
+		}
+	}
+	if n := len(e.prov.Uploads()) - before; n != 0 {
+		t.Errorf("%d refused uploads reached the provider", n)
+	}
+	if rec := e.as("owner", http.MethodPost, "/api/files/upload?visibility=private", []byte("x"), map[string]string{"X-Filename": "p.txt"}); rec.Code != http.StatusCreated {
+		t.Errorf("private at the root: %d, want 201", rec.Code)
+	}
+}
+
+// Requests can't be made big enough to tie up the server.
+func TestShareRequestsAreBounded(t *testing.T) {
+	e := newMatrixEnv(t)
+	private := e.item["private"]
+	many := make([]map[string]any, 101)
+	for i := range many {
+		many[i] = map[string]any{"principal_kind": "everyone"}
+	}
+	body, _ := json.Marshal(map[string]any{"ids": []int64{private}, "add": many})
+	if c := e.as("owner", http.MethodPut, "/api/files/access", body, nil).Code; c != http.StatusBadRequest {
+		t.Errorf("101 additions: %d, want 400", c)
+	}
+	body, _ = json.Marshal(map[string]any{"entries": many})
+	if c := e.as("owner", http.MethodPut, "/api/files/"+itoa(private)+"/access", body, nil).Code; c != http.StatusBadRequest {
+		t.Errorf("101 entries: %d, want 400", c)
+	}
+	big := []byte(`{"ids":[` + strings.Repeat("1,", 600000) + `1]}`)
+	if c := e.as("owner", http.MethodPut, "/api/files/access", big, nil).Code; c != http.StatusRequestEntityTooLarge {
+		t.Errorf("1.2 MB body: %d, want 413", c)
+	}
+	// Repeated ids count once.
+	ids := make([]int64, 1500)
+	for i := range ids {
+		ids[i] = private
+	}
+	body, _ = json.Marshal(map[string]any{"ids": ids, "add": []map[string]any{{"principal_kind": "everyone"}}})
+	if c := e.as("owner", http.MethodPut, "/api/files/access", body, nil).Code; c != http.StatusNoContent {
+		t.Errorf("one id repeated 1500 times: %d, want 204", c)
+	}
+}
+
+// Shared with me: role shares, role changes, the newest sharer, no parent
+// id for folders the user can't open, and dates that don't move when
+// nothing changed.
+func TestSharedWithMeRolesAndSharers(t *testing.T) {
+	e := newMatrixEnv(t)
+	ctx := context.Background()
+	private := e.item["private"]
+	team := e.roleID("Team")
+	type row struct {
+		Name       string `json:"name"`
+		SharedBy   string `json:"shared_by"`
+		ParentID   *int64 `json:"parent_id"`
+		Permission string `json:"permission"`
+	}
+	list := func(actor string) map[string]row {
+		out := map[string]row{}
+		for _, x := range decode[[]row](t, e.as(actor, http.MethodGet, "/api/files/shared-with-me", nil, nil)) {
+			out[x.Name] = x
+		}
+		return out
+	}
+	if err := e.store.Share(ctx, private, store.PrincipalRole, team, store.PermissionView, e.userID("owner@test.local")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.Share(ctx, private, store.PrincipalUser, e.userID("teamUser@test.local"), store.PermissionEdit, e.adminID); err != nil {
+		t.Fatal(err)
+	}
+	got := list("teamUser")["private.txt"]
+	if got.Name == "" || got.SharedBy != "admin@test.local" || got.Permission != "edit" {
+		t.Errorf("teamUser's row = %+v, want shared by the admin (newest), edit", got)
+	}
+	shared := e.item["shared"]
+	inner := e.folder("owner", &shared, "Inner")
+	if err := e.store.Share(ctx, inner, store.PrincipalUser, e.userID("stranger@test.local"), store.PermissionView, 0); err != nil {
+		t.Fatal(err)
+	}
+	if r := list("stranger")["Inner"]; r.Name == "" || r.ParentID != nil {
+		t.Errorf("stranger's Inner row = %+v, want listed without a parent id", r)
+	}
+	// Leaving the role removes the role share from the list.
+	if err := e.store.Unshare(ctx, private, store.PrincipalUser, e.userID("teamUser@test.local")); err != nil {
+		t.Fatal(err)
+	}
+	if list("teamUser")["private.txt"].Name == "" {
+		t.Fatal("role share missing")
+	}
+	if err := e.store.SetUserRole(ctx, e.userID("teamUser@test.local"), e.roleID("Viewer")); err != nil {
+		t.Fatal(err)
+	}
+	if list("teamUser")["private.txt"].Name != "" {
+		t.Error("after leaving the role, the role share is still listed")
+	}
+	// Re-saving the same shares keeps their dates.
+	before := e.as("owner", http.MethodGet, "/api/files/"+itoa(private)+"/access", nil, nil).Body.String()
+	body, _ := json.Marshal(map[string]any{"entries": []map[string]any{{"principal_kind": "role", "principal_id": team}}})
+	if c := e.as("owner", http.MethodPut, "/api/files/"+itoa(private)+"/access", body, nil).Code; c != http.StatusOK {
+		t.Fatalf("re-save: %d", c)
+	}
+	if after := e.as("owner", http.MethodGet, "/api/files/"+itoa(private)+"/access", nil, nil).Body.String(); after != before {
+		t.Errorf("re-saving unchanged shares changed them:\n%s\n%s", before, after)
+	}
+}
+
+// The share picker is for people in the app: no API keys, no listing
+// everyone with one-letter searches.
+func TestDirectoryLimits(t *testing.T) {
+	e := newMatrixEnv(t)
+	users := func(actor, q string) (int, int) {
+		rec := e.as(actor, http.MethodGet, "/api/directory?q="+q, nil, nil)
+		if rec.Code != http.StatusOK {
+			return rec.Code, -1
+		}
+		return rec.Code, len(decode[map[string][]any](t, rec)["users"])
+	}
+	if _, n := users("owner", "e"); n != 0 {
+		t.Errorf("one-letter search returned %d users, want 0", n)
+	}
+	if _, n := users("owner", "er"); n <= 0 {
+		t.Error("two-letter search returned nobody")
+	}
+	if c, _ := users("adminKey", "user"); c != http.StatusForbidden {
+		t.Errorf("API key: %d, want 403", c)
+	}
+}

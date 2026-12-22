@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strconv"
@@ -70,6 +71,13 @@ func (s *Server) planVisibility(w http.ResponseWriter, r *http.Request, parent *
 	}
 	if perm != store.PermissionView && perm != store.PermissionEdit {
 		writeError(w, http.StatusBadRequest, "permission must be view or edit")
+		return nil, false
+	}
+	if parent != nil && mode == store.VisibilityPrivate {
+		// Items inside a folder are always seen by the folder's audience;
+		// entries only add to it, so "private" can't be honoured here.
+		writeError(w, http.StatusBadRequest,
+			"items inside a folder follow the folder's sharing; to keep something private, put it outside shared folders")
 		return nil, false
 	}
 	var add []store.ShareChange
@@ -165,6 +173,10 @@ func (s *Server) handlePutAccess(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
+	if len(body.Entries) > store.MaxShareChanges {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("at most %d entries", store.MaxShareChanges))
+		return
+	}
 	if _, ok := s.requireFull(w, r, id); !ok {
 		return
 	}
@@ -185,16 +197,21 @@ func (s *Server) handleBulkAccess(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	if len(body.IDs) == 0 || len(body.IDs) > 1000 {
+	ids := dedupe(body.IDs)
+	if len(ids) == 0 || len(ids) > 1000 {
 		writeError(w, http.StatusBadRequest, "ids must list 1 to 1000 items")
 		return
 	}
-	for _, id := range body.IDs {
+	if len(body.Add) > store.MaxShareChanges || len(body.Remove) > store.MaxShareChanges {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("at most %d additions and %d removals", store.MaxShareChanges, store.MaxShareChanges))
+		return
+	}
+	for _, id := range ids {
 		if _, ok := s.requireFull(w, r, id); !ok {
 			return
 		}
 	}
-	if !s.changeShares(w, r, body.IDs, body.Add, body.Remove, false) {
+	if !s.changeShares(w, r, ids, body.Add, body.Remove, false) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -218,7 +235,11 @@ func (s *Server) changeShares(w http.ResponseWriter, r *http.Request, ids []int6
 }
 
 func (s *Server) handleSharedWithMe(w http.ResponseWriter, r *http.Request) {
-	items, err := s.store.SharedWithMe(r.Context(), s.caller(r))
+	limit, offset, ok := sharedPage(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.store.SharedWithMe(r.Context(), s.caller(r), limit, offset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not list shared items")
 		return
@@ -227,7 +248,11 @@ func (s *Server) handleSharedWithMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSharedByMe(w http.ResponseWriter, r *http.Request) {
-	items, err := s.store.SharedByMe(r.Context(), s.caller(r))
+	limit, offset, ok := sharedPage(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.store.SharedByMe(r.Context(), s.caller(r), limit, offset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not list shared items")
 		return
@@ -279,6 +304,36 @@ func (s *Server) withOwners(r *http.Request, files []*store.File) []fileWithOwne
 		out[i] = fileWithOwner{File: f}
 		if !f.Discovered() {
 			out[i].Owner = emails[f.UserID]
+		}
+	}
+	return out
+}
+
+// Shared lists are paged: ?limit= (default 200, at most 1000) and ?offset=.
+const (
+	sharedDefaultLimit = 200
+	sharedMaxLimit     = 1000
+)
+
+func sharedPage(w http.ResponseWriter, r *http.Request) (limit, offset int, ok bool) {
+	limit, offset, ok = parseListWindow(r)
+	if !ok || limit > sharedMaxLimit {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("limit must be 1-%d and offset >= 0", sharedMaxLimit))
+		return 0, 0, false
+	}
+	if limit == 0 {
+		limit = sharedDefaultLimit
+	}
+	return limit, offset, true
+}
+
+func dedupe(ids []int64) []int64 {
+	seen := make(map[int64]bool, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
 		}
 	}
 	return out

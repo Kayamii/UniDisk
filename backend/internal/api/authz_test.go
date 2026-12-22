@@ -44,7 +44,7 @@ var fileRoutes = map[string]bool{
 var otherRoutes = map[string]string{
 	"GET /api/files/shared-with-me":      "lists only what is shared with the caller",
 	"GET /api/files/shared-by-me":        "lists only the caller's own trees",
-	"GET /api/directory":                 "user emails and role names for the share picker (files.view)",
+	"GET /api/directory":                 "share picker: session only, searches of 2+ characters, at most 10 users",
 	"GET /api/health":                    "public, no data",
 	"POST /api/auth/login":               "public; rate limited",
 	"GET /api/auth/me":                   "the caller's own profile",
@@ -349,14 +349,18 @@ func TestFileAccessMatrix(t *testing.T) {
 				if rec := e.as(actor, http.MethodGet, "/api/files/"+itoa(id)+"/access", nil, nil); rec.Code != want {
 					t.Errorf("%s get access: %d, want %d", name, rec.Code, want)
 				}
-				if want != http.StatusOK { // changing shares is checked where it's allowed, in sharing_test.go
+				wantPut := want
+				if actor == "viewerEdit" {
+					wantPut = http.StatusForbidden // changing shares needs files.upload
+				}
+				if wantPut != http.StatusOK { // changing shares is checked where it's allowed, in sharing_test.go
 					body, _ := json.Marshal(map[string]any{"entries": []any{}})
-					if rec := e.as(actor, http.MethodPut, "/api/files/"+itoa(id)+"/access", body, nil); rec.Code != want {
-						t.Errorf("%s replace access: %d, want %d", name, rec.Code, want)
+					if rec := e.as(actor, http.MethodPut, "/api/files/"+itoa(id)+"/access", body, nil); rec.Code != wantPut {
+						t.Errorf("%s replace access: %d, want %d", name, rec.Code, wantPut)
 					}
 					body, _ = json.Marshal(map[string]any{"ids": []int64{id}, "remove": []map[string]any{{"principal_kind": "everyone"}}})
-					if rec := e.as(actor, http.MethodPut, "/api/files/access", body, nil); rec.Code != want {
-						t.Errorf("%s bulk access: %d, want %d", name, rec.Code, want)
+					if rec := e.as(actor, http.MethodPut, "/api/files/access", body, nil); rec.Code != wantPut {
+						t.Errorf("%s bulk access: %d, want %d", name, rec.Code, wantPut)
 					}
 				}
 			}
