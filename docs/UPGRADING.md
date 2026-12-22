@@ -10,12 +10,17 @@ the files UniDisk knows in the bucket: those uploaded through UniDisk plus
 those found by a scan. Scan an S3 account once after upgrading to include
 objects that were already in the bucket.
 
-**API clients reading `available_bytes`** from `GET /api/stats`: it is now
-the free space of accounts that have a quota, added up per account. It used
-to be total quota minus total usage, so with S3 usage now counted it would
-have dropped, possibly to 0, although no quota-limited account filled up.
-`total_bytes` and `used_bytes` keep their meaning (`used_bytes` now includes
-S3 usage).
+**API clients reading `GET /api/stats`:**
+
+- `available_bytes` is now the free space of accounts that have a quota,
+  added up per account. It used to be total quota minus total usage, so with
+  S3 usage now counted it would have dropped, possibly to 0, although no
+  quota-limited account filled up. Accounts above their quota no longer pull
+  it down either.
+- `used_bytes` now includes usage on accounts without a quota (such as S3),
+  while `total_bytes` still adds up quotas only. So `used_bytes` can be
+  larger than `total_bytes`: use `available_bytes` for free space, not
+  `total_bytes - used_bytes`.
 
 The interface works on phones and tablets: below 1024 px the sidebar becomes
 a menu opened from the top bar. Nothing needs to change.

@@ -15,10 +15,11 @@ see [Upgrading](https://github.com/Kayamii/UniDisk/blob/v1.2.0/docs/UPGRADING.md
 ### Added
 - Phone and tablet layout: below 1024 px the sidebar becomes a drawer opened
   from a top bar, so content gets the full width. Below 640 px pages use
-  tighter margins, the Files toolbar stacks, the Modified column, a user's
-  status and an API key's prefix and permissions move under the name instead of their own
-  columns, provider actions move under each account, buttons get larger tap
-  targets, and form fields use 16 px text so iOS doesn't zoom in.
+  tighter margins, the Files toolbar stacks, a file's date, a user's status
+  and an API key's prefix and permissions move under the name instead of
+  their own columns, provider actions move under each account, and buttons
+  get larger tap targets. Below 768 px form fields use 16 px text so iOS
+  doesn't zoom in.
 - Dialogs keep a margin on small screens and scroll when taller than the
   window.
 
@@ -41,10 +42,12 @@ see [Upgrading](https://github.com/Kayamii/UniDisk/blob/v1.2.0/docs/UPGRADING.md
 - File dates are shorter: a time for today's changes, a date otherwise, in
   the browser's language, with the full date and time on hover.
 - Text selection, the text cursor and scrollbars follow the theme. A grid
-  item's actions can be reached with the keyboard.
+  item's actions can be reached with the keyboard, and icon-only buttons
+  have accessible names.
 - API: `available_bytes` in `GET /api/stats` is the free space of accounts
   that have a quota, added up per account. Usage on accounts without a quota
-  (S3) or above their quota no longer reduces it.
+  (such as S3) or above their quota no longer reduces it, so `used_bytes` can
+  now be larger than `total_bytes`.
 
 ### Fixed
 - S3-compatible accounts showed 0 B used whatever they held. They now show

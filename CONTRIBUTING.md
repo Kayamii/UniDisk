@@ -99,9 +99,11 @@ Versions follow [Semantic Versioning](https://semver.org/): PATCH for
 backward-compatible fixes, MINOR for backward-compatible features, MAJOR for
 breaking API or data changes.
 
-**To release**, open a pull request (e.g. `chore/release-1.2.0`) that only
+**To release**, open a pull request (e.g. `chore/release-1.2.0`) that
 renames `## [Unreleased]` to the new version, adds a fresh empty
-`## [Unreleased]` above it, and updates the links at the bottom:
+`## [Unreleased]` above it, and updates the links at the bottom. Keep it to
+release notes and docs (an intro line, a missing entry, upgrade notes in
+`docs/UPGRADING.md`); code changes go in their own pull requests:
 
 ```markdown
 ## [Unreleased]
