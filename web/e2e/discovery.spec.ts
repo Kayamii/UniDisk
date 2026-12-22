@@ -34,14 +34,14 @@ test.describe("indexed content in the file manager", () => {
     await expect(page.getByRole("button", { name: "Upload" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "New folder" })).toHaveCount(0);
 
-    await page.getByRole("button", { name: "Taxes" }).click();
-    await page.getByRole("button", { name: "2025" }).click();
+    await page.getByRole("button", { name: "Taxes", exact: true }).click();
+    await page.getByRole("button", { name: "2025", exact: true }).click();
     const ret = row(page, "return.pdf");
     await expect(ret).toContainText("412 KB");
 
     // Breadcrumbs lead back up the tree.
-    await page.getByRole("button", { name: "Taxes" }).click();
-    await expect(page.getByRole("button", { name: "receipts.zip" })).toBeVisible();
+    await page.getByRole("button", { name: "Taxes", exact: true }).click();
+    await expect(page.getByRole("button", { name: "receipts.zip", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Home" }).click();
     await expect(page.getByRole("button", { name: "New folder" })).toBeVisible();
   });
@@ -67,7 +67,7 @@ test.describe("indexed content in the file manager", () => {
 
   test("shows an empty indexed folder", async ({ page }) => {
     await page.getByRole("button", { name: INDEXED }).click();
-    await page.getByRole("button", { name: "Old projects" }).click();
+    await page.getByRole("button", { name: "Old projects", exact: true }).click();
     await expect(page.getByText("This folder is empty in the provider too.")).toBeVisible();
   });
 
