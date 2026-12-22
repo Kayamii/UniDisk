@@ -74,8 +74,8 @@ var otherRoutes = map[string]string{
 	"GET /api/keys/grantable":            "the caller's own privileges",
 	"POST /api/keys":                     "the caller's own keys",
 	"DELETE /api/keys/{id}":              "the caller's own keys",
-	"GET /api/presigned":                 "the caller's own links",
-	"DELETE /api/presigned/{id}":         "the caller's own links",
+	"GET /api/presigned":                 "the caller's own links; all of a file's for its owner",
+	"DELETE /api/presigned/{id}":         "the caller's own links; any of a file's for its owner",
 	"GET /s/{token}":                     "public link: anyone with the token, by design",
 }
 

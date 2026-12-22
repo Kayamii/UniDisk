@@ -200,7 +200,7 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Where every user's root items are listed, say whose each is.
-	views, err := s.viewFolder(r, files, folder, everyones)
+	views, err := s.viewFolder(r, files, parent, folder, everyones)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not list files")
 		return
@@ -301,6 +301,21 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if parent != nil {
+		taken, err := s.store.NameTaken(r.Context(), *parent, name)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not check the name")
+			return
+		}
+		if taken {
+			// Read what's being sent first: answering while a browser is
+			// still sending shows up there as a network error instead.
+			_, _ = io.Copy(io.Discard, r.Body)
+			writeError(w, http.StatusConflict, store.ErrNameTaken.Error())
+			return
+		}
+	}
+
 	size := int64(-1)
 	if r.ContentLength > 0 {
 		size = r.ContentLength
@@ -322,6 +337,10 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, pool.ErrNoCapacity) {
 			writeError(w, http.StatusInsufficientStorage, "no storage account has enough free space")
+			return
+		}
+		if errors.Is(err, store.ErrNameTaken) { // taken during the upload
+			writeError(w, http.StatusConflict, store.ErrNameTaken.Error())
 			return
 		}
 		// Provider errors can include upstream response bodies and request

@@ -10,8 +10,8 @@
 import { ApiError, type Account, type APIKey, type FileNode, type PresignedURL,
   type Principal, type Privilege, type ProviderDescriptor, type Role, type Settings,
   type User, type Visibility } from "../api";
-import { canSee, changeShares, directory, fileAccess, grant, listRoot, requireModifiable,
-  requireVisible, requireWritableFolder, sharedByMe, sharedWithMe, view } from "./access";
+import { canSee, changeShares, directory, fileAccess, grant, listRoot, ownsFile,
+  requireModifiable, requirePrivilege, requireVisible, requireWritableFolder, sharedByMe, sharedWithMe, view } from "./access";
 import { advanceScans, isDiscoveredNode, latestScans, startScan } from "./discovery";
 import { DEMO_PASSWORD } from "./credentials";
 import { ALL_PRIVILEGES, DEMO_ADMIN, GB } from "./seed";
@@ -114,7 +114,13 @@ function page<T>(list: T[], params: URLSearchParams): T[] {
 }
 
 /** The shares a new item gets; inside a folder it follows the folder's. */
-function newItemShares(parent: number | null, v?: Visibility): (Principal & { permission: Visibility["permission"] })[] {
+function newItemShares(user: User, parent: number | null, v?: Visibility): (Principal & { permission: Visibility["permission"] })[] {
+  if (parent != null && v?.mode === "private") {
+    throw new ApiError(400, "items inside a folder follow the folder's sharing; to keep something private, put it outside shared folders");
+  }
+  if (parent != null && v && !ownsFile(user, parent)) {
+    throw new ApiError(403, "only the folder's owner can choose who sees items inside it");
+  }
   const mode = v?.mode ?? (parent == null ? db().settings.default_upload_visibility : "private");
   const permission = v?.permission ?? "view";
   if (mode === "everyone") return [{ principal_kind: "everyone", principal_id: 0, name: "Everyone", permission }];
@@ -355,6 +361,7 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   if (method === "GET" && accessId) return send(fileAccess(currentUser(), Number(accessId[1])));
 
   if (method === "PUT" && path === "/api/files/access") {
+    requirePrivilege(currentUser(), "files.upload");
     const change = b as unknown as { ids: number[]; add?: Principal[]; remove?: Principal[] };
     changeShares(currentUser(), change.ids, change.add ?? [], change.remove ?? []);
     persist();
@@ -375,29 +382,32 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     if (!name) throw new ApiError(400, "name is required");
     const parentId = ((b as Record<string, unknown>).parent_id ?? null) as number | null;
     const me = currentUser();
+    requirePrivilege(me, "files.upload");
     requireWritableFolder(me, parentId);
     if (state.files.some((f) => parentId != null && f.parent_id === parentId && f.name === name)) {
       throw new ApiError(409, "a file with that name already exists here");
     }
-    const folder: FileNode & { owner_id: number } = {
-      id: nextId(), parent_id: parentId, name, is_dir: true, owner_id: me.id,
-      size_bytes: 0, mime_type: "", created_at: now(), updated_at: now(),
-    };
-    state.files.push(folder);
     const asked = b as unknown as { visibility?: Visibility["mode"]; permission?: Visibility["permission"]; users?: number[]; roles?: number[] };
-    grant(me, folder.id, newItemShares(parentId, asked.visibility && {
+    const shares = newItemShares(me, parentId, asked.visibility && {
       mode: asked.visibility, permission: asked.permission ?? "view",
       people: [
         ...(asked.users ?? []).map((id) => ({ principal_kind: "user" as const, principal_id: id, name: "" })),
         ...(asked.roles ?? []).map((id) => ({ principal_kind: "role" as const, principal_id: id, name: "" })),
       ],
-    }));
+    });
+    const folder: FileNode & { owner_id: number } = {
+      id: nextId(), parent_id: parentId, name, is_dir: true, owner_id: me.id,
+      size_bytes: 0, mime_type: "", created_at: now(), updated_at: now(),
+    };
+    state.files.push(folder);
+    grant(me, folder.id, shares);
     persist();
     return send(folder);
   }
 
   const fileId = path.match(/^\/api\/files\/(\d+)$/);
   if (method === "PUT" && fileId) {
+    requirePrivilege(currentUser(), "files.upload");
     const file = requireModifiable(currentUser(), Number(fileId[1]));
     const name = String((b as Record<string, unknown>).name ?? "").trim();
     if (!name) throw new ApiError(400, "name is required");
@@ -408,6 +418,7 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   }
   if (method === "DELETE" && fileId) {
     const id = Number(fileId[1]);
+    requirePrivilege(currentUser(), "files.delete");
     requireModifiable(currentUser(), id);
     const doomed = new Set(collectDescendants(id));
     // Give the freed space back to the accounts that held the bytes.
@@ -481,17 +492,34 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   }
 
   // --- Presigned links ----------------------------------------------------
-  if (method === "GET" && path === "/api/presigned") return send(state.presigned);
+  if (method === "GET" && path === "/api/presigned") {
+    const me = currentUser();
+    requirePrivilege(me, "files.download");
+    const fileId = params.has("file_id") ? Number(params.get("file_id")) : null;
+    if (fileId != null) requireVisible(me, fileId);
+    // A link works only while whoever made it can still see the file.
+    const works = (l: PresignedURL) => {
+      const maker = state.users.find((u) => u.email === l.created_by);
+      const file = state.files.find((f) => f.id === l.file_id);
+      return !!maker && !!file && canSee(maker, file);
+    };
+    return send(state.presigned
+      .filter((l) => (fileId == null ? l.created_by === me.email
+        : l.file_id === fileId && (l.created_by === me.email || ownsFile(me, fileId))) && works(l))
+      .sort((a, b) => b.id - a.id));
+  }
   if (method === "POST" && path === "/api/presigned") {
     const id = Number((b as Record<string, unknown>).file_id);
-    const file = requireVisible(currentUser(), id);
+    const me = currentUser();
+    requirePrivilege(me, "files.download");
+    const file = requireVisible(me, id);
     const hours = Number((b as Record<string, unknown>).expires_in_hours) || 0;
     const t = token(12);
     const link: PresignedURL = {
       id: nextId(), token: t, file_id: file.id, file_name: file.name,
       created_at: now(),
       expires_at: hours > 0 ? new Date(Date.now() + hours * 3_600_000).toISOString() : null,
-      downloads: 0,
+      downloads: 0, created_by: me.email,
       url: `${location.origin}${import.meta.env.BASE_URL}s/${t}`,
     };
     state.presigned.push(link);
@@ -500,7 +528,13 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   }
   const presignedId = path.match(/^\/api\/presigned\/(\d+)$/);
   if (method === "DELETE" && presignedId) {
-    state.presigned = state.presigned.filter((p) => p.id !== Number(presignedId[1]));
+    const me = currentUser();
+    requirePrivilege(me, "files.download");
+    const link = state.presigned.find((p) => p.id === Number(presignedId[1]));
+    if (!link || (link.created_by !== me.email && !ownsFile(me, link.file_id))) {
+      throw new ApiError(404, "link not found");
+    }
+    state.presigned = state.presigned.filter((p) => p !== link);
     persist();
     return send(undefined);
   }
@@ -540,8 +574,11 @@ export function demoUpload(
   return new Promise((resolve, reject) => {
     const state = db();
     const me = currentUser();
+    let shares: ReturnType<typeof newItemShares>;
     try {
+      requirePrivilege(me, "files.upload");
       requireWritableFolder(me, parent);
+      shares = newItemShares(me, parent, visibility);
     } catch (e) {
       reject(e);
       return;
@@ -588,7 +625,7 @@ export function demoUpload(
         updated_at: now(),
       };
       state.files.push(node);
-      grant(me, node.id, newItemShares(parent, visibility));
+      grant(me, node.id, shares);
       account.used_bytes += total;
       putBlob(node.id, file);
       persist();
@@ -605,6 +642,8 @@ export function demoUpload(
  * the bytes live in a real provider in a real deployment.
  */
 export async function demoBlob(id: number): Promise<{ blob: Blob; type: string }> {
+  requirePrivilege(currentUser(), "files.download");
+  requireVisible(currentUser(), id);
   const uploaded = getBlob(id);
   if (uploaded) return { blob: uploaded, type: uploaded.type || "application/octet-stream" };
 

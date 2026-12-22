@@ -127,12 +127,81 @@ test("a view-only folder offers nothing that would fail", async ({ page }) => {
   await expect(page.getByRole("menuitem")).toHaveText(["View", "Download", "Public link"]);
 });
 
-test("the share dialog says when a folder above already shares an item", async ({ page }) => {
+test("the share dialog never looks more private than the item is", async ({ page }) => {
   await signIn(page);
+  const dialog = page.getByRole("dialog");
   await item(page, "Photos Shared").click();
-  await expect(page.getByText("Anything added here can be opened by the people it’s shared with.")).toBeVisible();
+  await expect(page.getByText("Open to everyone. So is anything added here.")).toBeVisible();
   await openShare(page, "profile.png");
-  await expect(page.getByText(/Also open to everyone, because it’s inside the shared folder “Photos”/)).toBeVisible();
+  // Everyone gets it through the folder: said on their row, and not a choice.
+  const everyone = dialog.getByRole("listitem").filter({ hasText: "Everyone else" });
+  await expect(everyone).toContainText("Through the folder “Photos”");
+  await expect(everyone).toContainText("Can view");
+  await expect(dialog.getByText("Can’t open")).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "What everyone can do" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Done" }).click();
+
+  // More can be given on top of what a folder above gives, and taken back.
+  await page.getByRole("button", { name: "New folder" }).click();
+  await page.getByLabel("Folder name").fill("Drop");
+  await page.getByRole("button", { name: "Create folder" }).click();
+  await openShare(page, "Drop");
+  const level = page.getByRole("combobox", { name: "What everyone can do" });
+  await expect(level).toHaveText("Can view");
+  await level.click();
+  await expect(page.getByRole("option")).toHaveText(["Can view", "Can edit"]);
+  await page.getByRole("option", { name: "Can edit" }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(level).toHaveText("Can edit");
+  await level.click();
+  await page.getByRole("option", { name: "Can view" }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(level).toHaveText("Can view");
+});
+
+test("quick changes in a row are all saved", async ({ page }) => {
+  await signIn(page);
+  await openShare(page, "Documents");
+  for (const [q, name] of [["maya", MAYA], ["devbot", DEVBOT]]) {
+    await page.getByRole("combobox", { name: "Share with people or roles" }).fill(q);
+    await page.getByRole("option", { name }).click();
+  }
+  await page.getByRole("button", { name: `Stop sharing with ${MAYA}` }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Done" }).click();
+  await openShare(page, "Documents");
+  await expect(page.getByRole("button", { name: `Stop sharing with ${DEVBOT}` })).toBeVisible();
+  await expect(page.getByRole("button", { name: `Stop sharing with ${MAYA}` })).toHaveCount(0);
+});
+
+test("the keyboard: nobody is picked by accident, Esc closes one thing at a time", async ({ page }) => {
+  await signIn(page);
+  await openShare(page, "Documents");
+  const search = page.getByRole("combobox", { name: "Share with people or roles" });
+  await search.click();
+  await expect(page.getByRole("option", { name: "Viewer" })).toBeVisible();
+  await search.press("Enter"); // nothing typed, nothing chosen
+  await expect(page.getByRole("button", { name: /Stop sharing/ })).toHaveCount(0);
+  await search.press("Escape");
+  await expect(page.getByRole("option")).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await search.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("uploads carry on past a failure and while looking elsewhere", async ({ page }) => {
+  await signIn(page);
+  await item(page, "Documents").click();
+  await page.locator("input[type=file]").setInputFiles([file("one.txt")]);
+  await expect(page.getByText("Uploaded one.txt")).toBeVisible();
+  await page.locator("input[type=file]").setInputFiles([file("one.txt"), file("two.txt"), file("three.txt")]);
+  await page.getByRole("link", { name: "Shared" }).click(); // another page
+  await expect(page.getByText("Uploaded 2 files")).toBeVisible();
+  await expect(page.getByText("Couldn’t upload one.txt")).toBeVisible();
+  await page.getByRole("link", { name: "Files" }).click();
+  await item(page, "Documents").click();
+  await expect(item(page, "two.txt")).toBeVisible();
+  await expect(item(page, "three.txt")).toBeVisible();
 });
 
 test("a new folder for a role, then found under Shared by me", async ({ page }) => {
@@ -157,6 +226,24 @@ test("public links are made and removed in the same dialog", async ({ page }) =>
   await page.getByRole("button", { name: "Remove this link" }).click();
   await expect(page.getByText(/Works until/)).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Create link" })).toBeVisible();
+});
+
+test("an owner sees and removes links others made to their file", async ({ page }) => {
+  await signIn(page, DEVBOT);
+  await page.getByRole("link", { name: "Shared" }).click();
+  await item(page, "Photos").click();
+  await menu(page, "profile.png").click();
+  await page.getByRole("menuitem", { name: "Public link" }).click();
+  await page.getByRole("button", { name: "Create link" }).click();
+  await expect(page.getByText(/Works until/)).toBeVisible();
+  await page.getByRole("button", { name: "Done" }).click();
+
+  await switchUser(page, "admin@unidisk.local");
+  await item(page, "Photos Shared").click();
+  await openShare(page, "profile.png");
+  await expect(page.getByText(`made by ${DEVBOT}`)).toBeVisible();
+  await page.getByRole("button", { name: "Remove this link" }).click();
+  await expect(page.getByText(/made by/)).toHaveCount(0);
 });
 
 test("the admin chooses what new files start as", async ({ page }) => {

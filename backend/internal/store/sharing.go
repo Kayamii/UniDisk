@@ -611,6 +611,15 @@ func (s *Store) EntrySummaries(ctx context.Context, c Caller, fileIDs []int64) (
 	return out, nil
 }
 
+// HasShares reports whether an item or any folder above it has entries: if
+// so, everything inside it is shared too.
+func (s *Store) HasShares(ctx context.Context, fileID int64) (bool, error) {
+	var shared bool
+	err := s.db.QueryRowContext(ctx, ancestorsCTE+`
+		SELECT EXISTS (SELECT 1 FROM file_access a JOIN anc ON a.file_id = anc.id)`, fileID).Scan(&shared)
+	return shared, err
+}
+
 // InheritedShare is an entry on a folder above an item, which also applies
 // to the item.
 type InheritedShare struct {

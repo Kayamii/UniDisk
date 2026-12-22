@@ -58,7 +58,7 @@ export function AudiencePicker({
                   key={`${p.principal_kind}-${p.principal_id}`}
                   className="flex max-w-full items-center gap-1 rounded-md bg-secondary py-0.5 pl-2.5 pr-0.5 text-sm"
                 >
-                  <span className="truncate">{p.name}</span>
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{p.name}</span>
                   <button
                     type="button"
                     aria-label={`Remove ${p.name}`}
@@ -73,7 +73,7 @@ export function AudiencePicker({
           )}
           <PrincipalPicker
             label="Add people or roles"
-            exclude={value.people}
+            exclude={(p) => value.people.some((x) => samePrincipal(x, p))}
             onPick={(p) => onChange({ ...value, people: [...value.people, p] })}
             autoFocus
           />
@@ -88,7 +88,7 @@ export function AudiencePicker({
             onChange={(e) => onChange({ ...value, permission: e.target.checked ? "edit" : "view" })}
             className="mt-0.5 h-4 w-4 accent-[hsl(var(--brand))]"
           />
-          They can also add, rename and delete things inside
+          They can also add, rename and delete things inside, if their role allows it
         </label>
       )}
     </fieldset>

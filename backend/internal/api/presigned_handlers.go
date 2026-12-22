@@ -15,28 +15,63 @@ import (
 	"github.com/unidisk/unidisk/internal/store"
 )
 
+// handleListPresigned lists the caller's own links. With ?file_id= it lists
+// the links to one file: all of them for its owner (and files.all), who must
+// be able to see and stop every way into it, and otherwise the caller's own.
 func (s *Server) handleListPresigned(w http.ResponseWriter, r *http.Request) {
-	all, err := s.store.ListPresignedByUser(r.Context(), userID(r))
+	var all []*store.PresignedURL
+	var err error
+	if v := r.URL.Query().Get("file_id"); v != "" {
+		id, perr := strconv.ParseInt(v, 10, 64)
+		if perr != nil {
+			writeError(w, http.StatusBadRequest, "invalid file_id")
+			return
+		}
+		_, level, ok := s.loadVisible(w, r, id)
+		if !ok {
+			return
+		}
+		if all, err = s.store.ListPresignedForFile(r.Context(), id); err == nil && level < store.AccessFull {
+			own := all[:0]
+			for _, l := range all {
+				if l.CreatedBy == userID(r) {
+					own = append(own, l)
+				}
+			}
+			all = own
+		}
+	} else {
+		all, err = s.store.ListPresignedByUser(r.Context(), userID(r))
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not list links")
 		return
 	}
-	// Links to files the caller can no longer see don't work (see
-	// handlePublicDownload) and would reveal those files' names: leave
-	// them out.
+	// Links whose creator can no longer see the file don't work (see
+	// handlePublicDownload), and would reveal its name to them: leave them out.
 	links := []*store.PresignedURL{}
-	c := s.caller(r)
+	creators := make([]int64, 0, len(all))
 	for _, l := range all {
-		level, err := s.store.Access(r.Context(), c, l.FileID)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
+		works, err := s.creatorCanSee(r, l)
+		if err != nil {
 			writeError(w, http.StatusInternalServerError, "could not list links")
 			return
 		}
-		if level >= store.AccessView {
+		if works {
 			links = append(links, l)
+			creators = append(creators, l.CreatedBy)
 		}
 	}
-	writeJSON(w, http.StatusOK, s.withURLs(r, links))
+	emails, err := s.store.OwnerEmails(r.Context(), dedupe(creators))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not list links")
+		return
+	}
+	out := make([]presignedResponse, len(links))
+	for i, l := range links {
+		out[i] = presignedResponse{PresignedURL: l, URL: s.shareURL(r, l.Token), CreatedBy: emails[l.CreatedBy]}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 type createPresignedBody struct {
@@ -47,7 +82,8 @@ type createPresignedBody struct {
 
 type presignedResponse struct {
 	*store.PresignedURL
-	URL string `json:"url"`
+	URL       string `json:"url"`
+	CreatedBy string `json:"created_by,omitempty"` // email, in lists
 }
 
 // handleCreatePresigned creates a public download link for a single file.
@@ -92,16 +128,31 @@ func (s *Server) handleCreatePresigned(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, presignedResponse{PresignedURL: link, URL: s.shareURL(r, link.Token)})
 }
 
+// handleDeletePresigned revokes a link: one the caller made, or any link to a
+// file they own. Other links are reported as not found.
 func (s *Server) handleDeletePresigned(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
 		return
 	}
-	if err := s.store.DeletePresigned(r.Context(), userID(r), id); err != nil {
-		writeError(w, http.StatusNotFound, "link not found")
-		return
+	link, err := s.store.PresignedByID(r.Context(), id)
+	allowed := err == nil && link.CreatedBy == userID(r)
+	if err == nil && !allowed {
+		var level store.AccessLevel
+		level, err = s.store.Access(r.Context(), s.caller(r), link.FileID)
+		allowed = level == store.AccessFull
 	}
-	w.WriteHeader(http.StatusNoContent)
+	if err == nil && allowed {
+		err = s.store.DeletePresigned(r.Context(), id)
+	}
+	switch {
+	case err != nil && !errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusInternalServerError, "could not remove the link")
+	case err != nil || !allowed:
+		writeError(w, http.StatusNotFound, "link not found")
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 // handlePublicDownload streams a file via a presigned token. It is UNAUTHEN-
@@ -143,15 +194,6 @@ func (s *Server) handlePublicDownload(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.FormatInt(file.SizeBytes, 10))
 	}
 	_, _ = io.Copy(w, rc)
-}
-
-// withURLs attaches the absolute public URL to each link for the dashboard.
-func (s *Server) withURLs(r *http.Request, links []*store.PresignedURL) []presignedResponse {
-	out := make([]presignedResponse, len(links))
-	for i, l := range links {
-		out[i] = presignedResponse{PresignedURL: l, URL: s.shareURL(r, l.Token)}
-	}
-	return out
 }
 
 // shareURL builds the absolute shareable URL using the request's base URL, so

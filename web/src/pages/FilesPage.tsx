@@ -2,15 +2,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   Upload, FolderPlus, MoreVertical, Download, Pencil, Trash2, ChevronRight,
-  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users,
+  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users, Lock,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
   api, ApiError, isDiscovered, isDownloadable,
-  type Access, type Account, type FileNode, type Page, type SharedItem, type Visibility,
+  type Access, type Account, type FileAccess, type FileNode, type Page, type SharedItem, type Visibility,
 } from "@/lib/api";
 import { formatAgo, providerTitle } from "@/lib/providers";
 import { useAuth } from "@/lib/auth";
+import { useUploads, type UploadProgress } from "@/lib/uploads";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { usePrompt } from "@/components/PromptDialog";
 import { NewItemDialog, type NewItem } from "@/components/NewItemDialog";
@@ -42,19 +43,13 @@ interface Crumb {
   syncedAt?: string;
   /** What the user can do in this folder. */
   access?: Access;
-  /** The folder has shares of its own (known to its owner). */
+  /** Shared, so everything inside is too (known to who manages it). */
   shared?: boolean;
 }
 /** A listed item; the sharing fields come with the shared lists. */
 type Item = FileNode & Partial<SharedItem>;
 /** What the top level shows. */
 type RootView = "mine" | "all" | "with-me" | "by-me";
-interface UploadState {
-  name: string;
-  loaded: number;
-  total: number;
-  bps: number;
-}
 type ViewMode = "list" | "grid";
 
 // Folders are fetched in pages so an indexed provider folder with tens of
@@ -63,6 +58,8 @@ const PAGE_SIZE = 500;
 /** The most rows one request may ask for: in a folder, and in the shared lists. */
 const MAX_PAGE = 5000;
 const MAX_SHARED_PAGE = 1000;
+
+const isFileDrag = (e: { dataTransfer: DataTransfer | null }) => !!e.dataTransfer?.types.includes("Files");
 
 function fetchItems(folder: number | null, root: RootView, page: Page): Promise<Item[]> {
   if (folder == null && root === "with-me") return api.sharedWithMe(page);
@@ -95,13 +92,13 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   const loadedRef = useRef<number | RootView | undefined>(undefined);
   const shownCount = useRef(0);
   const [error, setError] = useState<string | null>(null);
-  const [uploads, setUploads] = useState<UploadState[]>([]);
   const [downloading, setDownloading] = useState<Record<number, string>>({});
   const [view, setView] = useState<ViewMode>(
     () => (localStorage.getItem("unidisk_view") as ViewMode) || "list"
   );
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Item[] | null>(null);
+  const [searchRun, setSearchRun] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [shareFile, setShareFile] = useState<FileNode | null>(null);
   const [previewFile, setPreviewFile] = useState<FileNode | null>(null);
@@ -117,10 +114,15 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   const place: number | RootView = current.id ?? root;
   const shownPlace = useRef(place);
   shownPlace.current = place;
+  const lastLoad = useRef(0);
 
   const load = useCallback(() => {
-    setError(null);
     const folder = current.id ?? root;
+    // Called late (a share saved after the user moved on): not this place's.
+    if (shownPlace.current !== folder) return;
+    const run = ++lastLoad.current;
+    const outdated = () => shownPlace.current !== folder || lastLoad.current !== run;
+    setError(null);
     // A refresh re-reads as many rows as are shown, so rows added with
     // "Load more" don't silently disappear.
     const limit = loadedRef.current === folder
@@ -129,14 +131,14 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
       : PAGE_SIZE;
     fetchItems(current.id, root, { limit, offset: 0 })
       .then((page) => {
-        if (shownPlace.current !== folder) return;
+        if (outdated()) return;
         setItems(page);
         loadedRef.current = folder;
         setLoadedFolder(folder);
         setHasMore(page.length === limit);
       })
       .catch((e) => {
-        if (shownPlace.current !== folder) return;
+        if (outdated()) return;
         setError(e instanceof ApiError ? e.message : String(e));
         // A failed refresh keeps what's shown; a failed open must not show
         // the previous folder's rows under this one's name.
@@ -158,10 +160,12 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
 
   async function loadMore() {
     const from = place;
+    const run = lastLoad.current;
     setLoadingMore(true);
     try {
       const page = await fetchItems(current.id, root, { limit: PAGE_SIZE, offset: items.length });
-      if (shownPlace.current !== from) return;
+      // Moved on, or the list was re-read meanwhile (so offsets changed).
+      if (shownPlace.current !== from || lastLoad.current !== run) return;
       // A scan can add or rename entries between pages, shifting offsets;
       // never show the same entry twice.
       setItems((prev) => {
@@ -185,7 +189,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   }, []);
 
   // Debounced search across everything the user can open.
-  const search = useCallback(() => {
+  useEffect(() => {
     const q = query.trim();
     if (!q) {
       setResults(null);
@@ -198,14 +202,24 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         .catch(() => { if (!stale) setResults([]); });
     }, 250);
     return () => { stale = true; clearTimeout(t); };
-  }, [query]);
-  useEffect(search, [search]);
+  }, [query, searchRun]);
 
   /** Refreshes what's on screen after a change. */
   function refresh() {
     load();
-    if (results !== null) search();
+    setSearchRun((n) => n + 1);
   }
+
+  // Uploads run above this page (see UploadsProvider); show what they added.
+  const { current: uploading, waiting, finished, upload } = useUploads();
+  const seenFinished = useRef(finished);
+  const latestRefresh = useRef(refresh);
+  latestRefresh.current = refresh;
+  useEffect(() => {
+    if (seenFinished.current === finished) return;
+    seenFinished.current = finished;
+    latestRefresh.current();
+  }, [finished]);
 
   function setViewMode(v: ViewMode) {
     setView(v);
@@ -239,25 +253,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   /** At the top level, uploads first ask who can see them. */
   function startUpload(files: File[]) {
     if (atRoot) setNewItem({ files });
-    else uploadFiles(files);
-  }
-
-  async function uploadFiles(files: File[], visibility?: Visibility) {
-    setError(null);
-    try {
-      for (const f of files) {
-        setUploads((u) => [...u, { name: f.name, loaded: 0, total: f.size, bps: 0 }]);
-        await api.upload(f, current.id, ({ loaded, total, bps }) => {
-          setUploads((u) => u.map((it) => (it.name === f.name ? { ...it, loaded, total, bps } : it)));
-        }, visibility);
-        setUploads((u) => u.filter((it) => it.name !== f.name));
-        toast.success(`Uploaded ${f.name}`);
-      }
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Upload failed");
-      setUploads([]);
-    }
-    refresh(); // files uploaded before a failure are there too
+    else upload(files, current.id);
   }
 
   function onPick(e: React.ChangeEvent<HTMLInputElement>) {
@@ -266,26 +262,44 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     if (files.length) startUpload(files);
   }
 
-  // Drag-and-drop handlers (depth counter avoids flicker over child elements).
+  // Drag-and-drop. The depth counter avoids flicker over child elements.
+  // Events also arrive from dialogs rendered elsewhere on the page: ignored.
+  const onPage = (e: React.DragEvent) => isFileDrag(e) && e.currentTarget.contains(e.target as Node);
   function onDragEnter(e: React.DragEvent) {
-    if (!canAddHere) return;
+    if (!onPage(e)) return;
     e.preventDefault();
     dragDepth.current += 1;
-    if (e.dataTransfer.types.includes("Files")) setDragging(true);
+    setDragging(true);
   }
   function onDragLeave(e: React.DragEvent) {
-    e.preventDefault();
+    if (!onPage(e)) return;
     dragDepth.current -= 1;
     if (dragDepth.current <= 0) setDragging(false);
   }
   function onDrop(e: React.DragEvent) {
+    if (!onPage(e)) return;
     e.preventDefault();
     dragDepth.current = 0;
     setDragging(false);
-    if (!canAddHere) return;
+    if (!canDrop) return;
     const files = Array.from(e.dataTransfer.files);
     if (files.length) startUpload(files);
   }
+  // Files dropped where nothing takes them would make the browser open them,
+  // leaving the app.
+  useEffect(() => {
+    const refuse = (e: DragEvent) => {
+      if (e.defaultPrevented || !isFileDrag(e)) return;
+      e.preventDefault();
+      e.dataTransfer!.dropEffect = "none";
+    };
+    window.addEventListener("dragover", refuse);
+    window.addEventListener("drop", refuse);
+    return () => {
+      window.removeEventListener("dragover", refuse);
+      window.removeEventListener("drop", refuse);
+    };
+  }, []);
 
   async function download(node: FileNode) {
     setDownloading((d) => ({ ...d, [node.id]: "Preparing…" }));
@@ -356,17 +370,19 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   const canDelete = can("files.delete");
   // Indexed provider content mirrors the provider and can't be changed here.
   const readOnly = !!current.discovered;
+  const searching = results !== null;
   const canAddHere = canUpload && !readOnly
     && (atRoot ? scope === "mine" : current.access === "edit" || current.access === "full");
+  // Search results come from everywhere: there is no "here" to drop into.
+  const canDrop = canAddHere && !searching;
   const sourceAccount = current.accountId != null ? accounts[current.accountId] : undefined;
-  const uploading = uploads.length > 0;
-  const searching = results !== null;
   const shown = searching ? results! : items;
   // One more column (a line on phones) where the top level needs it.
   const extra = !atRoot || searching ? undefined : EXTRA_COLUMN[root];
-  const extraText = (node: Item) => extra?.text(node, (email) => (email === user?.email ? "You" : email));
-  // In the shared lists everything is shared: no need to mark it.
-  const markShared = !atRoot || searching || scope === "mine";
+  const extraText = (node: Item) => extra?.text(node, (email) => (email === user?.email ? "You" : email), canUpload);
+  // In the shared lists and inside a shared folder everything is shared,
+  // which the page already says: marking every row would only be noise.
+  const markShared = searching || (atRoot ? scope === "mine" : !current.shared);
   shownCount.current = items.length;
   const today = new Date().toDateString();
 
@@ -439,12 +455,12 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     <div
       className="relative space-y-5"
       onDragEnter={onDragEnter}
-      onDragOver={(e) => canAddHere && e.preventDefault()}
+      onDragOver={(e) => canDrop && onPage(e) && e.preventDefault()}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
       {/* Drop overlay */}
-      {dragging && (
+      {dragging && canDrop && (
         <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-brand/70 bg-background/80 backdrop-blur-sm animate-in fade-in-0 zoom-in-[0.99] duration-150">
           <div className="flex flex-col items-center gap-2">
             <Upload className="h-8 w-8 text-brand" />
@@ -536,9 +552,9 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
                 <FolderPlus className="h-4 w-4" />
                 <span className="hidden sm:inline">New folder</span>
               </Button>
-              <Button size="sm" disabled={uploading} onClick={() => fileInput.current?.click()}>
+              <Button size="sm" onClick={() => fileInput.current?.click()}>
                 <Upload className="h-4 w-4" />
-                {uploading ? "Uploading…" : "Upload"}
+                Upload
               </Button>
               <input ref={fileInput} type="file" multiple className="hidden" onChange={onPick} />
             </>
@@ -547,7 +563,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
       </div>
 
       {!atRoot && !searching && (
-        <FolderAccess path={path} canUpload={canUpload} />
+        <FolderAccess key={current.id} folder={current} />
       )}
 
       {readOnly && !searching && (
@@ -561,35 +577,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
 
       {error && <p className="text-sm text-destructive">{error}</p>}
 
-      {/* Active uploads */}
-      {uploads.map((u) => {
-        const pct = u.total > 0 ? (u.loaded / u.total) * 100 : 0;
-        // Nothing reported yet (an empty file never reports any).
-        const waiting = u.loaded === 0;
-        return (
-          <Card key={u.name} className="animate-row-in">
-            <CardContent className="space-y-2 p-4">
-              <div className="flex items-center justify-between text-sm">
-                <span className="truncate font-medium">{u.name}</span>
-                <span className="shrink-0 tabular-nums text-muted-foreground">
-                  {waiting
-                    ? u.total > 0 ? "Starting…" : "Uploading…"
-                    : `${Math.round(pct)}% · ${formatBytes(u.bps)}/s`}
-                </span>
-              </div>
-              <Progress
-                value={pct}
-                indeterminate={waiting}
-                indicatorClassName="bg-brand"
-                aria-label={`Uploading ${u.name}`}
-              />
-              <p className="text-xs tabular-nums text-muted-foreground">
-                {formatBytes(u.loaded)} of {formatBytes(u.total)}
-              </p>
-            </CardContent>
-          </Card>
-        );
-      })}
+      {uploading && <UploadCard upload={uploading} waiting={waiting} />}
 
       {/* Content */}
       {loadedFolder !== place && !searching ? (
@@ -600,6 +588,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
           <EmptyState
             place={searching ? "search" : !atRoot ? (readOnly ? "indexed" : "folder") : root}
             canUpload={canAddHere && !searching}
+            canShare={canUpload}
             onUpload={() => fileInput.current?.click()}
           />
         )
@@ -709,7 +698,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
           onCancel={() => setNewItem(null)}
           onConfirm={(visibility, name) => {
             setNewItem(null);
-            if ("files" in newItem) uploadFiles(newItem.files, visibility);
+            if ("files" in newItem) upload(newItem.files, null, visibility);
             else createFolder(name, visibility);
           }}
         />
@@ -734,12 +723,12 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
 const EXTRA_COLUMN: Partial<Record<RootView, {
   title: string;
   /** who() turns the user's own email into "You". */
-  text: (n: Item, who: (email?: string) => string | undefined) => string;
+  text: (n: Item, who: (email?: string) => string | undefined, canUpload: boolean) => string;
 }>> = {
   all: { title: "Owner", text: (n, who) => who(n.owner) ?? "" },
   "with-me": {
     title: "Shared by",
-    text: (n, who) => [who(n.shared_by), n.permission === "edit" && "you can edit"].filter(Boolean).join(" · "),
+    text: (n, who, canUpload) => [who(n.shared_by), canUpload && n.permission === "edit" && "you can edit"].filter(Boolean).join(" · "),
   },
   "by-me": {
     title: "Shared with",
@@ -758,29 +747,84 @@ function SharedMark() {
   );
 }
 
-/**
- * FolderAccess says, inside a folder, what sharing means there: who will see
- * what's added, or what someone it's shared with can do.
- */
-function FolderAccess({ path, canUpload }: { path: Crumb[]; canUpload: boolean }) {
-  const current = path[path.length - 1];
-  const sharedAt = path.find((c) => c.shared);
-  let text = "";
-  if (current.access === "full") {
-    if (sharedAt && !current.discovered) {
-      text = sharedAt.id === current.id
-        ? "Shared folder. Anything added here can be opened by the people it’s shared with."
-        : `Inside the shared folder “${sharedAt.name}”. Anything added here can be opened by the people it’s shared with.`;
-    }
-  } else if (current.access === "edit" && canUpload) {
-    text = "Shared with you. You can add things here and change what’s inside.";
-  } else {
-    text = "Shared with you to view.";
-  }
-  if (!text) return null;
+/** UploadCard shows the file being sent, and how many wait behind it. */
+function UploadCard({ upload: u, waiting }: { upload: UploadProgress; waiting: number }) {
+  const pct = u.total > 0 ? (u.loaded / u.total) * 100 : 0;
+  // Nothing reported yet (an empty file never reports any).
+  const starting = u.loaded === 0;
   return (
-    <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
-      <Users className="mt-px h-3.5 w-3.5 shrink-0" />
+    <Card className="animate-row-in">
+      <CardContent className="space-y-2 p-4">
+        <div className="flex items-center justify-between gap-3 text-sm">
+          <span className="truncate font-medium">{u.name}</span>
+          <span className="shrink-0 tabular-nums text-muted-foreground">
+            {starting
+              ? u.total > 0 ? "Starting…" : "Uploading…"
+              : `${Math.round(pct)}% · ${formatBytes(u.bps)}/s`}
+          </span>
+        </div>
+        <Progress
+          value={pct}
+          indeterminate={starting}
+          indicatorClassName="bg-brand"
+          aria-label={`Uploading ${u.name}`}
+        />
+        <p className="text-xs tabular-nums text-muted-foreground">
+          {formatBytes(u.loaded)} of {formatBytes(u.total)}
+          {waiting > 0 && ` · ${waiting} more ${waiting === 1 ? "file" : "files"} waiting`}
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * FolderAccess says, inside a folder, what sharing means there: who can open
+ * what's in it, or what someone it's shared with can do.
+ */
+function FolderAccess({ folder }: { folder: Crumb }) {
+  const { user, can } = useAuth();
+  const [access, setAccess] = useState<FileAccess | "failed" | null>(null);
+  const manage = folder.access === "full";
+  useEffect(() => {
+    if (!manage || folder.id == null) return;
+    let stale = false;
+    api.fileAccess(folder.id)
+      .then((a) => { if (!stale) setAccess(a); })
+      .catch(() => { if (!stale) setAccess("failed"); });
+    return () => { stale = true; };
+  }, [folder.id, manage]);
+
+  let Icon = Users;
+  let text: string;
+  if (!manage) {
+    text = folder.access === "edit" && can("files.upload")
+      ? "Shared with you. You can add things here and change what’s inside."
+      : "Shared with you to view.";
+  } else if (access === null) {
+    text = ""; // keeps the line's place while it loads
+  } else if (access === "failed") {
+    text = "Couldn’t check who can open this folder.";
+  } else {
+    const others = !!access.owner && access.owner !== user?.email;
+    const shares = [...access.entries, ...access.inherited];
+    const everyone = shares.some((e) => e.principal_kind === "everyone");
+    const names = [...new Set(shares.map((e) => e.name))];
+    const added = folder.discovered ? "" : " So is anything added here.";
+    if (everyone) text = `Open to everyone.${added}`;
+    else if (names.length > 0) {
+      text = `Open to ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}.${added}`;
+    } else {
+      Icon = Lock;
+      text = !access.owner ? "Only admins can open this."
+        : others ? "Not shared with anyone else."
+        : "Private: only you and admins can open what’s here.";
+    }
+    if (others) text = `Belongs to ${access.owner}. ${text}`;
+  }
+  return (
+    <p className="flex min-h-4 items-start gap-1.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+      {text && <Icon className="mt-px h-3.5 w-3.5 shrink-0" />}
       {text}
     </p>
   );
@@ -873,8 +917,8 @@ const EMPTY: Record<RootView | "search" | "indexed" | "folder", { title: string;
 };
 
 function EmptyState({
-  place, canUpload, onUpload,
-}: { place: keyof typeof EMPTY; canUpload: boolean; onUpload: () => void }) {
+  place, canUpload, canShare, onUpload,
+}: { place: keyof typeof EMPTY; canUpload: boolean; canShare: boolean; onUpload: () => void }) {
   const Icon = place === "search" ? Search : place === "with-me" || place === "by-me" ? Users : FolderOpen;
   return (
     <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed px-4 py-16 text-center">
@@ -884,7 +928,9 @@ function EmptyState({
       <div>
         <p className="text-sm font-medium">{EMPTY[place].title}</p>
         <p className="text-sm text-muted-foreground">
-          {canUpload ? "Drag files here or use the upload button." : EMPTY[place].text}
+          {canUpload ? "Drag files here or use the upload button."
+            : place === "by-me" && !canShare ? "Your role doesn’t allow sharing files."
+            : EMPTY[place].text}
         </p>
       </div>
       <div className="flex flex-wrap justify-center gap-2">

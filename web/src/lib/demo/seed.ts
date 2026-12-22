@@ -113,7 +113,7 @@ export function seedPresigned(): PresignedURL[] {
   return [
     {
       id: 1, token: "kR3xN8pQ2vLm", file_id: 21, file_name: "quarterly-report.pdf",
-      created_at: daysAgo(3), expires_at: daysAgo(-4), downloads: 12,
+      created_at: daysAgo(3), expires_at: daysAgo(-4), downloads: 12, created_by: DEMO_ADMIN.email,
       url: `${location.origin}${import.meta.env.BASE_URL}s/kR3xN8pQ2vLm`,
     },
   ];

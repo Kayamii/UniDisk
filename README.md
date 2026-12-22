@@ -317,9 +317,10 @@ folder named after the account, with the provider's own folder structure.
   a failed scan leaves the index as it was. Files you uploaded through UniDisk are
   recognised and are not indexed a second time.
 - **Resumable.** A scan interrupted by a restart continues where it stopped.
-- **Who can do what.** Scanning needs `providers.manage`. Indexed files follow the
-  shared pool's rules: anyone with `files.view` sees them, and `files.download`
-  can download them.
+- **Who can do what.** Scanning needs `providers.manage`. Only
+  admins (`files.all`) see indexed files until they share the account's folder
+  or something in it; shared indexed files can be viewed, and downloaded with
+  `files.download`, never changed.
 - **Some items have no downloadable content**, e.g. native Google Docs/Sheets and
   OneNote notebooks. They are listed but marked as such.
 - **What is indexed:** the account's own storage. Google Drive: My Drive (not
@@ -372,7 +373,9 @@ request and their limits apply.
 From a file's menu → **Share** (**Public link** for a file shared with you),
 choose how long it works and get a public URL like
 `https://your-unidisk/s/<token>` that anyone can download from — no login. The
-same dialog lists the file's active links and removes them. Also available via `POST /api/presigned`.
+same dialog lists the file's active links and removes them; the file's owner
+also sees and can remove links made by people it's shared with. Also available
+via `POST /api/presigned`.
 
 ---
 
@@ -396,6 +399,8 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `GET` | `/api/files/shared-by-me` | Your items that are shared, with their entries (paged the same way) |
 | `GET` | `/api/directory?q=<email>` | Users (searches of 2+ characters, at most 10) and roles to share with; signed-in sessions only, not API keys |
 | `POST` | `/api/presigned` | Create a public share link |
+| `GET` | `/api/presigned?file_id=<id>` | A file's public links: all of them for its owner, otherwise your own. Without `file_id`, all links you made |
+| `DELETE` | `/api/presigned/{id}` | Remove a link you made, or any link to a file you own |
 | `GET` | `/api/stats` | Pool capacity overview |
 | `POST` | `/api/accounts/{id}/scan` | Index an account's existing content (`202`; `200` if one is already running) |
 | `GET` | `/api/scans` | Latest scan per account: status, progress, error |

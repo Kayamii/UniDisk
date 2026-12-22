@@ -320,17 +320,17 @@ type fileView struct {
 	*store.File
 	Access    string `json:"access"`           // view, edit or full
 	CanModify bool   `json:"can_modify"`       // rename and delete
-	Shared    bool   `json:"shared,omitempty"` // has shares of its own; only told to who manages them
+	Shared    bool   `json:"shared,omitempty"` // itself or through a folder above; only told to who manages it
 	Owner     string `json:"owner,omitempty"`  // email; root items listed for files.all
 }
 
-func newFileView(f *store.File, level, parent store.AccessLevel, own store.EntrySummary) fileView {
+func newFileView(f *store.File, level, parent store.AccessLevel, own store.EntrySummary, parentShared bool) fileView {
 	level = max(level, own.Level)
 	return fileView{
 		File:      f,
 		Access:    level.String(),
 		CanModify: !f.Discovered() && (level == store.AccessFull || parent >= store.AccessEdit),
-		Shared:    own.Shared && level == store.AccessFull,
+		Shared:    (own.Shared || parentShared) && level == store.AccessFull,
 	}
 }
 
@@ -344,11 +344,17 @@ func fileIDs(files []*store.File) []int64 {
 
 // viewFolder describes the items of one folder, all of which the caller has
 // at least the folder's access to (AccessFull at the root: it lists what is
-// theirs, or everything for files.all).
-func (s *Server) viewFolder(r *http.Request, files []*store.File, folder store.AccessLevel, owners bool) ([]fileView, error) {
+// theirs, or everything for files.all). parent is nil at the root.
+func (s *Server) viewFolder(r *http.Request, files []*store.File, parent *int64, folder store.AccessLevel, owners bool) ([]fileView, error) {
 	own, err := s.store.EntrySummaries(r.Context(), s.caller(r), fileIDs(files))
 	if err != nil {
 		return nil, err
+	}
+	parentShared := false
+	if parent != nil && folder == store.AccessFull {
+		if parentShared, err = s.store.HasShares(r.Context(), *parent); err != nil {
+			return nil, err
+		}
 	}
 	emails := map[int64]string{}
 	if owners {
@@ -364,7 +370,7 @@ func (s *Server) viewFolder(r *http.Request, files []*store.File, folder store.A
 	}
 	out := make([]fileView, len(files))
 	for i, f := range files {
-		out[i] = newFileView(f, folder, folder, own[f.ID])
+		out[i] = newFileView(f, folder, folder, own[f.ID], parentShared)
 		if !f.Discovered() {
 			out[i].Owner = emails[f.UserID]
 		}
@@ -381,6 +387,7 @@ func (s *Server) viewScattered(r *http.Request, files []*store.File) ([]fileView
 	}
 	out := make([]fileView, 0, len(files))
 	parents := map[int64]store.AccessLevel{}
+	sharedParents := map[int64]bool{}
 	for _, f := range files {
 		level, parent := store.AccessFull, store.AccessFull
 		if !c.All {
@@ -401,7 +408,18 @@ func (s *Server) viewScattered(r *http.Request, files []*store.File) ([]fileView
 				parent = known
 			}
 		}
-		out = append(out, newFileView(f, level, parent, own[f.ID]))
+		parentShared := false
+		if level == store.AccessFull && f.ParentID != nil {
+			known, ok := sharedParents[*f.ParentID]
+			if !ok {
+				if known, err = s.store.HasShares(r.Context(), *f.ParentID); err != nil {
+					return nil, err
+				}
+				sharedParents[*f.ParentID] = known
+			}
+			parentShared = known
+		}
+		out = append(out, newFileView(f, level, parent, own[f.ID], parentShared))
 	}
 	return out, nil
 }

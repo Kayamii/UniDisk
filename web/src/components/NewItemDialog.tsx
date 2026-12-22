@@ -34,7 +34,14 @@ export function NewItemDialog({
 
   return (
     <Dialog open onOpenChange={(o) => !o && onCancel()}>
-      <DialogContent className="max-w-md">
+      <DialogContent
+        className="max-w-md"
+        onOpenAutoFocus={(e) => {
+          // Start on the chosen audience: Enter confirms it, arrows change it.
+          const chosen = files && (e.currentTarget as HTMLElement).querySelector<HTMLElement>("input[type=radio]:checked");
+          if (chosen) { e.preventDefault(); chosen.focus(); }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>
             {!files ? "New folder" : files.length === 1 ? "Upload 1 file" : `Upload ${files.length} files`}

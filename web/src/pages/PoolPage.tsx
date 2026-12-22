@@ -136,13 +136,13 @@ export function PoolPage() {
 
       {can("settings.manage") &&
         (threshold != null ? (
-          <RoutingCard value={threshold} onSaved={(pct) => setData({ ...data, threshold: pct })} />
+          <RoutingCard value={threshold} onSaved={(pct) => setData((d) => d && { ...d, threshold: pct })} />
         ) : (
           <p className="text-sm text-muted-foreground">The routing setting couldn&apos;t be loaded.</p>
         ))}
 
       {can("settings.manage") && data.visibility && (
-        <VisibilityCard value={data.visibility} onSaved={(visibility) => setData({ ...data, visibility })} />
+        <VisibilityCard value={data.visibility} onSaved={(visibility) => setData((d) => d && { ...d, visibility })} />
       )}
 
       <div className="space-y-3">

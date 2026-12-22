@@ -489,6 +489,15 @@ func TestListingsSayWhatTheCallerCanDo(t *testing.T) {
 	if !root["Shared"].Shared || !root["public.txt"].Shared || root["private.txt"].Shared {
 		t.Errorf("owner's root shared flags = %+v", root)
 	}
+	// What's inside a shared folder is shared too, wherever it's listed; only
+	// who manages it is told.
+	for _, target := range []string{"/api/files?parent=" + itoa(shared), "/api/files/search?q=inside"} {
+		for actor, want := range map[string]bool{"owner": true, "admin": true, "editUser": false} {
+			if got := get(actor, target)["inside.txt"].Shared; got != want {
+				t.Errorf("%s %s: inside.txt shared = %v, want %v", actor, target, got, want)
+			}
+		}
+	}
 	if v := get("stranger", "/api/files/search?q=public")["public.txt"]; v.Access != "view" || v.CanModify || v.Shared {
 		t.Errorf("stranger's public.txt = %+v, want view only, no shared flag", v)
 	}

@@ -72,7 +72,7 @@ export interface FileNode {
   access?: Access;
   /** Whether they can rename and delete it (privileges still apply). */
   can_modify?: boolean;
-  /** It has shares of its own (only told to who can manage them). */
+  /** Shared, itself or through a folder above (only told to who manages it). */
   shared?: boolean;
   /** Owner's email, where everyone's items are listed. */
   owner?: string;
@@ -191,6 +191,8 @@ export interface PresignedURL {
   expires_at: string | null;
   downloads: number;
   url: string;
+  /** Email of who made it, in lists. */
+  created_by?: string;
 }
 
 export interface PoolStats {
@@ -386,7 +388,8 @@ export const api = {
   deleteApiKey: (id: number) => request<void>("DELETE", `/api/keys/${id}`),
 
   // Presigned share links
-  presigned: () => request<PresignedURL[]>("GET", "/api/presigned"),
+  /** Links to one file: all of them for its owner, else the user's own. */
+  presigned: (fileId: number) => request<PresignedURL[]>("GET", `/api/presigned?file_id=${fileId}`),
   createPresigned: (fileId: number, expiresInHours: number) =>
     request<PresignedURL>("POST", "/api/presigned", {
       file_id: fileId, expires_in_hours: expiresInHours,

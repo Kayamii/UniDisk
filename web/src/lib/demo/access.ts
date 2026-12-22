@@ -3,7 +3,7 @@
 // files.all reaches everything, and shares apply to everything below them.
 
 import { ApiError, type Access, type FileAccess, type FileNode, type Permission,
-  type Principal, type PrincipalKind, type ShareEntry, type SharedItem, type User } from "../api";
+  type Principal, type Privilege, type PrincipalKind, type ShareEntry, type SharedItem, type User } from "../api";
 import type { SeedFile } from "./seed";
 import { db } from "./store";
 
@@ -58,7 +58,7 @@ export function view(user: User, file: SeedFile): FileNode {
     ...node,
     access: LEVELS[level] ?? undefined,
     can_modify: file.origin !== "discovered" && (level === 3 || rank(user, byId(file.parent_id)) >= 2),
-    shared: level === 3 && sharesOn(file.id).length > 0,
+    shared: level === 3 && chain(file).some((f) => sharesOn(f.id).length > 0),
   };
 }
 
@@ -88,6 +88,17 @@ export function requireWritableFolder(user: User, parentId: number | null) {
 }
 
 export const READ_ONLY = "this item was discovered in a storage provider and is read-only in UniDisk";
+
+/** Mirrors requirePrivilege on the server's routes. */
+export function requirePrivilege(user: User, privilege: Privilege) {
+  if (!user.privileges.includes(privilege)) {
+    throw new ApiError(403, "you do not have permission to perform this action");
+  }
+}
+
+export function ownsFile(user: User, id: number): boolean {
+  return rank(user, byId(id)) === 3;
+}
 
 function requireManager(user: User, id: number): SeedFile {
   const file = requireVisible(user, id);

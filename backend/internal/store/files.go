@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -30,6 +31,9 @@ func (s *Store) CreateFile(ctx context.Context, f *File) (*File, error) {
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		f.UserID, f.ParentID, f.Name, f.IsDir, f.SizeBytes, f.MimeType, f.AccountID, f.RemoteID)
 	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed: files.parent_id, files.name") {
+			return nil, ErrNameTaken
+		}
 		return nil, err
 	}
 	id, err := res.LastInsertId()
@@ -180,4 +184,16 @@ func (f *File) scanDest() []any {
 		&f.MimeType, &f.AccountID, &f.RemoteID, &f.CreatedAt, &f.UpdatedAt,
 		&f.Origin, &f.Downloadable, &f.RemoteParentID, &f.ProviderCreatedAt,
 		&f.ProviderModifiedAt, &f.DiscoveredAt, &f.LastSyncedAt}
+}
+
+// ErrNameTaken is returned when a folder already holds an item of that name.
+var ErrNameTaken = errors.New("a file with that name already exists here")
+
+// NameTaken reports whether a folder already holds an item of that name.
+// Top-level items may share names.
+func (s *Store) NameTaken(ctx context.Context, parentID int64, name string) (bool, error) {
+	var taken bool
+	err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM files WHERE parent_id = ? AND name = ?)`, parentID, name).Scan(&taken)
+	return taken, err
 }

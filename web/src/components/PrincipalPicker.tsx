@@ -18,8 +18,8 @@ const MIN_QUERY = 2;
 export function PrincipalPicker({
   exclude, onPick, label, autoFocus,
 }: {
-  /** Already chosen: not offered again. */
-  exclude: Principal[];
+  /** People and roles not to offer, such as those already chosen. */
+  exclude: (p: Principal) => boolean;
   onPick: (p: Principal) => void;
   label: string;
   autoFocus?: boolean;
@@ -27,7 +27,8 @@ export function PrincipalPicker({
   const listId = useId();
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
-  const [active, setActive] = useState(0);
+  // The option chosen with the arrow keys or the pointer, if any.
+  const [active, setActive] = useState<number | null>(null);
   const [found, setFound] = useState<{ q: string; people: Principal[]; roles: Principal[]; failed?: boolean } | null>(null);
 
   // The list closes when the user moves on. If they did so by pressing
@@ -75,8 +76,15 @@ export function PrincipalPicker({
   // People from the last answer still match only if they contain what's typed now.
   const matches = (p: Principal) => p.name.toLowerCase().includes(q.toLowerCase());
   const options = [...(q.length >= MIN_QUERY ? (found?.people ?? []) : []), ...(found?.roles ?? [])]
-    .filter((p) => matches(p) && !exclude.some((x) => samePrincipal(x, p)));
-  const current = Math.min(active, options.length - 1);
+    .filter((p) => matches(p) && !exclude(p));
+  // Enter picks the first match, but only of a finished search: never
+  // someone who happened to be first before anything was typed.
+  const current = active != null ? Math.min(active, options.length - 1)
+    : q && found?.q === q && options.length > 0 ? 0 : -1;
+  const expanded = open && found !== null;
+  useEffect(() => {
+    if (expanded && current >= 0) document.getElementById(`${listId}-${current}`)?.scrollIntoView({ block: "nearest" });
+  }, [expanded, current, listId]);
   const status = found?.failed ? "Couldn’t search. Try again."
     : q.length < MIN_QUERY ? "Type at least 2 letters to find someone by email."
     : options.length > 0 ? ""
@@ -85,7 +93,7 @@ export function PrincipalPicker({
   function pick(p: Principal) {
     onPick(p);
     setQuery("");
-    setActive(0);
+    setActive(null);
     setOpen(false);
   }
 
@@ -101,10 +109,7 @@ export function PrincipalPicker({
     } else if (e.key === "ArrowDown") setActive(Math.min(current + 1, options.length - 1));
     else if (e.key === "ArrowUp") setActive(Math.max(current - 1, 0));
     else if (e.key === "Escape") {
-      // Closes the list first; a second Esc closes the dialog.
-      e.stopPropagation();
-      e.nativeEvent.stopImmediatePropagation();
-      setOpen(false);
+      setOpen(false); // the dialog around it stays (see DialogContent)
     } else return;
     e.preventDefault();
   }
@@ -116,22 +121,22 @@ export function PrincipalPicker({
         <Input
           role="combobox"
           aria-label={label}
-          aria-expanded={open}
+          aria-expanded={expanded}
           aria-controls={listId}
-          aria-activedescendant={open && options[current] ? `${listId}-${current}` : undefined}
+          aria-activedescendant={expanded && options[current] ? `${listId}-${current}` : undefined}
           autoComplete="off"
           placeholder="Type an email or a role…"
           className="pl-8"
           value={query}
           autoFocus={autoFocus}
-          onChange={(e) => { setQuery(e.target.value); setActive(0); setOpen(true); }}
+          onChange={(e) => { setQuery(e.target.value); setActive(null); setOpen(true); }}
           onFocus={() => setOpen(true)}
           onClick={() => setOpen(true)}
           onBlur={() => { if (!pressing.current) setOpen(false); }}
           onKeyDown={onKeyDown}
         />
       </div>
-      {open && found && (
+      {expanded && (
         <div className="mt-1 max-h-52 overflow-y-auto rounded-md border bg-popover p-1 animate-in fade-in-0 duration-150">
           <ul id={listId} role="listbox" aria-label="People and roles">
             {options.map((p, i) => (
@@ -150,7 +155,7 @@ export function PrincipalPicker({
                 onClick={() => pick(p)}
               >
                 <PrincipalIcon kind={p.principal_kind} />
-                <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{p.name}</span>
                 {p.principal_kind === "role" && <span className="text-xs text-muted-foreground">Role</span>}
               </li>
             ))}

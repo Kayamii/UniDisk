@@ -61,7 +61,17 @@ func (s *Store) CountPresignedDownload(ctx context.Context, id int64) {
 
 // ListPresignedByUser returns links created by a user, newest first.
 func (s *Store) ListPresignedByUser(ctx context.Context, userID int64) ([]*PresignedURL, error) {
-	rows, err := s.db.QueryContext(ctx, presignedSelect+` WHERE p.created_by = ? ORDER BY p.id DESC`, userID)
+	return s.listPresigned(ctx, `p.created_by = ?`, userID)
+}
+
+// ListPresignedForFile returns every link to a file, whoever made it, newest
+// first.
+func (s *Store) ListPresignedForFile(ctx context.Context, fileID int64) ([]*PresignedURL, error) {
+	return s.listPresigned(ctx, `p.file_id = ?`, fileID)
+}
+
+func (s *Store) listPresigned(ctx context.Context, where string, id int64) ([]*PresignedURL, error) {
+	rows, err := s.db.QueryContext(ctx, presignedSelect+` WHERE `+where+` ORDER BY p.id DESC`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -77,10 +87,9 @@ func (s *Store) ListPresignedByUser(ctx context.Context, userID int64) ([]*Presi
 	return out, rows.Err()
 }
 
-// DeletePresigned revokes a link created by the user.
-func (s *Store) DeletePresigned(ctx context.Context, userID, id int64) error {
-	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM presigned_urls WHERE id = ? AND created_by = ?`, id, userID)
+// DeletePresigned revokes a link. The caller checks who may.
+func (s *Store) DeletePresigned(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM presigned_urls WHERE id = ?`, id)
 	return affected(res, err)
 }
 
