@@ -169,7 +169,9 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "cannot delete the last administrator")
 		return
 	}
-	if err := s.store.DeleteUser(r.Context(), id); err != nil {
+	// Their files and accounts go to the admin deleting them, so nothing
+	// is lost (see store.DeleteUser).
+	if err := s.store.DeleteUser(r.Context(), id, userID(r)); err != nil {
 		writeError(w, http.StatusInternalServerError, "could not delete user")
 		return
 	}

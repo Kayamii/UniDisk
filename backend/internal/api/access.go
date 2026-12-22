@@ -23,6 +23,28 @@ func (s *Server) caller(r *http.Request) store.Caller {
 	return c
 }
 
+// creatorCanSee reports whether a public link's creator can still see its
+// file, with their current role and privileges. Links are made with a
+// session, so the creator's own privileges apply (no key scope).
+func (s *Server) creatorCanSee(r *http.Request, link *store.PresignedURL) (bool, error) {
+	u, err := s.store.UserByID(r.Context(), link.CreatedBy)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	c := store.Caller{UserID: u.ID, All: u.Has(store.PrivFilesAll)}
+	if u.RoleID != nil {
+		c.RoleID = *u.RoleID
+	}
+	level, err := s.store.Access(r.Context(), c, link.FileID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return level >= store.AccessView, err
+}
+
 // fileNotFound is the answer for items that don't exist and for items the
 // caller can't reach, so private items' existence isn't revealed.
 func fileNotFound(w http.ResponseWriter) {

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sort"
 	"testing"
+	"time"
 )
 
 // accessFixture: Alice owns a tree, Bob and Carol are other users. Bob is in
@@ -109,8 +110,8 @@ func TestAccessOwnershipAndPrivacy(t *testing.T) {
 	}{
 		{"owner, own root item", f.alice, f.aliceRoot, AccessFull},
 		{"owner, deep in own tree", f.alice, f.plan, AccessFull},
-		{"ancestor's owner, item someone else uploaded into it", f.alice, f.bobNotes, AccessFull},
-		{"uploader inside someone else's folder", f.bob, f.bobNotes, AccessFull},
+		{"tree's owner, item someone else uploaded into it", f.alice, f.bobNotes, AccessFull},
+		{"uploader inside someone else's tree gets nothing without a share", f.bob, f.bobNotes, AccessNone},
 		{"uploader can't reach the folder above", f.bob, f.plans, AccessNone},
 		{"other user, private item", f.carol, f.aliceRoot, AccessNone},
 		{"other user, private tree", f.carol, f.plan, AccessNone},
@@ -183,7 +184,7 @@ func TestSharesGoAwayWithTheirUserOrRole(t *testing.T) {
 	ctx := context.Background()
 	f.share(t, f.aliceRoot, PrincipalUser, f.carol.UserID, PermissionView)
 	f.share(t, f.aliceRoot, PrincipalRole, f.team, PermissionView)
-	if err := f.st.DeleteUser(ctx, f.carol.UserID); err != nil {
+	if err := f.st.DeleteUser(ctx, f.carol.UserID, f.alice.UserID); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.st.SetUserRole(ctx, f.bob.UserID, f.viewer); err != nil {
@@ -236,7 +237,7 @@ func TestSearchAndRootListingOnlyShowReachableItems(t *testing.T) {
 	}
 
 	eq("alice's search", search(f.alice), "alice.txt", "bob-notes.txt", "plan.txt")
-	eq("bob's search", search(f.bob), "bob-notes.txt", "bob.txt")
+	eq("bob's search (his file in Alice's tree is Alice's)", search(f.bob), "bob.txt")
 	eq("carol's search", search(f.carol))
 	eq("files.all search", search(Caller{UserID: f.carol.UserID, All: true}),
 		"alice.txt", "bob-notes.txt", "bob.txt", "found.txt", "plan.txt")
@@ -298,5 +299,139 @@ func TestMigrationSharesExistingRootItemsWithEveryone(t *testing.T) {
 	}
 	if l, err := st.Access(ctx, Caller{UserID: u.ID}, 4); err != nil || l != AccessView {
 		t.Fatalf("another user's access to an old file = %d (%v), want view", l, err)
+	}
+}
+
+// What someone creates inside a shared folder belongs to that tree's owner:
+// once the share is revoked, its creator keeps nothing.
+func TestRevokingAShareRevokesWhatTheGranteeCreatedInside(t *testing.T) {
+	f := newAccessFixture(t)
+	ctx := context.Background()
+	f.share(t, f.projects, PrincipalUser, f.bob.UserID, PermissionEdit)
+	g, err := f.st.CreateFile(ctx, &File{UserID: f.bob.UserID, ParentID: &f.projects, Name: "BobsFolder", IsDir: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.level(t, f.bob, g.ID); got != AccessEdit {
+		t.Fatalf("grantee's own folder inside the share: %d, want edit (through the share)", got)
+	}
+	if got := f.level(t, f.alice, g.ID); got != AccessFull {
+		t.Fatalf("tree owner on the grantee's folder: %d, want full", got)
+	}
+	if _, err := f.st.db.Exec(`DELETE FROM file_access WHERE file_id = ?`, f.projects); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.level(t, f.bob, g.ID); got != AccessNone {
+		t.Fatalf("after revoking: %d, want none", got)
+	}
+	res, err := f.st.SearchVisibleFiles(ctx, f.bob, "Bobs", 10)
+	if err != nil || len(res) != 0 {
+		t.Fatalf("after revoking, search finds %v (%v)", res, err)
+	}
+}
+
+// Parent links forming a cycle (a rescan racing with moves in the provider
+// could cause one) must not make access checks run forever.
+func TestAccessTerminatesOnAParentCycle(t *testing.T) {
+	f := newAccessFixture(t)
+	// Projects -> Plans -> Projects
+	if _, err := f.st.db.Exec(`UPDATE files SET parent_id = ? WHERE id = ?`, f.plans, f.projects); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan AccessLevel, 1)
+	go func() {
+		l, _ := f.st.Access(context.Background(), f.carol, f.plan)
+		done <- l
+	}()
+	select {
+	case got := <-done:
+		if got != AccessNone {
+			t.Fatalf("access in a cycle = %d, want none", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Access did not terminate on a parent cycle")
+	}
+}
+
+// A role entry can't use id 0, which users without a role would match.
+func TestRoleShareWithIDZeroIsRejected(t *testing.T) {
+	f := newAccessFixture(t)
+	if err := f.st.Share(context.Background(), f.aliceRoot, PrincipalRole, 0, PermissionView, f.alice.UserID); err == nil {
+		t.Fatal("a role share with id 0 was accepted")
+	}
+	if err := f.st.Share(context.Background(), f.aliceRoot, PrincipalUser, 0, PermissionView, f.alice.UserID); err == nil {
+		t.Fatal("a user share with id 0 was accepted")
+	}
+	// A user without a role matches no role entries.
+	f.share(t, f.aliceRoot, PrincipalRole, f.team, PermissionView)
+	if got := f.level(t, Caller{UserID: f.carol.UserID}, f.aliceRoot); got != AccessNone {
+		t.Fatalf("role-less user: %d, want none", got)
+	}
+}
+
+// Deleting a user keeps their files (and accounts): they go to the admin.
+func TestDeletingAUserTransfersTheirFiles(t *testing.T) {
+	f := newAccessFixture(t)
+	ctx := context.Background()
+	if err := f.st.DeleteUser(ctx, f.bob.UserID, f.alice.UserID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{f.bobRoot, f.bobNotes} {
+		file, err := f.st.FileByID(ctx, id)
+		if err != nil {
+			t.Fatalf("Bob's file %d is gone: %v", id, err)
+		}
+		if file.UserID != f.alice.UserID {
+			t.Fatalf("file %d owner = %d, want the admin %d", id, file.UserID, f.alice.UserID)
+		}
+	}
+	if err := f.st.DeleteUser(ctx, f.alice.UserID, f.alice.UserID); err == nil {
+		t.Fatal("transferring to the deleted user was accepted")
+	}
+}
+
+// Upgrading a v1.2.0 database (schema 2, with indexed content): every
+// top-level item, managed or discovered, gets "everyone: view".
+func TestMigrationFromV120SharesRootsIncludingIndexedAccounts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unidisk.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Skipf("sqlite unavailable: %v", err)
+	}
+	ctx := context.Background()
+	if err := st.SeedRoles(ctx); err != nil {
+		t.Fatal(err)
+	}
+	u, err := st.CreateUser(ctx, "a@x", "h", 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateFile(ctx, &File{UserID: u.ID, Name: "managed-root.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO files (user_id, name, is_dir, origin) VALUES (1, 'Indexed account', 1, 'discovered')`,
+		// Back to schema 2, as v1.2.0 left it.
+		`DROP TRIGGER file_access_user_deleted`, `DROP TRIGGER file_access_role_deleted`,
+		`DROP INDEX idx_files_root_owner`, `DROP TABLE file_access`, `PRAGMA user_version = 2`,
+	} {
+		if _, err := st.db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	_ = st.Close()
+
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	var n int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM file_access a JOIN files f ON f.id = a.file_id
+		WHERE a.principal_kind = 'everyone' AND f.parent_id IS NULL`).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("everyone entries on roots = %d (%v), want 2 (managed and indexed)", n, err)
+	}
+	if backups, _ := filepath.Glob(path + ".pre-v3-*.bak"); len(backups) != 1 {
+		t.Fatalf("backups = %v, want one", backups)
 	}
 }

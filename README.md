@@ -269,9 +269,10 @@ Define custom roles under **Roles** by ticking privileges:
 `providers.manage`, `users.manage`, `roles.manage`, `settings.manage`.
 
 **Who sees which files.** Files are private to the person who uploaded them.
-Everything inside a folder belongs to that folder's owner too, so files
-others add to your folder stay visible to you. Users with `files.all` (the
-Admin role has it) see and manage every file. Others reach someone else's
+Everything inside a top-level folder belongs to that folder's owner, so files
+others add to your folder are yours to manage, and what someone adds to a
+folder shared with them stays in your folder if you stop sharing it. Users
+with `files.all` (the Admin role has it) see and manage every file. Others reach someone else's
 files only when they're shared with them, their role, or everyone; a share
 covers everything inside a folder. A *view* share allows browsing and
 downloading; an *edit* share also allows adding to the folder and changing
@@ -279,6 +280,11 @@ what's inside it, but not the shared folder itself. The role's privileges
 still apply on top: a Viewer can't upload even with an edit share. Content
 indexed from a provider is visible to `files.all` users until it's shared.
 Anything else answers 404, so private files can't be discovered by id.
+A public link works only while the person who created it can still see the
+file. Deleting a user keeps their files and connected accounts: they move to
+the admin who deleted them. Note that whoever can manage roles or users can
+give themselves `files.all`, so treat those privileges as full access to
+files.
 
 ### Index files already in your accounts
 Accounts usually hold files from before UniDisk. When you connect an account,

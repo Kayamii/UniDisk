@@ -8,14 +8,21 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ### Security
 - Files are private to the user who uploaded them. Everything inside a
-  folder also belongs to the folder's owner. Other users reach someone's
-  files only when they're shared with them, their role or everyone (view or
-  edit, covering everything inside a folder). Changing other people's files
-  needs ownership or an edit share on the folder holding them. Items a user
-  can't reach answer 404 in every file route, including search and public
-  link creation.
+  top-level folder belongs to that folder's owner, including what others
+  add to it. Other users reach someone's files only when they're shared
+  with them, their role or everyone (view or edit, covering everything
+  inside a folder). Changing other people's files needs ownership or an
+  edit share on the folder holding them. Items a user can't reach answer
+  404 in every file route, including search and public link creation.
+- A public link works only while its creator can still see the file, so
+  revoking a share also stops the links made through it.
 - New privilege `files.all` ("See and manage all files"). The Admin role has
   it; it can be added to custom roles and to API keys of users who hold it.
+
+### Fixed
+- Deleting a user no longer deletes the records of their files and of the
+  storage accounts they connected (which left the objects orphaned in the
+  providers): both move to the admin who deletes the user.
 
 ### Changed
 - Upgrading shares every existing top-level item with everyone, view only,
