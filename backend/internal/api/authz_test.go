@@ -27,6 +27,9 @@ import (
 
 // fileRoutes are checked by the matrix.
 var fileRoutes = map[string]bool{
+	"GET /api/files/{id}/access":   true,
+	"PUT /api/files/{id}/access":   true,
+	"PUT /api/files/access":        true,
 	"GET /api/files":               true,
 	"GET /api/files/search":        true,
 	"POST /api/files/folder":       true,
@@ -39,6 +42,9 @@ var fileRoutes = map[string]bool{
 
 // otherRoutes don't reach a file by id or list files; each says why.
 var otherRoutes = map[string]string{
+	"GET /api/files/shared-with-me":      "lists only what is shared with the caller",
+	"GET /api/files/shared-by-me":        "lists only the caller's own trees",
+	"GET /api/directory":                 "share picker: session only, searches of 2+ characters, at most 10 users",
 	"GET /api/health":                    "public, no data",
 	"POST /api/auth/login":               "public; rate limited",
 	"GET /api/auth/me":                   "the caller's own profile",
@@ -99,8 +105,9 @@ func TestEveryRouteDeclaresItsAccessRule(t *testing.T) {
 type matrixEnv struct {
 	*testEnv
 	scanner *discovery.Scanner
-	tok     map[string]string // actor -> bearer token or API key
-	item    map[string]int64  // item -> file id
+	prov    *providertest.Fake // the storage account's provider
+	tok     map[string]string  // actor -> bearer token or API key
+	item    map[string]int64   // item -> file id
 }
 
 // Actors. All but viewerEdit and the admin have the Uploader role's
@@ -141,7 +148,7 @@ func newMatrixEnv(t *testing.T) *matrixEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &matrixEnv{testEnv: base, scanner: sc, tok: map[string]string{"admin": base.token}, item: map[string]int64{}}
+	e := &matrixEnv{testEnv: base, scanner: sc, prov: fake, tok: map[string]string{"admin": base.token}, item: map[string]int64{}}
 
 	uploader, err := base.store.CreateRole(ctx, "Uploader",
 		[]store.Privilege{store.PrivFilesView, store.PrivFilesUpload, store.PrivFilesDownload, store.PrivFilesDelete})
@@ -327,6 +334,34 @@ func TestFileAccessMatrix(t *testing.T) {
 					map[string]string{"X-Filename": "up-by-" + actor + ".txt"})
 				if rec.Code != want {
 					t.Errorf("%s upload inside: %d, want %d %s", name, rec.Code, want, rec.Body)
+				}
+			}
+
+			// Who an item is shared with: its owner and files.all only.
+			{
+				want := http.StatusForbidden
+				switch {
+				case !visible:
+					want = http.StatusNotFound
+				case level == store.AccessFull:
+					want = http.StatusOK
+				}
+				if rec := e.as(actor, http.MethodGet, "/api/files/"+itoa(id)+"/access", nil, nil); rec.Code != want {
+					t.Errorf("%s get access: %d, want %d", name, rec.Code, want)
+				}
+				wantPut := want
+				if actor == "viewerEdit" {
+					wantPut = http.StatusForbidden // changing shares needs files.upload
+				}
+				if wantPut != http.StatusOK { // changing shares is checked where it's allowed, in sharing_test.go
+					body, _ := json.Marshal(map[string]any{"entries": []any{}})
+					if rec := e.as(actor, http.MethodPut, "/api/files/"+itoa(id)+"/access", body, nil); rec.Code != wantPut {
+						t.Errorf("%s replace access: %d, want %d", name, rec.Code, wantPut)
+					}
+					body, _ = json.Marshal(map[string]any{"ids": []int64{id}, "remove": []map[string]any{{"principal_kind": "everyone"}}})
+					if rec := e.as(actor, http.MethodPut, "/api/files/access", body, nil); rec.Code != wantPut {
+						t.Errorf("%s bulk access: %d, want %d", name, rec.Code, wantPut)
+					}
 				}
 			}
 

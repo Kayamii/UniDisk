@@ -199,6 +199,11 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	if files == nil {
 		files = []*store.File{}
 	}
+	if parent == nil && c.All {
+		// Every user's root items are listed: say whose each is.
+		writeJSON(w, http.StatusOK, s.withOwners(r, files))
+		return
+	}
 	writeJSON(w, http.StatusOK, files)
 }
 
@@ -223,6 +228,7 @@ func (s *Server) handleSearchFiles(w http.ResponseWriter, r *http.Request) {
 type createFolderBody struct {
 	Name     string `json:"name"`
 	ParentID *int64 `json:"parent_id"`
+	visibility
 }
 
 func (s *Server) handleCreateFolder(w http.ResponseWriter, r *http.Request) {
@@ -237,6 +243,10 @@ func (s *Server) handleCreateFolder(w http.ResponseWriter, r *http.Request) {
 	if !s.checkParent(w, r, body.ParentID) {
 		return
 	}
+	shares, ok := s.planVisibility(w, r, body.ParentID, body.visibility)
+	if !ok {
+		return
+	}
 	f, err := s.store.CreateFile(r.Context(), &store.File{
 		UserID:   userID(r), // creator
 		ParentID: body.ParentID,
@@ -248,6 +258,7 @@ func (s *Server) handleCreateFolder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "could not create folder (name may already exist)")
 		return
 	}
+	s.applyVisibility(r, f, shares)
 	writeJSON(w, http.StatusCreated, f)
 }
 
@@ -271,9 +282,19 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid file name: "+err.Error())
 		return
 	}
-	// Check the destination before streaming anything to a provider, so a bad
-	// parent can't leave an orphaned object behind.
+	// Check the destination and the requested audience before streaming
+	// anything to a provider, so a bad request can't leave an orphaned
+	// object behind.
 	if !s.checkParent(w, r, parent) {
+		return
+	}
+	vis, ok := visibilityFromQuery(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "roles and users must be comma-separated ids")
+		return
+	}
+	shares, ok := s.planVisibility(w, r, parent, vis)
+	if !ok {
 		return
 	}
 
@@ -306,6 +327,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "upload failed: the storage provider returned an error")
 		return
 	}
+	s.applyVisibility(r, f, shares)
 	writeJSON(w, http.StatusCreated, f)
 }
 

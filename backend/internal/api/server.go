@@ -89,6 +89,17 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	// Files.
 	handle("GET /api/files", s.requirePrivilege(store.PrivFilesView, s.handleListFiles))
 	handle("GET /api/files/search", s.requirePrivilege(store.PrivFilesView, s.handleSearchFiles))
+	// Sharing (v1.3.0): only an item's owner or files.all manages its shares.
+	handle("GET /api/files/shared-with-me", s.requirePrivilege(store.PrivFilesView, s.handleSharedWithMe))
+	handle("GET /api/files/shared-by-me", s.requirePrivilege(store.PrivFilesView, s.handleSharedByMe))
+	handle("GET /api/files/{id}/access", s.requirePrivilege(store.PrivFilesView, s.handleGetAccess))
+	// Changing who sees something is a change: it needs files.upload, so a
+	// read-only API key (or a Viewer) can't do it.
+	handle("PUT /api/files/{id}/access", s.requirePrivilege(store.PrivFilesUpload, s.handlePutAccess))
+	handle("PUT /api/files/access", s.requirePrivilege(store.PrivFilesUpload, s.handleBulkAccess))
+	// The share picker: signed-in people only (no API keys), and only
+	// searches of at least 2 characters return users (at most 10).
+	handle("GET /api/directory", s.requireSessionPrivilege(store.PrivFilesView, s.handleDirectory))
 	handle("POST /api/files/folder", s.requirePrivilege(store.PrivFilesUpload, s.handleCreateFolder))
 	handle("POST /api/files/upload", s.requirePrivilege(store.PrivFilesUpload, s.handleUpload))
 	handle("GET /api/files/{id}/download", s.requirePrivilege(store.PrivFilesDownload, s.handleDownload))

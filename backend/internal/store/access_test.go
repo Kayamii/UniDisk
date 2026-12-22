@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"sort"
 	"testing"
@@ -393,45 +394,46 @@ func TestDeletingAUserTransfersTheirFiles(t *testing.T) {
 // Upgrading a v1.2.0 database (schema 2, with indexed content): every
 // top-level item, managed or discovered, gets "everyone: view".
 func TestMigrationFromV120SharesRootsIncludingIndexedAccounts(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "unidisk.db")
-	st, err := Open(path)
-	if err != nil {
-		t.Skipf("sqlite unavailable: %v", err)
-	}
+	// A schema-2 database as v1.1.0 to v1.2.0 leave it: the v1.0.0 fixture
+	// with migrations 1 and 2 applied, plus an indexed account's root folder.
+	path := v100Database(t)
+	db := openRaw(t, path)
 	ctx := context.Background()
-	if err := st.SeedRoles(ctx); err != nil {
-		t.Fatal(err)
-	}
-	u, err := st.CreateUser(ctx, "a@x", "h", 1, false)
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateFile(ctx, &File{UserID: u.ID, Name: "managed-root.txt"}); err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range []string{
-		`INSERT INTO files (user_id, name, is_dir, origin) VALUES (1, 'Indexed account', 1, 'discovered')`,
-		// Back to schema 2, as v1.2.0 left it.
-		`DROP TRIGGER file_access_user_deleted`, `DROP TRIGGER file_access_role_deleted`,
-		`DROP INDEX idx_files_root_owner`, `DROP TABLE file_access`, `PRAGMA user_version = 2`,
-	} {
-		if _, err := st.db.Exec(q); err != nil {
-			t.Fatalf("%s: %v", q, err)
+	for _, up := range []func(context.Context, *sql.Tx) error{migrateFilesDiscovery, migrateScans} {
+		if err := up(ctx, tx); err != nil {
+			t.Fatal(err)
 		}
 	}
-	_ = st.Close()
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, db, `INSERT INTO files (user_id, name, is_dir, origin) VALUES (1, 'Indexed account', 1, 'discovered')`)
+	mustExec(t, db, `PRAGMA user_version = 2`)
+	_ = db.Close()
 
-	st, err = Open(path)
+	st, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	var n int
+	var n, discovered int
 	if err := st.db.QueryRow(`SELECT COUNT(*) FROM file_access a JOIN files f ON f.id = a.file_id
-		WHERE a.principal_kind = 'everyone' AND f.parent_id IS NULL`).Scan(&n); err != nil || n != 2 {
-		t.Fatalf("everyone entries on roots = %d (%v), want 2 (managed and indexed)", n, err)
+		WHERE a.principal_kind = 'everyone' AND f.parent_id IS NULL`).Scan(&n); err != nil || n != 5 {
+		t.Fatalf("everyone entries on roots = %d (%v), want 5 (4 managed + the indexed account)", n, err)
 	}
-	if backups, _ := filepath.Glob(path + ".pre-v3-*.bak"); len(backups) != 1 {
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM file_access a JOIN files f ON f.id = a.file_id
+		WHERE f.origin = 'discovered'`).Scan(&discovered); err != nil || discovered != 1 {
+		t.Fatalf("entries on the indexed account root = %d (%v), want 1", discovered, err)
+	}
+	set, err := st.GetSettings(ctx)
+	if err != nil || set.DefaultUploadVisibility != VisibilityPrivate {
+		t.Fatalf("default upload visibility after upgrading = %+v (%v), want private", set, err)
+	}
+	if backups, _ := filepath.Glob(path + ".pre-v*.bak"); len(backups) != 1 {
 		t.Fatalf("backups = %v, want one", backups)
 	}
 }

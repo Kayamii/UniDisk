@@ -16,21 +16,27 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
-	var set store.Settings
-	if !decodeJSON(w, r, &set) {
+	var body struct {
+		FillThresholdPct        *int    `json:"fill_threshold_pct"`
+		DefaultUploadVisibility *string `json:"default_upload_visibility"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if v := body.DefaultUploadVisibility; v != nil && *v != store.VisibilityPrivate && *v != store.VisibilityEveryone {
+		writeError(w, http.StatusBadRequest, "default_upload_visibility must be private or everyone")
 		return
 	}
 	// Clamp to a sane range. 100 effectively disables the soft cap (always
 	// round-robin); a tiny value pushes everything to the fallback.
-	if set.FillThresholdPct < 1 {
-		set.FillThresholdPct = 1
+	if p := body.FillThresholdPct; p != nil {
+		*p = min(max(*p, 1), 100)
 	}
-	if set.FillThresholdPct > 100 {
-		set.FillThresholdPct = 100
-	}
-	if err := s.store.UpdateSettings(r.Context(), set); err != nil {
+	// Only the fields given change, in one statement (an older client
+	// sends only the threshold; two admins can't overwrite each other).
+	if err := s.store.UpdateSettingsFields(r.Context(), body.FillThresholdPct, body.DefaultUploadVisibility); err != nil {
 		writeError(w, http.StatusInternalServerError, "could not save settings")
 		return
 	}
-	writeJSON(w, http.StatusOK, set)
+	s.handleGetSettings(w, r)
 }

@@ -37,6 +37,7 @@ var migrations = []migration{
 	{version: 1, name: "files: origin and provider metadata", rebuildsTables: true, up: migrateFilesDiscovery},
 	{version: 2, name: "scans", up: migrateScans},
 	{version: 3, name: "file access and sharing", up: migrateFileAccess},
+	{version: 4, name: "default upload visibility", up: migrateUploadVisibility},
 }
 
 // SchemaVersion is the schema version this binary expects.
