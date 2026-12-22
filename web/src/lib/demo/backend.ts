@@ -398,7 +398,9 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     return send({
       total_bytes: total,
       used_bytes: used,
-      available_bytes: Math.max(0, total - used),
+      // Same as the server: free space of accounts with a quota, per account.
+      available_bytes: accounts.reduce(
+        (s, a) => s + (a.quota_bytes > 0 ? Math.max(0, a.quota_bytes - a.used_bytes) : 0), 0),
       account_count: accounts.length,
       accounts: accounts.map((a) => ({
         id: a.id, provider: a.provider, display_name: a.display_name,
