@@ -338,6 +338,13 @@ curl "https://your-unidisk/api/files/123/download" \
   -H "X-API-Key: udk_xxxxxxxx" -o logo.png
 ```
 
+A new item is private unless you say otherwise: add
+`?visibility=everyone`, or `?visibility=custom&roles=2&users=7` (with
+`&permission=edit` to let them change things inside a folder). Inside a
+folder, items follow the folder's sharing. Admins can make "everyone" the
+default for new top-level items in the settings
+(`default_upload_visibility`).
+
 Uploads stream through UniDisk to the provider without being stored on the
 server. Large files use the providers' chunked upload sessions (OneDrive above
 4 MiB, Dropbox above 8 MiB, Box above 48 MiB), so their single-request limits
@@ -362,11 +369,16 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | --- | --- | --- |
 | `POST` | `/api/auth/login` | Log in, returns a token |
 | `GET` | `/api/files?parent=<id>` | List a folder (optional `&limit=&offset=` paging, max 5000) |
-| `POST` | `/api/files/upload` | Upload (filename in `X-Filename`, body = bytes) |
+| `POST` | `/api/files/upload` | Upload (filename in `X-Filename`, body = bytes; optional `?visibility=private\|everyone\|custom&roles=1,2&users=5&permission=view\|edit`) |
 | `GET` | `/api/files/{id}/download` | Download (add `?inline=1` to preview) |
 | `GET` | `/api/files/search?q=<term>` | Search files by name |
 | `POST` | `/api/files/folder` | Create a folder |
 | `PUT` / `DELETE` | `/api/files/{id}` | Rename / delete |
+| `GET` / `PUT` | `/api/files/{id}/access` | Who an item is shared with / replace it (`{"entries":[{"principal_kind":"user\|role\|everyone","principal_id":5,"permission":"view\|edit"}]}`); owner or `files.all` |
+| `PUT` | `/api/files/access` | Add/remove entries on many items: `{"ids":[..],"add":[..],"remove":[..]}` |
+| `GET` | `/api/files/shared-with-me` | Items shared with you (each shared folder once) |
+| `GET` | `/api/files/shared-by-me` | Your items that are shared, with their entries |
+| `GET` | `/api/directory?q=<email>` | Users and roles to share with |
 | `POST` | `/api/presigned` | Create a public share link |
 | `GET` | `/api/stats` | Pool capacity overview |
 | `POST` | `/api/accounts/{id}/scan` | Index an account's existing content (`202`; `200` if one is already running) |

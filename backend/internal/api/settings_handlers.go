@@ -16,9 +16,27 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
-	var set store.Settings
-	if !decodeJSON(w, r, &set) {
+	var body struct {
+		FillThresholdPct        *int    `json:"fill_threshold_pct"`
+		DefaultUploadVisibility *string `json:"default_upload_visibility"`
+	}
+	if !decodeJSON(w, r, &body) {
 		return
+	}
+	set, err := s.store.GetSettings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not load settings")
+		return
+	}
+	if body.FillThresholdPct != nil {
+		set.FillThresholdPct = *body.FillThresholdPct
+	}
+	if v := body.DefaultUploadVisibility; v != nil {
+		if *v != store.VisibilityPrivate && *v != store.VisibilityEveryone {
+			writeError(w, http.StatusBadRequest, "default_upload_visibility must be private or everyone")
+			return
+		}
+		set.DefaultUploadVisibility = *v
 	}
 	// Clamp to a sane range. 100 effectively disables the soft cap (always
 	// round-robin); a tiny value pushes everything to the fallback.
