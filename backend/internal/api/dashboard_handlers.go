@@ -28,6 +28,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not load stats")
 		return
 	}
+	s.countFileUsage(r.Context(), accounts)
 	stats := poolStats{AccountCount: len(accounts), Accounts: []accountSummary{}}
 	for _, a := range accounts {
 		stats.TotalBytes += a.QuotaBytes

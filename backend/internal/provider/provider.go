@@ -92,3 +92,14 @@ type OAuthProvider interface {
 	// (e.g. a refresh token) that Verify/Upload/etc. can later use.
 	ExchangeCode(ctx context.Context, redirectURI, code string) (creds map[string]string, err error)
 }
+
+// FileCountedUsage is optionally implemented by providers whose API can't
+// report how much of an account is used (S3 has no cheap call for it).
+// UniDisk then reports the total size of the files it knows on the account:
+// those uploaded through UniDisk plus those found by a scan. Files put in
+// the bucket some other way count only after a scan.
+type FileCountedUsage interface {
+	Provider
+	// CountsUsageFromFiles is a marker; it is never called for a result.
+	CountsUsageFromFiles()
+}

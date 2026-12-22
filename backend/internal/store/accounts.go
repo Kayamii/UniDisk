@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -129,4 +130,37 @@ func (s *Store) scanAccountRows(rows *sql.Rows) (*Account, error) {
 		return nil, err
 	}
 	return &a, nil
+}
+
+// FileBytesByAccount returns the total size of the files UniDisk knows on
+// each of the given accounts: uploaded through UniDisk ('managed') plus
+// found by a scan ('discovered'). Scans never re-index managed files, so
+// nothing is counted twice. Accounts without files are absent from the map.
+func (s *Store) FileBytesByAccount(ctx context.Context, ids []int64) (map[int64]int64, error) {
+	out := make(map[int64]int64, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(ids))
+	marks := make([]string, len(ids))
+	for i, id := range ids {
+		args[i] = id
+		marks[i] = "?"
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT account_id, COALESCE(SUM(size_bytes), 0) FROM files
+		 WHERE is_dir = 0 AND account_id IN (`+strings.Join(marks, ",")+`)
+		 GROUP BY account_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id, n int64
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
 }
