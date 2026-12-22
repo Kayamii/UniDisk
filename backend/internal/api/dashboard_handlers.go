@@ -28,6 +28,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not load stats")
 		return
 	}
+	s.countFileUsage(r.Context(), accounts)
 	stats := poolStats{AccountCount: len(accounts), Accounts: []accountSummary{}}
 	for _, a := range accounts {
 		stats.TotalBytes += a.QuotaBytes
@@ -37,9 +38,13 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 			Status: a.Status, QuotaBytes: a.QuotaBytes, UsedBytes: a.UsedBytes,
 		})
 	}
-	stats.AvailableBytes = stats.TotalBytes - stats.UsedBytes
-	if stats.AvailableBytes < 0 {
-		stats.AvailableBytes = 0
+	// Free space exists only on accounts with a quota, and each account's
+	// is its own: usage on accounts without one (S3) or over their quota
+	// doesn't take room away from the others.
+	for _, a := range accounts {
+		if a.QuotaBytes > 0 && a.QuotaBytes > a.UsedBytes {
+			stats.AvailableBytes += a.QuotaBytes - a.UsedBytes
+		}
 	}
 	writeJSON(w, http.StatusOK, stats)
 }

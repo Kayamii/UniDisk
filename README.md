@@ -248,6 +248,14 @@ exact URL you access UniDisk at):
 > **S3-compatible endpoints:** leave the endpoint blank for Amazon S3; for others
 > use their endpoint, e.g. Backblaze `https://s3.us-west-001.backblazeb2.com`,
 > Cloudflare R2 `https://<account>.r2.cloudflarestorage.com`, MinIO your server.
+>
+> Object stores report neither a quota nor usage, so an S3 account counts as
+> unlimited, and its "used" figure is the total size of the files UniDisk knows
+> in the bucket: those uploaded through UniDisk, plus those found by
+> [indexing](#index-files-already-in-your-accounts). Objects added or deleted some
+> other way are reflected after the next scan (an object UniDisk uploaded and
+> someone then deleted directly in the bucket keeps counting until it is
+> deleted in UniDisk too).
 
 ---
 

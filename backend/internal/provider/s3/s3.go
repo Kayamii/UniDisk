@@ -85,10 +85,16 @@ func (p *Provider) Verify(ctx context.Context, creds map[string]string) (provide
 }
 
 func (p *Provider) Usage(ctx context.Context, creds map[string]string) (provider.Usage, error) {
-	// S3 has no cheap usage call; report unlimited. (A future enhancement
-	// could sum object sizes, but that's expensive on large buckets.)
+	// S3 has no cheap usage call (summing every object is expensive on large
+	// buckets), and object stores have no quota: report unlimited here. The
+	// used figure shown to users comes from UniDisk's own records instead;
+	// see CountsUsageFromFiles.
 	return provider.Usage{QuotaBytes: 0, UsedBytes: 0}, nil
 }
+
+// CountsUsageFromFiles marks S3 as a provider whose usage UniDisk counts
+// from the files it knows (provider.FileCountedUsage).
+func (p *Provider) CountsUsageFromFiles() {}
 
 func (p *Provider) Upload(ctx context.Context, creds map[string]string, name string, _ int64, r io.Reader) (string, error) {
 	client, bucket, err := p.clientFor(ctx, creds)

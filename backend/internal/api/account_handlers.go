@@ -24,6 +24,7 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 	if accounts == nil {
 		accounts = []*store.Account{}
 	}
+	s.countFileUsage(r.Context(), accounts)
 	writeJSON(w, http.StatusOK, accounts)
 }
 

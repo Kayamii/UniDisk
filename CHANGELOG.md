@@ -38,6 +38,9 @@ All notable changes to UniDisk are documented here. The format is based on
   item's actions can be reached with the keyboard.
 
 ### Fixed
+- S3-compatible accounts showed 0 B used whatever they held. They now show
+  the total size of the files UniDisk knows in the bucket (uploaded through
+  UniDisk, or found by a scan) on the Storage Pool and Providers pages.
 - Error text and destructive menu items are readable in both themes (the
   dark theme's red was about 2:1 against the background, the light theme's
   3.8:1), and destructive buttons have white text at 4.5:1 or more, hover
