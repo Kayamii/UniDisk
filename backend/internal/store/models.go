@@ -28,6 +28,11 @@ func (u *User) Has(p Privilege) bool {
 // Account is a connected storage provider login (e.g. one Google Drive
 // account). CredentialsJSON holds provider tokens/keys, encrypted at rest;
 // it is never exposed through the API.
+//
+// UsedBytes is what the provider last reported. For providers that can't
+// report usage (provider.FileCountedUsage, i.e. S3) it stays 0 in the
+// database and the API fills it in from the account's files; routing never
+// reads it for them, since they have no quota.
 type Account struct {
 	ID              int64      `json:"id"`
 	UserID          int64      `json:"-"`
