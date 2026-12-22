@@ -325,7 +325,7 @@ export function FilesPage() {
     return (
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="icon" className="h-7 w-7">
+          <Button variant="ghost" size="icon" className="h-10 w-10 sm:h-7 sm:w-7" aria-label={`Actions for ${node.name}`}>
             <MoreVertical className="h-4 w-4" />
           </Button>
         </DropdownMenuTrigger>
@@ -391,7 +391,7 @@ export function FilesPage() {
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-1 text-sm">
+        <div className="flex min-w-0 flex-wrap items-center gap-1 text-sm [overflow-wrap:anywhere]">
           {searching ? (
             <span className="text-muted-foreground">
               Search results for “{query.trim()}”
@@ -427,7 +427,8 @@ export function FilesPage() {
             {query && (
               <button
                 onClick={() => setQuery("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                aria-label="Clear search"
+                className="absolute right-1 top-1/2 -translate-y-1/2 rounded p-1.5 text-muted-foreground hover:text-foreground"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -566,9 +567,13 @@ export function FilesPage() {
                         onClick={() => (node.is_dir ? openFolder(node) : canDownload && isDownloadable(node) && setPreviewFile(node))}
                       >
                         <Icon className={cn("h-4 w-4 shrink-0", tint)} />
-                        <span>
+                        <span className="[overflow-wrap:anywhere]">
                           {node.name}
                           <ItemNote node={node} insideIndex={readOnly && !searching} accounts={accounts} block />
+                          {/* The Modified column is hidden on phones. */}
+                          <span className="block text-xs font-normal text-muted-foreground sm:hidden">
+                            <Modified iso={node.provider_modified_at ?? node.updated_at} today={today} />
+                          </span>
                         </span>
                       </button>
                     </TableCell>

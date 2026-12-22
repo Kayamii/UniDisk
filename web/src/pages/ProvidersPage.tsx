@@ -147,7 +147,7 @@ export function ProvidersPage() {
                       <HardDrive className="h-4 w-4" />
                     </div>
                     <div className="min-w-0">
-                      <p className="text-sm font-medium">{a.display_name}</p>
+                      <p className="text-sm font-medium [overflow-wrap:anywhere]">{a.display_name}</p>
                       <p className="text-xs text-muted-foreground">
                         {providerTitle(a.provider)} · {formatBytes(a.used_bytes)} of{" "}
                         {a.quota_bytes > 0 ? formatBytes(a.quota_bytes) : "unlimited"} ·{" "}
@@ -214,7 +214,8 @@ function ScanLine({ scan }: { scan?: Scan }) {
   }
   if (scan.status === "failed") {
     return (
-      <p className="mt-0.5 truncate text-xs text-destructive" role="status" title={scan.error}>
+      // Touch has no hover title: show up to two lines on phones.
+      <p className="mt-0.5 line-clamp-2 break-words text-xs text-destructive sm:line-clamp-none sm:truncate" role="status" title={scan.error}>
         Indexing failed: {scan.error ?? "unknown error"}
       </p>
     );

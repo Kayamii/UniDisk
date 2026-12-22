@@ -22,7 +22,7 @@ const SheetContent = React.forwardRef<
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        "fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] flex-col border-r bg-background shadow-2xl outline-none",
+        "fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] flex-col overflow-y-auto border-r bg-background shadow-2xl outline-none",
         "data-[state=open]:animate-in data-[state=closed]:animate-out ease-out data-[state=closed]:ease-in data-[state=open]:duration-300 data-[state=closed]:duration-200",
         "data-[state=open]:slide-in-from-left data-[state=closed]:slide-out-to-left",
         // Reduced motion: fade in place instead of sliding.
@@ -32,7 +32,7 @@ const SheetContent = React.forwardRef<
       {...props}
     >
       {children}
-      <DialogPrimitive.Close className="absolute right-3 top-3.5 flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
+      <DialogPrimitive.Close className="absolute right-2 top-2 flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
         <X className="h-4 w-4" />
         <span className="sr-only">Close menu</span>
       </DialogPrimitive.Close>

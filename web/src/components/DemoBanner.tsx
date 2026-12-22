@@ -38,11 +38,11 @@ export function DemoBanner() {
         to this browser's local storage and are visible only to you.
       </span>
       <div className="ml-auto flex items-center gap-2">
-        <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={reset} aria-label="Reset demo">
+        <Button variant="ghost" size="sm" className="h-9 min-w-9 text-xs sm:h-7 sm:min-w-0" onClick={reset} aria-label="Reset demo">
           <RotateCcw className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">Reset demo</span>
         </Button>
-        <Button asChild variant="outline" size="sm" className="h-7 text-xs">
+        <Button asChild variant="outline" size="sm" className="h-9 min-w-9 text-xs sm:h-7 sm:min-w-0">
           <a href={REPO_URL} target="_blank" rel="noreferrer" aria-label="Source on GitHub">
             <Github className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Source</span>

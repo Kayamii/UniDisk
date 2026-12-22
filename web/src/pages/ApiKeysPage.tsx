@@ -81,7 +81,7 @@ export function ApiKeysPage() {
                 <TableRow>
                   <TableHead>Name</TableHead>
                   <TableHead className="hidden sm:table-cell">Key</TableHead>
-                  <TableHead>Permissions</TableHead>
+                  <TableHead className="hidden sm:table-cell">Permissions</TableHead>
                   <TableHead className="w-36">Expires</TableHead>
                   <TableHead className="w-12" />
                 </TableRow>
@@ -89,18 +89,27 @@ export function ApiKeysPage() {
               <TableBody>
                 {keys.map((k) => (
                   <TableRow key={k.id}>
-                    <TableCell className="font-medium">{k.name}</TableCell>
+                    <TableCell className="font-medium break-words">
+                      {k.name}
+                      {/* Key and Permissions columns are hidden on phones; the prefix
+                          tells same-named keys apart. */}
+                      <span className="block text-xs font-normal text-muted-foreground sm:hidden">
+                        <span className="whitespace-nowrap font-mono">{k.key_prefix}…</span>
+                        {" · "}
+                        {k.privileges.map((p) => p.replace("files.", "")).join(", ")}
+                      </span>
+                    </TableCell>
                     <TableCell className="hidden font-mono text-xs text-muted-foreground sm:table-cell">
                       {k.key_prefix}…
                     </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">
+                    <TableCell className="hidden text-xs text-muted-foreground sm:table-cell">
                       {k.privileges.map((p) => p.replace("files.", "")).join(", ")}
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
                       {k.expires_at ? new Date(k.expires_at).toLocaleDateString() : "Never"}
                     </TableCell>
                     <TableCell>
-                      <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => revoke(k)}>
+                      <Button variant="ghost" size="icon" className="h-10 w-10 sm:h-8 sm:w-8" onClick={() => revoke(k)} title="Revoke" aria-label={`Revoke ${k.name}`}>
                         <Trash2 className="h-4 w-4" />
                       </Button>
                     </TableCell>
