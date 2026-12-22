@@ -6,6 +6,12 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.2.0] — 2026-12-22
+
+A livelier interface, a layout for phones and tablets, and real usage figures
+for S3 accounts. No migration. If you read `available_bytes` from the API,
+see [Upgrading](https://github.com/Kayamii/UniDisk/blob/v1.2.0/docs/UPGRADING.md#from-111-to-120).
+
 ### Added
 - Phone and tablet layout: below 1024 px the sidebar becomes a drawer opened
   from a top bar, so content gets the full width. Below 640 px pages use
@@ -36,6 +42,9 @@ All notable changes to UniDisk are documented here. The format is based on
   the browser's language, with the full date and time on hover.
 - Text selection, the text cursor and scrollbars follow the theme. A grid
   item's actions can be reached with the keyboard.
+- API: `available_bytes` in `GET /api/stats` is the free space of accounts
+  that have a quota, added up per account. Usage on accounts without a quota
+  (S3) or above their quota no longer reduces it.
 
 ### Fixed
 - S3-compatible accounts showed 0 B used whatever they held. They now show
@@ -185,7 +194,8 @@ First stable release. 🎉
 - Single container (Go API + React SPA + SQLite). Multi-arch images
   (`linux/amd64`, `linux/arm64`) on GHCR and Docker Hub.
 
-[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.2.0
 [1.1.1]: https://github.com/Kayamii/UniDisk/releases/tag/v1.1.1
 [1.1.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.0.0
