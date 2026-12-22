@@ -80,7 +80,7 @@ export function ApiKeysPage() {
               <TableHeader>
                 <TableRow>
                   <TableHead>Name</TableHead>
-                  <TableHead>Key</TableHead>
+                  <TableHead className="hidden sm:table-cell">Key</TableHead>
                   <TableHead>Permissions</TableHead>
                   <TableHead className="w-36">Expires</TableHead>
                   <TableHead className="w-12" />
@@ -90,7 +90,7 @@ export function ApiKeysPage() {
                 {keys.map((k) => (
                   <TableRow key={k.id}>
                     <TableCell className="font-medium">{k.name}</TableCell>
-                    <TableCell className="font-mono text-xs text-muted-foreground">
+                    <TableCell className="hidden font-mono text-xs text-muted-foreground sm:table-cell">
                       {k.key_prefix}…
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">

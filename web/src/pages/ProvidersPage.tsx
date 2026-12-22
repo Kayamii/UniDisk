@@ -134,13 +134,14 @@ export function ProvidersPage() {
           </CardContent>
         </Card>
       ) : (
-        <div className="grid gap-3">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
+          {/* minmax(0,1fr): long status lines truncate instead of widening the cards. */}
           {accounts.map((a, i) => {
             const sc = scans[a.id];
             const needsReconnect = a.status !== "active";
             return (
               <Card key={a.id} className="animate-row-in" style={{ animationDelay: `${Math.min(i * 40, 200)}ms` }}>
-                <CardContent className="flex items-center justify-between gap-4 p-4">
+                <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                   <div className="flex min-w-0 items-center gap-3">
                     <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-secondary">
                       <HardDrive className="h-4 w-4" />
@@ -157,7 +158,7 @@ export function ProvidersPage() {
                       <ScanLine scan={sc} />
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="flex shrink-0 items-center gap-1 self-end sm:self-auto">
                     {needsReconnect && oauthProviders.has(a.provider) && (
                       <Button
                         variant="outline"
@@ -181,7 +182,7 @@ export function ProvidersPage() {
                         {sc ? "Rescan" : "Scan"}
                       </Button>
                     )}
-                    <Button variant="ghost" size="icon" onClick={() => remove(a.id)} title="Disconnect">
+                    <Button variant="ghost" size="icon" onClick={() => remove(a.id)} title="Disconnect" aria-label={`Disconnect ${a.display_name}`}>
                       <Trash2 className="h-4 w-4" />
                     </Button>
                   </div>
