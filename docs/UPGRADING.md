@@ -1,5 +1,124 @@
 # Upgrading UniDisk
 
+## From 1.2.0 to 1.3.0
+
+1.3.0 makes files private to whoever uploads them, and adds sharing with
+people, roles and everyone. It changes the database schema. Replace the image
+and restart: the first start copies the database to
+`/data/unidisk.db.pre-v4-<timestamp>.bak`, then migrates it. Upgrading straight
+from 1.1.x works the same way. Before you start, back up `/data` (the copy
+doesn't include `unidisk.key`) and make sure there's room for one more copy of
+`unidisk.db`.
+
+### What changes for people
+
+- **Nothing disappears.** Everything already at the top level, including
+  indexed accounts, is shared with everyone, view only. People find other
+  people's items under **Shared**; **Files** shows their own. For admins,
+  **Files** still shows everyone's.
+- **Only owners and admins can change those files.** Everything in a top-level
+  folder belongs to whoever created that folder, including files other people
+  put there: they can still open them, but no longer rename or delete them. To
+  let people add, rename and delete inside a folder, its owner or an admin
+  gives them *Can edit* on it. The shared folder itself, and single top-level
+  files, can only be changed by their owner or an admin.
+- **New files and folders at the top level are private** unless the uploader
+  chooses otherwise. Someone with `settings.manage` can change what they start
+  as, under **Storage Pool → New files**.
+- **Inside a folder, new files follow the folder.** Folders from before the
+  upgrade are shared with everyone, so **files added to them are visible to
+  everyone** until you stop sharing the folder. The same goes for what a new
+  scan finds in an account that was already indexed.
+- **Accounts indexed for the first time from now on** are visible to admins
+  only until you share their folder. The folder is named after the account, so
+  whoever you share it with sees that name.
+- **Public links keep working** while the person who made them can still see
+  the file. If you stop sharing a file with them, their link stops too.
+- **Signed-in users can look each other up by email address** to share with
+  them (from two letters typed, ten results at most).
+- **Deleting a user** keeps their files and storage accounts: both move to
+  whoever deletes the user. Their API keys and public links are deleted.
+
+### Custom roles
+
+The new privilege **See and manage all files** (`files.all`) is added to the
+Admin role only. A custom role that is meant to manage everyone's files, even
+one with every other privilege, needs it ticked under **Roles**. Anyone who can
+manage users or roles can give it to themselves.
+
+### API clients and monitoring
+
+Existing API keys don't have `files.all`, including keys made by admins:
+
+- They can still read everything that existed before the upgrade, as it's
+  shared with everyone, but only change their user's own files. Renaming,
+  deleting or uploading into other people's folders answers 403, unless the
+  folder is shared with that user to edit.
+- `GET /api/files` without a folder lists only the user's own items. The rest is
+  under `GET /api/files/shared-with-me`, 200 items at a time (`?limit=` up to
+  1000, and `&offset=`).
+- `GET /api/stats` answers 403.
+- `GET /api/accounts` returns only each account's `id` and `provider`.
+
+If a client needs any of this back, create a new key under **API Keys** with
+**All files, whoever owns them** (`files.all`) ticked; your own role must have
+it.
+
+Uploads through the API follow the same rules as in the app: at the top level
+they start private, or as set under **New files**, unless you add
+`?visibility=everyone`; inside a folder they follow the folder.
+
+### Making existing files private
+
+If existing files should be private as well, an admin can stop sharing one item
+at a time in its **Share** dialog, or everything at once with the commands
+below (in `bash`, with `curl` and `jq`, signed in as an admin). They remove the
+"everyone" share from every top-level item, indexed accounts included. Run them
+right after upgrading: they also remove "everyone" from items people have
+shared that way on purpose since.
+
+Owners and admins keep access. Everyone else loses it, also to files they put
+in someone else's folder, and public links they made to other people's files
+stop working, until the files are shared with them again.
+
+```bash
+URL=https://your-unidisk
+EMAIL=admin@example.com
+read -rsp "Password: " PASSWORD; echo
+
+TOKEN=$(jq -n --arg e "$EMAIL" --arg p "$PASSWORD" '{email: $e, password: $p}' |
+  curl -sSf "$URL/api/auth/login" -H 'Content-Type: application/json' -d @- |
+  jq -er .token)
+
+curl -sSf "$URL/api/files" -H "Authorization: Bearer $TOKEN" |
+  jq -c '[.[].id] as $ids | range(0; $ids | length; 1000)
+    | {ids: $ids[. : . + 1000], remove: [{principal_kind: "everyone"}]}' |
+  while read -r body; do
+    curl -sSf -X PUT "$URL/api/files/access" -H "Authorization: Bearer $TOKEN" \
+      -H 'Content-Type: application/json' -d "$body" &&
+      echo "done: $(jq '.ids | length' <<<"$body") items"
+  done
+```
+
+It prints one "done" line per 1000 items. If there's no such line, nothing was
+changed. To leave indexed accounts shared, replace `[.[].id]` with
+`[.[] | select(.origin != "discovered") | .id]`.
+
+### Rolling back to 1.2.0
+
+1.2.0 refuses to start on the migrated database. Stop UniDisk, restore the
+copy, then start the 1.2.0 image:
+
+```bash
+cp /data/unidisk.db.pre-v4-<timestamp>.bak /data/unidisk.db
+rm -f /data/unidisk.db-wal /data/unidisk.db-shm
+```
+
+Changes made after the upgrade are not in the copy. **1.2.0 has no private
+files:** everyone sees everything again. Files uploaded since the upgrade stay in
+your provider accounts; once you scan the account, they appear to everyone as
+read-only indexed content, including those that were private.
+
 ## From 1.1.1 to 1.2.0
 
 No schema change: replace the image and restart. You can roll back to 1.1.1
