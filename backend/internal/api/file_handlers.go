@@ -445,7 +445,21 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, readOnlyMessage)
 		return
 	}
+	if errors.Is(err, pool.ErrDeleting) {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	var failed *pool.DeleteError
+	if errors.As(err, &failed) {
+		what := "the file couldn't be deleted from its storage provider, so it's still here"
+		if failed.Total > 1 {
+			what = fmt.Sprintf("%d of %d files couldn't be deleted from their storage provider and are still here", failed.Failed, failed.Total)
+		}
+		writeError(w, http.StatusBadGateway, what+"; try again, or ask an admin to check the storage accounts")
+		return
+	}
 	if err != nil {
+		log.Printf("delete of file %d failed: %v", id, err)
 		writeError(w, http.StatusInternalServerError, "could not delete file")
 		return
 	}

@@ -141,6 +141,70 @@ func (s *Store) RenameFile(ctx context.Context, id int64, name string) error {
 	return affected(res, err)
 }
 
+// StoredObject is a file uploaded through UniDisk and where its bytes are.
+type StoredObject struct {
+	FileID    int64
+	AccountID int64
+	RemoteID  string
+}
+
+// storedUnderSQL selects the files with bytes in a provider at or below a
+// node. UNION, not UNION ALL, so that a parent cycle can't loop forever.
+const storedUnderSQL = `WITH RECURSIVE tree(id) AS (
+		VALUES(?)
+		UNION
+		SELECT f.id FROM files f JOIN tree ON f.parent_id = tree.id
+	), stored AS (
+		SELECT f.id, f.account_id, f.remote_id FROM tree JOIN files f ON f.id = tree.id
+		 WHERE f.is_dir = 0 AND f.origin = 'managed' AND f.account_id IS NOT NULL AND f.remote_id IS NOT NULL
+	) `
+
+// StoredUnder lists the files uploaded through UniDisk at or below a node, at
+// any depth, that have bytes in a provider.
+func (s *Store) StoredUnder(ctx context.Context, id int64) ([]StoredObject, error) {
+	rows, err := s.db.QueryContext(ctx, storedUnderSQL+`SELECT id, account_id, remote_id FROM stored ORDER BY id`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []StoredObject
+	for rows.Next() {
+		var o StoredObject
+		if err := rows.Scan(&o.FileID, &o.AccountID, &o.RemoteID); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// DeleteFiles removes several nodes at once; ids that are gone are ignored.
+func (s *Store) DeleteFiles(ctx context.Context, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM files WHERE id IN (?`+strings.Repeat(",?", len(ids)-1)+`)`, args...)
+	return err
+}
+
+// DeleteEmptied removes a node and everything below it, unless a file with
+// bytes in a provider is still there: then it changes nothing and returns
+// false. Check and delete are one statement, so an upload finishing at the
+// same moment can't be swept away with the folder.
+func (s *Store) DeleteEmptied(ctx context.Context, id int64) (bool, error) {
+	res, err := s.db.ExecContext(ctx, storedUnderSQL+`DELETE FROM files WHERE id = ? AND NOT EXISTS (SELECT 1 FROM stored)`, id, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // DeleteFile removes a node (cascades to children for folders).
 func (s *Store) DeleteFile(ctx context.Context, id int64) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM files WHERE id = ?`, id)

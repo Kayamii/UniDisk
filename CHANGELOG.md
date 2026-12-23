@@ -6,6 +6,18 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- Deleting a folder now also deletes the files in it from their storage
+  provider. Before, they disappeared from UniDisk but kept using space there.
+- A file that its provider fails to delete stays in UniDisk, with a message, so
+  it can be tried again (`DELETE /api/files/{id}` answers 502). Before, it
+  was forgotten and kept using space. A file already gone from the provider
+  counts as deleted, and files on an account that has been disconnected are
+  only removed from UniDisk.
+- After a deletion UniDisk checks how full the account is, so uploads can use
+  the freed space. Before, a full account could stay "full".
+- When a proxy in front of UniDisk gives up waiting, the app says so.
+
 ## [1.3.0] — 2026-12-23
 
 New files are private to the person who uploads them, and shared on purpose:

@@ -283,7 +283,15 @@ async function request<T>(
   if (res.status === 204) return undefined as T;
 
   const text = await res.text();
-  const data = text ? JSON.parse(text) : undefined;
+  let data;
+  try {
+    data = text ? JSON.parse(text) : undefined;
+  } catch {
+    // Not from UniDisk: a proxy in front of it gave up waiting, say.
+    throw new ApiError(res.status, res.status === 502 || res.status === 504 || res.status === 524
+      ? "The server didn’t answer in time. It may still be working on it, so check again in a moment."
+      : `Unexpected answer from the server (${res.status}).`);
+  }
   if (!res.ok) {
     throw new ApiError(res.status, data?.error ?? `request failed (${res.status})`);
   }

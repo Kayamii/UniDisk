@@ -1,0 +1,225 @@
+package pool
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/unidisk/unidisk/internal/provider"
+	"github.com/unidisk/unidisk/internal/store"
+)
+
+const (
+	deleteBatch       = 25 // files between saving what's been deleted
+	deleteConcurrency = 4  // provider calls at a time
+	deleteTries       = 3  // per file
+	deleteRetryWait   = 500 * time.Millisecond
+	deleteTimeout     = 30 * time.Second // per try
+	// Providers answer "too many requests" to bursts; that takes longer to
+	// pass than a glitch.
+	deleteLimitedTries   = 5
+	deleteLimitedMaxWait = time.Minute
+	// deleteMaxFailures is how many files in a row may fail on one account
+	// before the rest of its files are left for another attempt.
+	deleteMaxFailures = 10
+)
+
+// ErrDeleting is returned for a node that is already being deleted.
+var ErrDeleting = errors.New("this item is already being deleted")
+
+// DeleteError says that some files couldn't be deleted from their provider.
+// They, and the folders they're in, are still in UniDisk.
+type DeleteError struct {
+	Failed, Total int
+}
+
+func (e *DeleteError) Error() string {
+	return fmt.Sprintf("%d of %d files could not be deleted from their provider", e.Failed, e.Total)
+}
+
+// Delete removes a file, or a folder with everything in it, from the
+// providers and then from UniDisk. A file whose provider won't delete it
+// stays in UniDisk, so it isn't forgotten while it still takes up space; the
+// rest is deleted and a *DeleteError returned. Discovered nodes are refused:
+// UniDisk never deletes provider content it did not create.
+func (s *Service) Delete(ctx context.Context, fileID int64) error {
+	f, err := s.store.FileByID(ctx, fileID)
+	if err != nil {
+		return err
+	}
+	if f.Discovered() {
+		return ErrReadOnly
+	}
+	// Finish what was started even if the client stops waiting.
+	ctx = context.WithoutCancel(ctx)
+	if _, busy := s.deleting.LoadOrStore(fileID, true); busy {
+		return ErrDeleting
+	}
+	defer s.deleting.Delete(fileID)
+	run := deletion{Service: s, failures: map[int64]int{}, used: map[int64]access{}}
+	defer run.refreshUsage()
+	total := 0
+	for {
+		// Listed again after each round, for files added meanwhile.
+		objects, err := s.store.StoredUnder(ctx, fileID)
+		if err != nil {
+			return err
+		}
+		if len(objects) == 0 {
+			done, err := s.store.DeleteEmptied(ctx, fileID)
+			if done || err != nil {
+				return err
+			}
+			// Either a file was added just now, or the node is gone.
+			if _, err := s.store.FileByID(ctx, fileID); err != nil {
+				return err
+			}
+			continue
+		}
+		total += len(objects)
+		failed := 0
+		for len(objects) > 0 {
+			batch := objects[:min(deleteBatch, len(objects))]
+			objects = objects[len(batch):]
+			deleted := run.batch(ctx, batch)
+			failed += len(batch) - len(deleted)
+			if !f.IsDir && failed == 0 {
+				return s.store.DeleteFile(ctx, fileID)
+			}
+			if err := s.store.DeleteFiles(ctx, deleted); err != nil {
+				return err
+			}
+		}
+		if failed > 0 {
+			return &DeleteError{Failed: failed, Total: total}
+		}
+	}
+}
+
+// deletion is one Delete call.
+type deletion struct {
+	*Service
+	failures map[int64]int    // per account: files that failed in a row
+	used     map[int64]access // accounts something was deleted from
+}
+
+// access is what it takes to delete from an account.
+type access struct {
+	account *store.Account
+	p       provider.Provider
+	creds   map[string]string
+	gone    bool // the account was disconnected; there's nothing to delete with
+}
+
+// refreshUsage reads in the background how full the accounts are now, so
+// uploads can use the space that was freed. Accounts whose usage is counted
+// from the files need no reading.
+func (d *deletion) refreshUsage() {
+	go func() {
+		for _, a := range d.used {
+			if _, counted := a.p.(provider.FileCountedUsage); counted {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			d.Service.refreshUsage(ctx, a.account, a.p, a.creds)
+			cancel()
+		}
+	}()
+}
+
+// batch deletes objects from their providers and returns the ids of the
+// files whose bytes are gone.
+func (d *deletion) batch(ctx context.Context, objects []store.StoredObject) []int64 {
+	// Per batch, so that tokens are renewed during a long deletion.
+	accounts := map[int64]access{}
+	for _, o := range objects {
+		if _, ok := accounts[o.AccountID]; ok || d.failures[o.AccountID] >= deleteMaxFailures {
+			continue
+		}
+		var a access
+		var err error
+		if a.account, err = d.store.AccountByID(ctx, o.AccountID); err == nil {
+			a.p, a.creds, err = d.providerFor(ctx, a.account)
+		}
+		a.gone = errors.Is(err, store.ErrNotFound)
+		if err != nil && !a.gone {
+			log.Printf("delete: account %d can't be used: %v", o.AccountID, err)
+			d.failures[o.AccountID] = deleteMaxFailures
+			continue
+		}
+		accounts[o.AccountID] = a
+	}
+
+	var (
+		mu      sync.Mutex
+		wg      sync.WaitGroup
+		deleted []int64
+		slots   = make(chan struct{}, deleteConcurrency)
+	)
+	for _, o := range objects {
+		slots <- struct{}{}
+		mu.Lock()
+		skip := d.failures[o.AccountID] >= deleteMaxFailures
+		mu.Unlock()
+		if skip {
+			<-slots
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			var err error
+			a := accounts[o.AccountID]
+			if !a.gone {
+				err = deleteObject(ctx, a.p, a.creds, o.RemoteID)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				log.Printf("delete: file %d on account %d: %v", o.FileID, o.AccountID, err)
+				d.failures[o.AccountID]++
+				return
+			}
+			d.failures[o.AccountID] = 0
+			if !a.gone {
+				d.used[o.AccountID] = a
+			}
+			deleted = append(deleted, o.FileID)
+		}()
+	}
+	wg.Wait()
+	return deleted
+}
+
+// deleteObject deletes one object. It tries again after a failure, more
+// patiently when the provider asks to slow down, and not at all when the
+// provider refuses (no permission, say).
+func deleteObject(ctx context.Context, p provider.Provider, creds map[string]string, remoteID string) error {
+	for try := 1; ; try++ {
+		tryCtx, cancel := context.WithTimeout(ctx, deleteTimeout)
+		err := p.Delete(tryCtx, creds, remoteID)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		tries, wait := deleteTries, deleteRetryWait<<(try-1)
+		var se *provider.StatusError
+		if errors.As(err, &se) {
+			switch {
+			case se.Code == http.StatusTooManyRequests:
+				tries = deleteLimitedTries
+				wait = max(provider.ChunkBackoff(try), min(se.RetryAfter, deleteLimitedMaxWait))
+			case se.Code/100 == 4 && se.Code != http.StatusRequestTimeout:
+				return err
+			}
+		}
+		if try >= tries {
+			return err
+		}
+		time.Sleep(wait)
+	}
+}

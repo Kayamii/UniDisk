@@ -350,19 +350,21 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     const ok = await confirm({
       title: `Delete "${node.name}"?`,
       description: node.is_dir
-        ? "This deletes the folder and everything inside it."
+        ? "This deletes the folder and everything inside it, also from the storage provider."
         : "This removes the file from its provider.",
       confirmLabel: "Delete",
       destructive: true,
     });
     if (!ok) return;
+    // A big folder takes a while: every file is deleted from its provider.
+    const id = toast.loading(`Deleting ${node.name}…`);
     try {
       await api.deleteFile(node.id);
-      toast.success("Deleted");
-      refresh();
+      toast.success(`Deleted ${node.name}`, { id });
     } catch (e) {
-      toast.error(e instanceof ApiError ? e.message : "Delete failed");
+      toast.error(`Couldn’t delete ${node.name}`, { id, description: e instanceof ApiError ? e.message : undefined });
     }
+    latestRefresh.current(); // also after a failure: part of a folder may be gone
   }
 
   const canUpload = can("files.upload");

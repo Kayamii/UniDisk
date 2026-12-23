@@ -137,8 +137,7 @@ func (p *Provider) rpc(ctx context.Context, c *http.Client, path string, arg any
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		msg, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("dropbox %s: %s: %s", path, resp.Status, string(msg))
+		return fmt.Errorf("dropbox %s: %w", path, provider.ResponseError(resp))
 	}
 	if out == nil {
 		return nil
@@ -401,7 +400,11 @@ func (p *Provider) Delete(ctx context.Context, creds map[string]string, remoteID
 	if err != nil {
 		return err
 	}
-	return p.rpc(ctx, c, "/2/files/delete_v2", map[string]string{"path": remoteID}, nil)
+	err = p.rpc(ctx, c, "/2/files/delete_v2", map[string]string{"path": remoteID}, nil)
+	if err != nil && strings.Contains(err.Error(), "path_lookup/not_found") {
+		return nil // already gone
+	}
+	return err
 }
 
 // ListFolder lists the direct children of a folder ("" = the Dropbox root;
