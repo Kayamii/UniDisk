@@ -34,6 +34,10 @@ type Fake struct {
 	// is returned from that call instead of a page.
 	ListHook func(folderID, pageToken string) error
 
+	// DeleteHook, if set, runs before every Delete call; a non-nil error is
+	// returned from that call and the object stays.
+	DeleteHook func(remoteID string) error
+
 	listCalls int
 	uploads   []string
 	deletes   []string
@@ -210,6 +214,14 @@ func (f *Fake) Download(_ context.Context, _ map[string]string, remoteID string)
 }
 
 func (f *Fake) Delete(_ context.Context, _ map[string]string, remoteID string) error {
+	f.mu.Lock()
+	hook := f.DeleteHook
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(remoteID); err != nil {
+			return err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deletes = append(f.deletes, remoteID)

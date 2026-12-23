@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -137,6 +138,11 @@ func (p *Provider) Delete(ctx context.Context, creds map[string]string, remoteID
 		return err
 	}
 	_, err = client.DeleteObject(ctx, &awss3.DeleteObjectInput{Bucket: &bucket, Key: &remoteID})
+	// S3 itself reports success for a missing key; some compatible stores don't.
+	var apiErr interface{ ErrorCode() string }
+	if errors.As(err, &apiErr) && apiErr.ErrorCode() == "NoSuchKey" {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("delete from s3: %w", err)
 	}

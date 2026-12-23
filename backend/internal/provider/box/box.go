@@ -443,6 +443,9 @@ func (p *Provider) Delete(ctx context.Context, creds map[string]string, remoteID
 		return fmt.Errorf("delete from box: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil // already gone
+	}
 	if resp.StatusCode/100 != 2 {
 		msg, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("delete from box: %s: %s", resp.Status, string(msg))

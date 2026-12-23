@@ -141,6 +141,53 @@ func (s *Store) RenameFile(ctx context.Context, id int64, name string) error {
 	return affected(res, err)
 }
 
+// StoredObject is a file uploaded through UniDisk and where its bytes are.
+type StoredObject struct {
+	FileID    int64
+	AccountID int64
+	RemoteID  string
+}
+
+// StoredUnder lists the files uploaded through UniDisk at or below a node, at
+// any depth, that have bytes in a provider.
+func (s *Store) StoredUnder(ctx context.Context, id int64) ([]StoredObject, error) {
+	rows, err := s.db.QueryContext(ctx, `WITH RECURSIVE tree(id) AS (
+			VALUES(?)
+			UNION ALL
+			SELECT f.id FROM files f JOIN tree ON f.parent_id = tree.id
+		)
+		SELECT f.id, f.account_id, f.remote_id FROM tree JOIN files f ON f.id = tree.id
+		 WHERE f.is_dir = 0 AND f.origin = 'managed' AND f.account_id IS NOT NULL AND f.remote_id IS NOT NULL
+		 ORDER BY f.id`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []StoredObject
+	for rows.Next() {
+		var o StoredObject
+		if err := rows.Scan(&o.FileID, &o.AccountID, &o.RemoteID); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// DeleteFiles removes several nodes at once; ids that are gone are ignored.
+func (s *Store) DeleteFiles(ctx context.Context, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM files WHERE id IN (?`+strings.Repeat(",?", len(ids)-1)+`)`, args...)
+	return err
+}
+
 // DeleteFile removes a node (cascades to children for folders).
 func (s *Store) DeleteFile(ctx context.Context, id int64) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM files WHERE id = ?`, id)

@@ -401,7 +401,11 @@ func (p *Provider) Delete(ctx context.Context, creds map[string]string, remoteID
 	if err != nil {
 		return err
 	}
-	return p.rpc(ctx, c, "/2/files/delete_v2", map[string]string{"path": remoteID}, nil)
+	err = p.rpc(ctx, c, "/2/files/delete_v2", map[string]string{"path": remoteID}, nil)
+	if err != nil && strings.Contains(err.Error(), "path_lookup/not_found") {
+		return nil // already gone
+	}
+	return err
 }
 
 // ListFolder lists the direct children of a folder ("" = the Dropbox root;

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -187,6 +188,10 @@ func (p *Provider) Delete(ctx context.Context, creds map[string]string, remoteID
 		return err
 	}
 	if err := svc.Files.Delete(remoteID).Context(ctx).Do(); err != nil {
+		var apiErr *googleapi.Error
+		if errors.As(err, &apiErr) && apiErr.Code == http.StatusNotFound {
+			return nil // already gone
+		}
 		return fmt.Errorf("delete from google drive: %w", err)
 	}
 	return nil

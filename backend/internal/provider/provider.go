@@ -70,7 +70,8 @@ type Provider interface {
 	// closes it.
 	Download(ctx context.Context, creds map[string]string, remoteID string) (io.ReadCloser, error)
 
-	// Delete removes the remote object.
+	// Delete removes the remote object. One that no longer exists is not an
+	// error: the caller wants it gone.
 	Delete(ctx context.Context, creds map[string]string, remoteID string) error
 }
 

@@ -231,30 +231,6 @@ func (s *Service) Download(ctx context.Context, fileID int64) (*store.File, io.R
 	return f, rc, nil
 }
 
-// Delete removes a file's metadata and its bytes from the provider. Folders
-// are deleted metadata-only (their children cascade); the MVP does not yet
-// recurse into provider deletes for folder contents. Discovered nodes are
-// refused: UniDisk never deletes provider content it did not create.
-func (s *Service) Delete(ctx context.Context, fileID int64) error {
-	f, err := s.store.FileByID(ctx, fileID)
-	if err != nil {
-		return err
-	}
-	if f.Discovered() {
-		return ErrReadOnly
-	}
-	if !f.IsDir && f.AccountID != nil && f.RemoteID != nil {
-		if acct, err := s.store.AccountByID(ctx, *f.AccountID); err == nil {
-			if p, creds, err := s.providerFor(ctx, acct); err == nil {
-				// Best-effort: a provider-side failure shouldn't strand the
-				// metadata, but we surface it if the metadata delete also fails.
-				_ = p.Delete(ctx, creds, *f.RemoteID)
-			}
-		}
-	}
-	return s.store.DeleteFile(ctx, fileID)
-}
-
 func (s *Service) refreshUsage(ctx context.Context, a *store.Account, p provider.Provider, creds map[string]string) {
 	u, err := p.Usage(ctx, creds)
 	if err != nil {

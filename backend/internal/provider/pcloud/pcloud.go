@@ -246,7 +246,7 @@ func (p *Provider) Delete(ctx context.Context, creds map[string]string, remoteID
 	if err := p.call(ctx, creds, "deletefile", params, &resp); err != nil {
 		return fmt.Errorf("delete from pcloud: %w", err)
 	}
-	if resp.Result != 0 {
+	if resp.Result != 0 && resp.Result != 2009 { // 2009: "File not found.", already gone
 		return fmt.Errorf("delete from pcloud failed: %s", resp.Error)
 	}
 	return nil
