@@ -62,9 +62,11 @@ export function UploadsProvider({ children }: { children: ReactNode }) {
       else if (done > 1) toast.success(`Uploaded ${done} files`);
       if (failed.length === 1) toast.error(`Couldn’t upload ${failed[0].name}`, { description: failed[0].why });
       else if (failed.length > 1) {
-        const names = failed.slice(0, 3).map((x) => x.name).join(", ");
+        // One reason for all, or each file with its own.
+        const same = failed.every((x) => x.why === failed[0].why);
+        const names = failed.slice(0, 3).map((x) => (same ? x.name : `${x.name} (${x.why})`)).join(", ");
         toast.error(`Couldn’t upload ${failed.length} files`, {
-          description: `${names}${failed.length > 3 ? ` and ${failed.length - 3} more` : ""}: ${failed[0].why}`,
+          description: `${names}${failed.length > 3 ? ` and ${failed.length - 3} more` : ""}${same ? `: ${failed[0].why}` : ""}`,
         });
       }
     });

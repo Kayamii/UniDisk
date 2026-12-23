@@ -40,7 +40,8 @@ test.describe("indexed content in the file manager", () => {
 
     await accountRow.getByRole("button", { name: new RegExp(`^${INDEXED}`) }).click();
     await expect(page.getByText(/Indexed from Google Drive \(Google Drive · personal\) · read-only in UniDisk/)).toBeVisible();
-    await expect(page.getByRole("button", { name: "Upload" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Camera Uploads", exact: true })).toBeVisible(); // the list is in
+    await expect(page.getByRole("button", { name: "Upload", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "New folder" })).toHaveCount(0);
 
     await page.getByRole("button", { name: "Taxes", exact: true }).click();

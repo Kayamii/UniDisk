@@ -17,7 +17,8 @@ All notable changes to UniDisk are documented here. The format is based on
 - Uploads continue while you move around the app, and past a file that
   fails; what couldn't be uploaded is listed at the end.
 - An item's owner sees every public link to it, also those made by people
-  it's shared with, and can remove them (`GET /api/presigned?file_id=`).
+  it's shared with, and can remove them (`GET /api/presigned?file_id=`;
+  needs `files.download`, like all public links).
 - Admins see everyone's files with their owners, or just their own, and
   choose under Storage Pool what new files start as.
 - Listings and search say what the caller can do with each item (`access`,

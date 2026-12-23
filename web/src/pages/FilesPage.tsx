@@ -11,7 +11,7 @@ import {
 } from "@/lib/api";
 import { formatAgo, providerTitle } from "@/lib/providers";
 import { useAuth } from "@/lib/auth";
-import { useUploads, type UploadProgress } from "@/lib/uploads";
+import { useUploads } from "@/lib/uploads";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { usePrompt } from "@/components/PromptDialog";
 import { NewItemDialog, type NewItem } from "@/components/NewItemDialog";
@@ -21,8 +21,6 @@ import { fileIcon } from "@/lib/fileIcon";
 import { formatBytes, cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Progress } from "@/components/ui/progress";
-import { Card, CardContent } from "@/components/ui/card";
 import { Segmented } from "@/components/ui/segmented";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -211,7 +209,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   }
 
   // Uploads run above this page (see UploadsProvider); show what they added.
-  const { current: uploading, waiting, finished, upload } = useUploads();
+  const { finished, upload } = useUploads();
   const seenFinished = useRef(finished);
   const latestRefresh = useRef(refresh);
   latestRefresh.current = refresh;
@@ -577,8 +575,6 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
 
       {error && <p className="text-sm text-destructive">{error}</p>}
 
-      {uploading && <UploadCard upload={uploading} waiting={waiting} />}
-
       {/* Content */}
       {loadedFolder !== place && !searching ? (
         <LoadingState view={view} />
@@ -747,37 +743,6 @@ function SharedMark() {
   );
 }
 
-/** UploadCard shows the file being sent, and how many wait behind it. */
-function UploadCard({ upload: u, waiting }: { upload: UploadProgress; waiting: number }) {
-  const pct = u.total > 0 ? (u.loaded / u.total) * 100 : 0;
-  // Nothing reported yet (an empty file never reports any).
-  const starting = u.loaded === 0;
-  return (
-    <Card className="animate-row-in">
-      <CardContent className="space-y-2 p-4">
-        <div className="flex items-center justify-between gap-3 text-sm">
-          <span className="truncate font-medium">{u.name}</span>
-          <span className="shrink-0 tabular-nums text-muted-foreground">
-            {starting
-              ? u.total > 0 ? "Starting…" : "Uploading…"
-              : `${Math.round(pct)}% · ${formatBytes(u.bps)}/s`}
-          </span>
-        </div>
-        <Progress
-          value={pct}
-          indeterminate={starting}
-          indicatorClassName="bg-brand"
-          aria-label={`Uploading ${u.name}`}
-        />
-        <p className="text-xs tabular-nums text-muted-foreground">
-          {formatBytes(u.loaded)} of {formatBytes(u.total)}
-          {waiting > 0 && ` · ${waiting} more ${waiting === 1 ? "file" : "files"} waiting`}
-        </p>
-      </CardContent>
-    </Card>
-  );
-}
-
 /**
  * FolderAccess says, inside a folder, what sharing means there: who can open
  * what's in it, or what someone it's shared with can do.
@@ -816,9 +781,7 @@ function FolderAccess({ folder }: { folder: Crumb }) {
       text = `Open to ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}.${added}`;
     } else {
       Icon = Lock;
-      text = !access.owner ? "Only admins can open this."
-        : others ? "Not shared with anyone else."
-        : "Private: only you and admins can open what’s here.";
+      text = "This folder isn’t shared. Things inside can still be shared one by one.";
     }
     if (others) text = `Belongs to ${access.owner}. ${text}`;
   }

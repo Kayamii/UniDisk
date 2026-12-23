@@ -193,6 +193,8 @@ export interface PresignedURL {
   url: string;
   /** Email of who made it, in lists. */
   created_by?: string;
+  /** False while whoever made it can't open the file themselves. */
+  working: boolean;
 }
 
 export interface PoolStats {
@@ -434,11 +436,21 @@ export const api = {
         onProgress({ loaded: e.loaded, total: e.total, bps: e.loaded / seconds });
       };
       xhr.onload = () => {
-        const data = xhr.responseText ? JSON.parse(xhr.responseText) : undefined;
+        let data;
+        try {
+          data = JSON.parse(xhr.responseText);
+        } catch {
+          // Not from UniDisk: a proxy's own error page, say.
+          reject(new ApiError(xhr.status, xhr.status === 413
+            ? "the file is larger than a proxy in front of UniDisk allows"
+            : `upload failed (${xhr.status})`));
+          return;
+        }
         if (xhr.status >= 200 && xhr.status < 300) resolve(data as FileNode);
         else reject(new ApiError(xhr.status, data?.error ?? "upload failed"));
       };
       xhr.onerror = () => reject(new ApiError(0, "network error during upload"));
+      xhr.onabort = () => reject(new ApiError(0, "upload interrupted"));
       xhr.send(file);
     });
   },

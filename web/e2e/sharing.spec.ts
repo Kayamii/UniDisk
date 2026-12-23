@@ -159,6 +159,40 @@ test("the share dialog never looks more private than the item is", async ({ page
   await expect(level).toHaveText("Can view");
 });
 
+test("a share made on an item stays visible and removable under a shared folder", async ({ page }) => {
+  await signIn(page);
+  await item(page, "Projects Shared").click(); // the Uploader role can edit it
+  await page.getByRole("button", { name: "New folder" }).click();
+  await page.getByLabel("Folder name").fill("Inner");
+  await page.getByRole("button", { name: "Create folder" }).click();
+  await page.locator("input[type=file]").setInputFiles([file("plan.txt")]);
+  await openShare(page, "plan.txt");
+  const dialog = page.getByRole("dialog");
+  // Editing the folder means being able to change this file too.
+  const role = dialog.getByRole("listitem").filter({ hasText: "Uploader" });
+  await expect(role).toContainText("Can edit");
+  await expect(role.getByRole("button")).toHaveCount(0);
+  await page.getByRole("combobox", { name: "Share with people or roles" }).fill("maya");
+  await page.getByRole("option", { name: MAYA }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Done" }).click();
+
+  // Now the folder is shared with maya as well: the file's own share remains.
+  await page.getByRole("link", { name: "Files" }).click();
+  await openShare(page, "Projects");
+  await page.getByRole("combobox", { name: "Share with people or roles" }).fill("maya");
+  await page.getByRole("option", { name: MAYA }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Done" }).click();
+  await item(page, "Projects Shared").click();
+  await openShare(page, "plan.txt");
+  const maya = dialog.getByRole("listitem").filter({ hasText: MAYA });
+  await expect(maya).toContainText("Shared here, and through the folder “Projects”");
+  await maya.getByRole("button", { name: `Remove the share made here for ${MAYA}` }).click();
+  await expect(maya).toContainText("Through the folder “Projects”");
+  await expect(maya.getByRole("button")).toHaveCount(0);
+});
+
 test("quick changes in a row are all saved", async ({ page }) => {
   await signIn(page);
   await openShare(page, "Documents");
@@ -244,6 +278,23 @@ test("an owner sees and removes links others made to their file", async ({ page 
   await expect(page.getByText(`made by ${DEVBOT}`)).toBeVisible();
   await page.getByRole("button", { name: "Remove this link" }).click();
   await expect(page.getByText(/made by/)).toHaveCount(0);
+});
+
+test("a link that stopped with its maker’s access is still shown to the owner", async ({ page }) => {
+  await signIn(page, MAYA);
+  await menu(page, "quarterly-report.pdf").click();
+  await page.getByRole("menuitem", { name: "Public link" }).click();
+  await page.getByRole("button", { name: "Create link" }).click();
+  await expect(page.getByText(/Works until/)).toBeVisible();
+  await page.getByRole("button", { name: "Done" }).click();
+
+  await switchUser(page, "admin@unidisk.local");
+  await page.getByRole("link", { name: "Files" }).click();
+  await openShare(page, "quarterly-report.pdf");
+  await expect(page.getByText(`made by ${MAYA}`)).toBeVisible();
+  await expect(page.getByText(/^Not working/)).toHaveCount(0);
+  await page.getByRole("button", { name: `Stop sharing with ${MAYA}` }).click();
+  await expect(page.getByText(/^Not working/)).toBeVisible(); // without reopening
 });
 
 test("the admin chooses what new files start as", async ({ page }) => {

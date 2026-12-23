@@ -374,7 +374,8 @@ From a file's menu → **Share** (**Public link** for a file shared with you),
 choose how long it works and get a public URL like
 `https://your-unidisk/s/<token>` that anyone can download from — no login. The
 same dialog lists the file's active links and removes them; the file's owner
-also sees and can remove links made by people it's shared with. Also available
+also sees and can remove links made by people it's shared with. All of this
+needs `files.download`. Also available
 via `POST /api/presigned`.
 
 ---
@@ -399,7 +400,7 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `GET` | `/api/files/shared-by-me` | Your items that are shared, with their entries (paged the same way) |
 | `GET` | `/api/directory?q=<email>` | Users (searches of 2+ characters, at most 10) and roles to share with; signed-in sessions only, not API keys |
 | `POST` | `/api/presigned` | Create a public share link |
-| `GET` | `/api/presigned?file_id=<id>` | A file's public links: all of them for its owner, otherwise your own. Without `file_id`, all links you made |
+| `GET` | `/api/presigned?file_id=<id>` | A file's public links: all of them for its owner (`working` is false while whoever made one can't open the file), otherwise your own. Without `file_id`, all links you made |
 | `DELETE` | `/api/presigned/{id}` | Remove a link you made, or any link to a file you own |
 | `GET` | `/api/stats` | Pool capacity overview |
 | `POST` | `/api/accounts/{id}/scan` | Index an account's existing content (`202`; `200` if one is already running) |

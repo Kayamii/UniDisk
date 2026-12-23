@@ -33,6 +33,8 @@ export function ShareDialog({
   const { can } = useAuth();
   const manage = file.access === "full" && can("files.upload");
   const link = can("files.download") && isDownloadable(file);
+  // Whether a link works depends on who its maker is shared with.
+  const [changes, setChanges] = useState(0);
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent
@@ -51,8 +53,8 @@ export function ShareDialog({
           )}
         </DialogHeader>
         <div className="min-w-0 space-y-6">
-          {manage && <People file={file} onChanged={onChanged} />}
-          {link && <PublicLinks file={file} />}
+          {manage && <People file={file} onChanged={() => { setChanges((n) => n + 1); onChanged(); }} />}
+          {link && <PublicLinks file={file} changes={changes} />}
         </div>
         <DialogFooter>
           <Button onClick={onClose}>Done</Button>
@@ -78,6 +80,7 @@ function People({ file, onChanged }: { file: FileNode; onChanged: () => void }) 
   // earlier one is still on its way.
   const queue = useRef<Promise<void>>(Promise.resolve());
   const pending = useRef(0);
+  const failed = useRef(false);
 
   const load = useCallback(async () => {
     try {
@@ -102,15 +105,16 @@ function People({ file, onChanged }: { file: FileNode; onChanged: () => void }) 
     setStatus("saving");
     pending.current += 1;
     queue.current = queue.current.then(async () => {
-      let ok = true;
       try {
         await (permission ? api.share(file.id, who, permission) : api.unshare(file.id, who));
       } catch (e) {
-        ok = false;
+        failed.current = true;
         toast.error(message(e, "Could not save the change"));
       }
       pending.current -= 1;
       if (pending.current > 0) return;
+      const ok = !failed.current; // of every change in this run
+      failed.current = false;
       onChanged();
       await load(); // what's really stored, also after a failure
       if (pending.current === 0) setStatus(ok ? "saved" : null);
@@ -134,8 +138,8 @@ function People({ file, onChanged }: { file: FileNode; onChanged: () => void }) 
     );
   }
 
-  // "Edit" is about what's inside a folder; files and indexed content only
-  // have "view".
+  // "Edit" is given on folders, and covers what's inside; files and indexed
+  // content are themselves only shared to view.
   const canGiveEdit = file.is_dir && !isDiscovered(file);
   const allowed: Level[] = canGiveEdit ? LEVELS : ["none", "view"];
   const cap = (l: Level): Level => (canGiveEdit || l === "none" ? l : "view");
@@ -147,19 +151,24 @@ function People({ file, onChanged }: { file: FileNode; onChanged: () => void }) 
 
   // What someone gets through a folder above can't be taken away here, so
   // that's the least a row shows and offers. Whatever everyone can do,
-  // each person can too.
-  const fromFolder = (who: Principal) => cap(levelOf(access.inherited, who));
+  // each person can too. The item's own share is always shown and removable,
+  // also when a folder gives as much: it stays when the folder's share goes.
+  const fromFolder = (who: Principal) => {
+    const l = levelOf(access.inherited, who);
+    return isDiscovered(file) ? cap(l) : l;
+  };
   const everyone = higher(fromFolder(EVERYONE), cap(levelOf(access.entries, EVERYONE)));
   const row = (who: Principal, atLeast: Level) => {
     const inherited = fromFolder(who);
     const least = higher(inherited, atLeast);
     const source = inherited !== "none"
-      && access.inherited.find((e) => samePrincipal(e, who) && cap(e.permission) === inherited)?.folder_name;
+      && access.inherited.find((e) => samePrincipal(e, who) && (e.permission === inherited || isDiscovered(file)))?.folder_name;
+    const own = access.entries.some((e) => samePrincipal(e, who));
     return {
-      inherited,
+      inherited, own,
       value: higher(least, cap(levelOf(access.entries, who))),
-      options: allowed.slice(allowed.indexOf(least)),
-      hint: source ? `Through the folder “${source}”` : undefined,
+      options: [least, ...allowed.filter((l) => LEVELS.indexOf(l) > LEVELS.indexOf(least))],
+      hint: !source ? undefined : own ? `Shared here, and through the folder “${source}”` : `Through the folder “${source}”`,
     };
   };
   const all = row(EVERYONE, "none");
@@ -200,15 +209,7 @@ function People({ file, onChanged }: { file: FileNode; onChanged: () => void }) 
                 options={r.options.filter((o) => o !== "none")}
                 onChange={(v) => change(p, v === r.inherited || v === "none" ? null : v)}
               />
-              {r.inherited === "none" && (
-                <Button
-                  variant="ghost" size="icon" className="h-10 w-10 sm:h-8 sm:w-8"
-                  aria-label={`Stop sharing with ${p.name}`} title="Stop sharing"
-                  onClick={() => change(p, null)}
-                >
-                  <X className="h-4 w-4" />
-                </Button>
-              )}
+              {r.own && <StopButton who={p.name} here={r.inherited !== "none"} onClick={() => change(p, null)} />}
             </Row>
           );
         })}
@@ -227,11 +228,17 @@ function People({ file, onChanged }: { file: FileNode; onChanged: () => void }) 
             options={all.options}
             onChange={(v) => change(EVERYONE, v === all.inherited || v === "none" ? null : v)}
           />
+          {all.own && all.inherited !== "none" && (
+            <StopButton who="everyone" here onClick={() => change(EVERYONE, null)} />
+          )}
         </Row>
       </ul>
 
       <div className="space-y-1 text-xs text-muted-foreground">
         {owner && <p>Admins can always open it.</p>}
+        {people.some((p) => p.principal_kind === "user") && people.some((p) => p.principal_kind === "role") && (
+          <p>Someone listed here can also have access through their role.</p>
+        )}
         {canGiveEdit && (
           <p>
             Sharing a folder shares everything inside it. “Can edit” lets people add, rename and
@@ -240,6 +247,20 @@ function People({ file, onChanged }: { file: FileNode; onChanged: () => void }) 
         )}
       </div>
     </div>
+  );
+}
+
+/** Removes the item's own share; `here` when a folder above still gives access. */
+function StopButton({ who, here, onClick }: { who: string; here: boolean; onClick: () => void }) {
+  return (
+    <Button
+      variant="ghost" size="icon" className="h-10 w-10 sm:h-8 sm:w-8"
+      aria-label={here ? `Remove the share made here for ${who}` : `Stop sharing with ${who}`}
+      title={here ? "Remove the share made here" : "Stop sharing"}
+      onClick={onClick}
+    >
+      <X className="h-4 w-4" />
+    </Button>
   );
 }
 
@@ -283,7 +304,7 @@ const LIFETIMES = [
 ];
 
 /** PublicLinks makes and removes links that work without an account. */
-function PublicLinks({ file }: { file: FileNode }) {
+function PublicLinks({ file, changes }: { file: FileNode; changes: number }) {
   const { user } = useAuth();
   const [links, setLinks] = useState<PresignedURL[]>([]);
   const [loaded, setLoaded] = useState<"loading" | "yes" | "failed">("loading");
@@ -291,18 +312,23 @@ function PublicLinks({ file }: { file: FileNode }) {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState<number | null>(null);
 
+  const removed = useRef(new Set<number>());
+
   const load = useCallback(() => {
-    setLoaded("loading");
+    let stale = false;
     api.presigned(file.id)
       .then((all) => {
-        const working = all.filter((l) => !l.expires_at || Date.parse(l.expires_at) > Date.now());
+        if (stale) return;
+        const current = all.filter((l) => !removed.current.has(l.id)
+          && (!l.expires_at || Date.parse(l.expires_at) > Date.now()));
         // One made while the list was loading may not be in it.
-        setLinks((made) => [...made.filter((m) => !working.some((l) => l.id === m.id)), ...working]);
+        setLinks((made) => [...made.filter((m) => !current.some((l) => l.id === m.id)), ...current]);
         setLoaded("yes");
       })
-      .catch(() => setLoaded("failed"));
+      .catch(() => { if (!stale) setLoaded("failed"); });
+    return () => { stale = true; };
   }, [file.id]);
-  useEffect(load, [load]);
+  useEffect(() => load(), [load, changes]);
 
   async function copy(l: PresignedURL) {
     try {
@@ -332,6 +358,7 @@ function PublicLinks({ file }: { file: FileNode }) {
     setBusy(true);
     try {
       await api.deletePresigned(l.id);
+      removed.current.add(l.id);
       setLinks((all) => all.filter((x) => x.id !== l.id));
     } catch (e) {
       toast.error(message(e, "Could not remove the link"));
@@ -350,7 +377,7 @@ function PublicLinks({ file }: { file: FileNode }) {
       {loaded === "failed" && (
         <div className="flex items-center justify-between gap-3">
           <p className="text-sm text-destructive">Couldn’t load the links that already exist.</p>
-          <Button variant="outline" size="sm" onClick={load}>Try again</Button>
+          <Button variant="outline" size="sm" onClick={() => { setLoaded("loading"); load(); }}>Try again</Button>
         </div>
       )}
       {links.map((l) => (
@@ -358,15 +385,18 @@ function PublicLinks({ file }: { file: FileNode }) {
           <span className="min-w-0 flex-1">
             <span className="block select-all truncate font-mono text-xs" title={l.url}>{l.url}</span>
             <span className="block text-xs text-muted-foreground">
-              {l.expires_at ? `Works until ${new Date(l.expires_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : "Never expires"}
+              {!l.working ? "Not working: whoever made it can’t open the file now"
+                : l.expires_at ? `Works until ${new Date(l.expires_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : "Never expires"}
               {l.downloads > 0 && ` · ${l.downloads} ${l.downloads === 1 ? "download" : "downloads"}`}
               {l.created_by && l.created_by !== user?.email && ` · made by ${l.created_by}`}
             </span>
           </span>
-          <Button variant="ghost" size="sm" className="h-10 sm:h-8" onClick={() => copy(l)}>
-            {copied === l.id ? <Check /> : <Copy />}
-            {copied === l.id ? "Copied" : "Copy"}
-          </Button>
+          {l.working && (
+            <Button variant="ghost" size="sm" className="h-10 sm:h-8" onClick={() => copy(l)}>
+              {copied === l.id ? <Check /> : <Copy />}
+              {copied === l.id ? "Copied" : "Copy"}
+            </Button>
+          )}
           <Button variant="ghost" size="icon" className="h-10 w-10 sm:h-8 sm:w-8" disabled={busy}
             aria-label="Remove this link" title="Remove this link" onClick={() => remove(l)}>
             <X className="h-4 w-4" />

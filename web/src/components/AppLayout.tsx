@@ -7,6 +7,7 @@ import type { Privilege } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/Logo";
 import { DemoBanner } from "@/components/DemoBanner";
+import { UploadCard } from "@/components/UploadCard";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 
 // Each nav item is shown only if the user holds its required privilege.
@@ -216,7 +217,10 @@ export function AppLayout({ children }: { children: ReactNode }) {
 
         <main className="flex flex-1 flex-col overflow-y-auto">
           <DemoBanner />
-          <div className="animate-page-in mx-auto w-full max-w-5xl px-4 py-6 sm:px-8 sm:py-8">{children}</div>
+          <div className="animate-page-in mx-auto w-full max-w-5xl px-4 py-6 sm:px-8 sm:py-8">
+            <UploadCard />
+            {children}
+          </div>
         </main>
       </div>
     </div>

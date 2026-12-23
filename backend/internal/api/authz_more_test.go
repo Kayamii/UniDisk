@@ -193,6 +193,7 @@ func TestOwnersManageAllLinksToTheirFiles(t *testing.T) {
 	type link struct {
 		ID        int64  `json:"id"`
 		CreatedBy string `json:"created_by"`
+		Working   bool   `json:"working"`
 	}
 	create := func(actor string) int64 {
 		t.Helper()
@@ -222,6 +223,14 @@ func TestOwnersManageAllLinksToTheirFiles(t *testing.T) {
 	}
 	if rec := e.as("owner", http.MethodGet, "/api/presigned?file_id=x", nil, nil); rec.Code != http.StatusBadRequest {
 		t.Errorf("bad file_id: %d, want 400", rec.Code)
+	}
+	// A link that stopped with its creator's access still shows to the owner,
+	// who can remove it before it could come back.
+	if err := e.store.Unshare(context.Background(), e.item["shared"], store.PrincipalUser, e.userID("viewUser@test.local")); err != nil {
+		t.Fatal(err)
+	}
+	if got := list("owner"); len(got) != 3 || got[2].Working || !got[1].Working || !got[0].Working {
+		t.Errorf("after unsharing with viewUser the owner sees %+v, want their link listed as not working", got)
 	}
 	for _, actor := range []string{"stranger", "editUser"} {
 		if c := remove(actor, own); c != http.StatusNotFound {

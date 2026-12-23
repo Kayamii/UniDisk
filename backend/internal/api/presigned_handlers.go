@@ -21,6 +21,7 @@ import (
 func (s *Server) handleListPresigned(w http.ResponseWriter, r *http.Request) {
 	var all []*store.PresignedURL
 	var err error
+	manages := false // the caller owns the file asked about
 	if v := r.URL.Query().Get("file_id"); v != "" {
 		id, perr := strconv.ParseInt(v, 10, 64)
 		if perr != nil {
@@ -31,7 +32,8 @@ func (s *Server) handleListPresigned(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if all, err = s.store.ListPresignedForFile(r.Context(), id); err == nil && level < store.AccessFull {
+		manages = level == store.AccessFull
+		if all, err = s.store.ListPresignedForFile(r.Context(), id); err == nil && !manages {
 			own := all[:0]
 			for _, l := range all {
 				if l.CreatedBy == userID(r) {
@@ -49,7 +51,9 @@ func (s *Server) handleListPresigned(w http.ResponseWriter, r *http.Request) {
 	}
 	// Links whose creator can no longer see the file don't work (see
 	// handlePublicDownload), and would reveal its name to them: leave them out.
-	links := []*store.PresignedURL{}
+	// The file's owner does see them: they'd work again if the file were
+	// shared with their creator again.
+	out := []presignedResponse{}
 	creators := make([]int64, 0, len(all))
 	for _, l := range all {
 		works, err := s.creatorCanSee(r, l)
@@ -57,8 +61,8 @@ func (s *Server) handleListPresigned(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "could not list links")
 			return
 		}
-		if works {
-			links = append(links, l)
+		if works || manages {
+			out = append(out, presignedResponse{PresignedURL: l, URL: s.shareURL(r, l.Token), Working: works})
 			creators = append(creators, l.CreatedBy)
 		}
 	}
@@ -67,9 +71,8 @@ func (s *Server) handleListPresigned(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not list links")
 		return
 	}
-	out := make([]presignedResponse, len(links))
-	for i, l := range links {
-		out[i] = presignedResponse{PresignedURL: l, URL: s.shareURL(r, l.Token), CreatedBy: emails[l.CreatedBy]}
+	for i := range out {
+		out[i].CreatedBy = emails[out[i].PresignedURL.CreatedBy]
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -84,6 +87,7 @@ type presignedResponse struct {
 	*store.PresignedURL
 	URL       string `json:"url"`
 	CreatedBy string `json:"created_by,omitempty"` // email, in lists
+	Working   bool   `json:"working"`              // false while its creator can't see the file
 }
 
 // handleCreatePresigned creates a public download link for a single file.
@@ -125,7 +129,7 @@ func (s *Server) handleCreatePresigned(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not save link")
 		return
 	}
-	writeJSON(w, http.StatusCreated, presignedResponse{PresignedURL: link, URL: s.shareURL(r, link.Token)})
+	writeJSON(w, http.StatusCreated, presignedResponse{PresignedURL: link, URL: s.shareURL(r, link.Token), Working: true})
 }
 
 // handleDeletePresigned revokes a link: one the caller made, or any link to a

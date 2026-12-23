@@ -411,6 +411,9 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     const file = requireModifiable(currentUser(), Number(fileId[1]));
     const name = String((b as Record<string, unknown>).name ?? "").trim();
     if (!name) throw new ApiError(400, "name is required");
+    if (state.files.some((f) => f !== file && file.parent_id != null && f.parent_id === file.parent_id && f.name === name)) {
+      throw new ApiError(409, "could not rename (name may already exist)");
+    }
     file.name = name;
     file.updated_at = now();
     persist();
@@ -497,7 +500,8 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     requirePrivilege(me, "files.download");
     const fileId = params.has("file_id") ? Number(params.get("file_id")) : null;
     if (fileId != null) requireVisible(me, fileId);
-    // A link works only while whoever made it can still see the file.
+    // A link works only while whoever made it can still see the file. The
+    // file's owner is also told about those that don't.
     const works = (l: PresignedURL) => {
       const maker = state.users.find((u) => u.email === l.created_by);
       const file = state.files.find((f) => f.id === l.file_id);
@@ -505,7 +509,9 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     };
     return send(state.presigned
       .filter((l) => (fileId == null ? l.created_by === me.email
-        : l.file_id === fileId && (l.created_by === me.email || ownsFile(me, fileId))) && works(l))
+        : l.file_id === fileId && (l.created_by === me.email || ownsFile(me, fileId))))
+      .map((l) => ({ ...l, working: works(l) }))
+      .filter((l) => l.working || (fileId != null && ownsFile(me, fileId)))
       .sort((a, b) => b.id - a.id));
   }
   if (method === "POST" && path === "/api/presigned") {
@@ -513,13 +519,15 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     const me = currentUser();
     requirePrivilege(me, "files.download");
     const file = requireVisible(me, id);
+    if (file.is_dir) throw new ApiError(400, "presigned links support single files only");
+    if (file.downloadable === false) throw new ApiError(409, "this item cannot be downloaded from its provider");
     const hours = Number((b as Record<string, unknown>).expires_in_hours) || 0;
     const t = token(12);
     const link: PresignedURL = {
       id: nextId(), token: t, file_id: file.id, file_name: file.name,
       created_at: now(),
       expires_at: hours > 0 ? new Date(Date.now() + hours * 3_600_000).toISOString() : null,
-      downloads: 0, created_by: me.email,
+      downloads: 0, created_by: me.email, working: true,
       url: `${location.origin}${import.meta.env.BASE_URL}s/${t}`,
     };
     state.presigned.push(link);
