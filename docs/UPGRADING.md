@@ -1,5 +1,23 @@
 # Upgrading UniDisk
 
+## From 1.3.0 to 1.3.1
+
+No schema change: replace the image and restart. You can roll back to 1.3.0
+the same way.
+
+**Deleting a folder now deletes the files in it at the storage provider.**
+Earlier versions only removed them from UniDisk, so files from folders you
+deleted before may still use space there. UniDisk has no record of them any
+more and doesn't clean them up. To find them, scan the account under
+**Providers**: they appear in the account's folder as indexed, read-only
+files, next to anything else that was put there outside UniDisk. Delete the
+ones you don't need at the provider itself.
+
+**Deleting a big folder takes longer**, because every file in it is deleted at
+its provider. If a reverse proxy gives up waiting, the deletion still finishes.
+Files a provider won't delete stay listed, and `DELETE /api/files/{id}` then
+answers 502 instead of 204.
+
 ## From 1.2.0 to 1.3.0
 
 1.3.0 makes files private to whoever uploads them, and adds sharing with
