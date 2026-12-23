@@ -19,6 +19,10 @@ All notable changes to UniDisk are documented here. The format is based on
 - An item's owner sees every public link to it, also those made by people
   it's shared with, and can remove them (`GET /api/presigned?file_id=`;
   needs `files.download`, like all public links).
+- **My storage** for people who aren't admins: how much they store, by type,
+  their largest files, what they share and how much room is left
+  (`GET /api/me/usage`). Admins see usage by user on the Storage Pool page
+  (`GET /api/stats/users`).
 - Admins see everyone's files with their owners, or just their own, and
   choose under Storage Pool what new files start as.
 - Listings and search say what the caller can do with each item (`access`,
@@ -60,6 +64,10 @@ All notable changes to UniDisk are documented here. The format is based on
   anything is sent to a provider, instead of blaming the provider (502).
 
 ### Changed
+- The connected accounts and their capacity are shown only to users with
+  `files.all` or `providers.manage`. For others, and for API keys without
+  `files.all`, `GET /api/stats` answers 403 and `GET /api/accounts` returns
+  only each account's `id` and `provider`.
 - Upgrading shares every existing top-level item with everyone, view only,
   so nobody loses sight of a file; new uploads are private.
 - A user's root folder lists the items they own (everything for `files.all`).

@@ -145,13 +145,23 @@ At most two scans run at a time, one per account.
 
 ## Access control
 
-Two layers guard every request:
+Three layers guard every request:
 
 1. **Identity** — either a session JWT (from `/api/auth/login`) or an API key
    (`X-API-Key: udk_…`).
 2. **Privilege** — each endpoint requires one of `files.view`, `files.upload`,
-   `files.download`, `files.delete`, `providers.manage`, `users.manage`,
-   `roles.manage`, `settings.manage`.
+   `files.download`, `files.delete`, `files.all`, `providers.manage`,
+   `users.manage`, `roles.manage`, `settings.manage`.
+3. **Access to the item** — on top of the privilege, every file route resolves
+   what the caller can do with that item: *full* for the owner of its top-level
+   folder and for `files.all`; *view* or *edit* when it, or a folder above it,
+   is shared with the user, their role or everyone; otherwise nothing, and the
+   answer is 404. One function decides (`Access` in
+   `backend/internal/store/access.go`), from the `file_access` table.
+
+Storage use follows the same ownership: a file counts for the owner of its
+top-level folder. Account names and capacity are only shown to users with
+`files.all` or `providers.manage`.
 
 Roles bundle privileges; `Admin` and `Viewer` ship built in and custom roles are
 composed by ticking boxes. An API key can never hold a privilege its creator

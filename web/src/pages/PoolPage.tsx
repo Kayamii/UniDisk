@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, HardDrive, OctagonAlert } from "lucide-react";
 import { toast } from "sonner";
-import { api, ApiError, type AccountSummary, type PoolStats, type Settings } from "@/lib/api";
+import { api, ApiError, type AccountSummary, type PoolStats, type Settings, type UserTotal } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { providerTitle } from "@/lib/providers";
 import { cn, formatBytes } from "@/lib/utils";
@@ -9,7 +9,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Segmented } from "@/components/ui/segmented";
+import { ShareBar, percent } from "@/components/ui/share-bar";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+} from "@/components/ui/table";
 
 // An account this full is about to run out, whatever the threshold.
 const CRITICAL_PCT = 95;
@@ -165,7 +169,73 @@ export function PoolPage() {
           </div>
         )}
       </div>
+
+      <UsageByUser />
     </div>
+  );
+}
+
+/** How many users are listed before "Show all". */
+const TOP_USERS = 10;
+
+/** UsageByUser says who the space goes to. */
+function UsageByUser() {
+  const { user } = useAuth();
+  const [users, setUsers] = useState<UserTotal[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [all, setAll] = useState(false);
+  useEffect(() => {
+    api.userStats().then(setUsers).catch(() => setFailed(true));
+  }, []);
+
+  const total = users?.reduce((n, u) => n + u.bytes, 0) ?? 0;
+  return (
+    <section className="space-y-3">
+      <div>
+        <h2 className="text-sm font-medium text-muted-foreground">Usage by user</h2>
+        <p className="text-xs text-muted-foreground">
+          What’s in each person’s own folders, whoever added it. Content indexed from providers isn’t counted.
+        </p>
+      </div>
+      {failed ? <p className="text-sm text-destructive">Couldn’t load usage by user.</p> : !users ? <Skeleton className="h-40 rounded-xl" /> : (
+        <div className="rounded-lg border">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>User</TableHead>
+                <TableHead className="hidden w-24 text-right sm:table-cell">Files</TableHead>
+                <TableHead className="w-28 text-right">Stored</TableHead>
+                <TableHead className="hidden w-48 sm:table-cell">Share of the total</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(all ? users : users.slice(0, TOP_USERS)).map((u) => {
+                const pct = total > 0 ? (u.bytes / total) * 100 : 0;
+                return (
+                  <TableRow key={u.user_id}>
+                    <TableCell className="font-medium [overflow-wrap:anywhere]">
+                      {u.email}
+                      {u.user_id === user?.id && <span className="ml-2 text-xs font-normal text-muted-foreground">(you)</span>}
+                    </TableCell>
+                    <TableCell className="hidden text-right tabular-nums text-muted-foreground sm:table-cell">{u.files}</TableCell>
+                    <TableCell className="text-right tabular-nums">{formatBytes(u.bytes)}</TableCell>
+                    <TableCell className="hidden sm:table-cell">
+                      <span className="flex items-center gap-2.5">
+                        <ShareBar pct={pct} />
+                        <span className="w-10 text-right text-xs tabular-nums text-muted-foreground">{percent(pct)}</span>
+                      </span>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+      {users && users.length > TOP_USERS && !all && (
+        <Button variant="outline" size="sm" onClick={() => setAll(true)}>Show all {users.length} users</Button>
+      )}
+    </section>
   );
 }
 
@@ -346,6 +416,26 @@ function PoolSkeleton() {
         ))}
       </div>
     </div>
+  );
+}
+
+/**
+ * StorageSettings is for people who manage settings but not the pool, whose
+ * storage page is their own.
+ */
+export function StorageSettings() {
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    api.getSettings().then(setSettings).catch(() => setFailed(true));
+  }, []);
+  if (failed) return <p className="text-sm text-destructive">Couldn’t load the storage settings.</p>;
+  if (!settings) return <Skeleton className="h-36 rounded-xl" />;
+  return (
+    <>
+      <RoutingCard value={settings.fill_threshold_pct} onSaved={(pct) => setSettings((s) => s && { ...s, fill_threshold_pct: pct })} />
+      <VisibilityCard value={settings.default_upload_visibility} onSaved={(v) => setSettings((s) => s && { ...s, default_upload_visibility: v })} />
+    </>
   );
 }
 

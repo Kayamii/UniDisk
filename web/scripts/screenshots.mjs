@@ -194,6 +194,25 @@ async function main() {
     await page.getByRole("link", { name: "Files", exact: true }).click();
     await page.getByTitle("Toggle theme").click();
     await shot(page, "files-light");
+    await page.getByTitle("Toggle theme").click();
+
+    // 13. My storage, as someone who isn't an admin sees it
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await page.getByLabel("Email").fill("devbot@unidisk.local");
+    await page.getByLabel("Password").fill("demo");
+    await page.getByRole("button", { name: "Sign in" }).click();
+    const MB = 1024 * 1024;
+    await page.locator("input[type=file]").setInputFiles([
+      { name: "summer-trip.mp4", mimeType: "video/mp4", buffer: Buffer.alloc(18 * MB) },
+      { name: "beach.jpg", mimeType: "image/jpeg", buffer: Buffer.alloc(7 * MB) },
+      { name: "thesis.pdf", mimeType: "application/pdf", buffer: Buffer.alloc(3 * MB) },
+    ]);
+    await page.getByRole("dialog").getByRole("button", { name: "Upload" }).click();
+    await page.getByText("Uploaded 3 files").waitFor();
+    await page.getByRole("link", { name: "My storage" }).click();
+    await page.getByRole("list", { name: "By type" }).waitFor();
+    await page.waitForTimeout(1200);
+    await shot(page, "my-storage");
   } finally {
     await browser.close();
     preview.kill();

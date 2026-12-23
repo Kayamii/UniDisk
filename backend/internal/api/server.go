@@ -68,8 +68,8 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	// so it uses requireAuth (not requirePrivilege).
 	handle("POST /api/auth/change-password", s.requireAuth(s.handleChangePassword))
 
-	// Providers & accounts (providers.manage to mutate; view is part of the
-	// dashboard, gated by files.view).
+	// Providers & accounts (providers.manage to mutate; others only learn
+	// which providers are connected).
 	handle("GET /api/providers", s.requirePrivilege(store.PrivProvidersManage, s.handleListProviders))
 	handle("GET /api/accounts", s.requirePrivilege(store.PrivFilesView, s.handleListAccounts))
 	handle("POST /api/accounts", s.requirePrivilege(store.PrivProvidersManage, s.handleAddAccount))
@@ -107,7 +107,9 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	handle("DELETE /api/files/{id}", s.requirePrivilege(store.PrivFilesDelete, s.handleDeleteFile))
 
 	// Dashboard.
-	handle("GET /api/stats", s.requirePrivilege(store.PrivFilesView, s.handleStats))
+	handle("GET /api/me/usage", s.requirePrivilege(store.PrivFilesView, s.handleMyUsage))
+	handle("GET /api/stats", s.requirePool(s.handleStats))
+	handle("GET /api/stats/users", s.requirePool(s.handleUserStats))
 
 	// Settings (routing threshold).
 	handle("GET /api/settings", s.requirePrivilege(store.PrivFilesView, s.handleGetSettings))

@@ -104,6 +104,11 @@ account each new upload is routed to.
 
 ![Storage pool](docs/screenshots/pool.png)
 
+Everyone else sees their own storage instead: how much they keep, of what kind,
+and their largest files.
+
+![My storage](docs/screenshots/my-storage.png)
+
 ### In-app preview
 
 Images, PDF, video, audio, and text/code render without downloading first.
@@ -282,6 +287,13 @@ along with what you share. Admins see everyone's files, with their owners, and
 can switch to just their own; they set what new files start as under
 **Storage Pool → New files**.
 
+**Storage.** Admins (`files.all` or `providers.manage`) see the pool: every
+account, how full it is, and **Usage by user**. Everyone else sees **My
+storage**: how much they store, by type, their largest files, and how much room
+is left. Files count for the owner of the top-level folder they're in, so what
+others add to your folder counts for you. Content indexed from a provider
+counts for nobody.
+
 **Who sees which files.** Files are private to the person who uploaded them.
 Everything inside a top-level folder belongs to that folder's owner, so files
 others add to your folder are yours to manage, and what someone adds to a
@@ -402,7 +414,10 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `POST` | `/api/presigned` | Create a public share link |
 | `GET` | `/api/presigned?file_id=<id>` | A file's public links: all of them for its owner (`working` is false while whoever made one can't open the file), otherwise your own. Without `file_id`, all links you made |
 | `DELETE` | `/api/presigned/{id}` | Remove a link you made, or any link to a file you own |
-| `GET` | `/api/stats` | Pool capacity overview |
+| `GET` | `/api/me/usage` | What you store: total, by type, 10 largest files, items shared, and the free space for everyone |
+| `GET` | `/api/stats` | Pool capacity and accounts; needs `files.all` or `providers.manage` as well as `files.view` |
+| `GET` | `/api/stats/users` | Files and bytes per user; same access as `/api/stats` |
+| `GET` | `/api/accounts` | Connected accounts; without `files.all` or `providers.manage`, only each one's `id` and `provider` |
 | `POST` | `/api/accounts/{id}/scan` | Index an account's existing content (`202`; `200` if one is already running) |
 | `GET` | `/api/scans` | Latest scan per account: status, progress, error |
 | `GET` | `/s/{token}` | Public download (no auth) |

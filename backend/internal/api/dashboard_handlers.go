@@ -1,6 +1,10 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/unidisk/unidisk/internal/store"
+)
 
 // poolStats is the storage-overview payload for the dashboard.
 type poolStats struct {
@@ -18,6 +22,74 @@ type accountSummary struct {
 	Status      string `json:"status"`
 	QuotaBytes  int64  `json:"quota_bytes"`
 	UsedBytes   int64  `json:"used_bytes"`
+}
+
+// seesPool reports whether the caller may see the connected accounts and how
+// full they are: whoever manages all files or the accounts themselves.
+func seesPool(r *http.Request) bool {
+	return effectiveHas(r, store.PrivFilesAll) || effectiveHas(r, store.PrivProvidersManage)
+}
+
+// requirePool lets only callers who may see the pool through.
+func (s *Server) requirePool(next http.HandlerFunc) http.HandlerFunc {
+	return s.requirePrivilege(store.PrivFilesView, func(w http.ResponseWriter, r *http.Request) {
+		if !seesPool(r) {
+			writeError(w, http.StatusForbidden,
+				"pool capacity is for people who manage all files or storage accounts; see /api/me/usage for your own")
+			return
+		}
+		next(w, r)
+	})
+}
+
+// myUsage is a user's own storage use, plus how much room is left for
+// everyone, as one figure: nothing about the accounts behind it.
+type myUsage struct {
+	*store.Usage
+	AvailableBytes int64 `json:"available_bytes"`
+	// Unlimited: some of the storage has no size limit that UniDisk knows of.
+	Unlimited bool `json:"unlimited"`
+}
+
+func (s *Server) handleMyUsage(w http.ResponseWriter, r *http.Request) {
+	usage, err := s.store.UserUsage(r.Context(), s.caller(r))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not load your storage use")
+		return
+	}
+	accounts, err := s.store.ListAccounts(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not load your storage use")
+		return
+	}
+	resp := myUsage{Usage: usage, AvailableBytes: availableBytes(accounts)}
+	for _, a := range accounts {
+		resp.Unlimited = resp.Unlimited || a.QuotaBytes <= 0
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleUserStats lists how much each user stores.
+func (s *Server) handleUserStats(w http.ResponseWriter, r *http.Request) {
+	users, err := s.store.UsageByUser(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not load usage by user")
+		return
+	}
+	writeJSON(w, http.StatusOK, users)
+}
+
+// availableBytes adds up free space. It exists only on accounts with a
+// quota, and each account's is its own: usage on accounts without one (S3)
+// or over their quota doesn't take room away from the others.
+func availableBytes(accounts []*store.Account) int64 {
+	var n int64
+	for _, a := range accounts {
+		if a.QuotaBytes > 0 && a.QuotaBytes > a.UsedBytes {
+			n += a.QuotaBytes - a.UsedBytes
+		}
+	}
+	return n
 }
 
 // handleStats aggregates every connected account into a single pool view —
@@ -38,13 +110,6 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 			Status: a.Status, QuotaBytes: a.QuotaBytes, UsedBytes: a.UsedBytes,
 		})
 	}
-	// Free space exists only on accounts with a quota, and each account's
-	// is its own: usage on accounts without one (S3) or over their quota
-	// doesn't take room away from the others.
-	for _, a := range accounts {
-		if a.QuotaBytes > 0 && a.QuotaBytes > a.UsedBytes {
-			stats.AvailableBytes += a.QuotaBytes - a.UsedBytes
-		}
-	}
+	stats.AvailableBytes = availableBytes(accounts)
 	writeJSON(w, http.StatusOK, stats)
 }

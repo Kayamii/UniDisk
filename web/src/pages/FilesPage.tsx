@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router";
+import { Link, useLocation } from "react-router";
 import {
   Upload, FolderPlus, MoreVertical, Download, Pencil, Trash2, ChevronRight,
   Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users, Lock,
@@ -7,7 +7,7 @@ import {
 import { toast } from "sonner";
 import {
   api, ApiError, isDiscovered, isDownloadable,
-  type Access, type Account, type FileAccess, type FileNode, type Page, type SharedItem, type Visibility,
+  type Access, type AccountRef, type FileAccess, type FileNode, type Page, type SharedItem, type Visibility,
 } from "@/lib/api";
 import { formatAgo, providerTitle } from "@/lib/providers";
 import { useAuth } from "@/lib/auth";
@@ -75,13 +75,15 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   const prompt = usePrompt();
   const [path, setPath] = useState<Crumb[]>([{ id: null, name: scope === "mine" ? "Home" : "Shared with me" }]);
   const seesAll = can("files.all");
+  // Set by links straight to "Shared by me".
+  const showSharedByMe = useLocation().state === "by-me";
   const [root, setRoot] = useState<RootView>(() =>
-    scope === "shared" ? "with-me"
+    scope === "shared" ? (showSharedByMe ? "by-me" : "with-me")
       : seesAll && localStorage.getItem("unidisk_root") !== "mine" ? "all" : "mine");
   const [items, setItems] = useState<Item[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [accounts, setAccounts] = useState<Record<number, Account>>({});
+  const [accounts, setAccounts] = useState<Record<number, AccountRef>>({});
   // The folder whose contents `items` holds. A refresh of the same folder
   // (after an upload, rename, delete) keeps its rows on screen instead of
   // flashing a skeleton and replaying every row's entrance; only a new
@@ -181,7 +183,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   // Accounts, to say which provider an indexed item lives in.
   useEffect(() => {
     api
-      .accounts()
+      .accountRefs()
       .then((list) => setAccounts(Object.fromEntries(list.map((a) => [a.id, a]))))
       .catch(() => setAccounts({}));
   }, []);
@@ -568,7 +570,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <Cloud className="h-3.5 w-3.5" />
           Indexed from {providerTitle(sourceAccount?.provider)}
-          {sourceAccount ? ` (${sourceAccount.display_name})` : ""} · read-only in UniDisk
+          {sourceAccount?.display_name ? ` (${sourceAccount.display_name})` : ""} · read-only in UniDisk
           {current.syncedAt ? ` · last scanned ${formatAgo(current.syncedAt)}` : ""}
         </p>
       )}
@@ -849,7 +851,7 @@ function LoadingState({ view }: { view: ViewMode }) {
  */
 function ItemNote({
   node, insideIndex, accounts, block,
-}: { node: FileNode; insideIndex: boolean; accounts: Record<number, Account>; block?: boolean }) {
+}: { node: FileNode; insideIndex: boolean; accounts: Record<number, AccountRef>; block?: boolean }) {
   const notes: string[] = [];
   if (isDiscovered(node) && !insideIndex) {
     // Until accounts have loaded, say only that it's indexed.

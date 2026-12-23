@@ -157,6 +157,8 @@ export interface ProviderDescriptor {
   oauth: boolean;
 }
 
+export type AccountRef = Pick<Account, "id" | "provider"> & { display_name?: string };
+
 export interface AccountSummary {
   id: number;
   provider: string;
@@ -203,6 +205,31 @@ export interface PoolStats {
   available_bytes: number;
   account_count: number;
   accounts: AccountSummary[];
+}
+
+export type FileType = "image" | "video" | "audio" | "document" | "archive" | "other";
+
+/** What the signed-in user stores: everything in their own folders. */
+export interface MyUsage {
+  files: number;
+  bytes: number;
+  /** Most bytes first. */
+  types: { type: FileType; files: number; bytes: number }[];
+  /** Their 10 largest files, with the folder each is in (none at the top). */
+  largest: (FileNode & { folder?: string })[];
+  shared_by_me: number;
+  shared_with_me: number;
+  /** Free space for everyone together. */
+  available_bytes: number;
+  /** Some of the storage has no known size limit. */
+  unlimited: boolean;
+}
+
+export interface UserTotal {
+  user_id: number;
+  email: string;
+  files: number;
+  bytes: number;
 }
 
 const TOKEN_KEY = "unidisk_token";
@@ -306,6 +333,8 @@ export const api = {
 
   // Providers & accounts
   providers: () => request<ProviderDescriptor[]>("GET", "/api/providers"),
+  /** People who don't manage the pool get only id and provider of each. */
+  accountRefs: () => request<AccountRef[]>("GET", "/api/accounts"),
   accounts: () => request<Account[]>("GET", "/api/accounts"),
   addAccount: (provider: string, displayName: string, credentials: Record<string, string>) =>
     request<Account>("POST", "/api/accounts", {
@@ -375,6 +404,8 @@ export const api = {
 
   // Stats
   stats: () => request<PoolStats>("GET", "/api/stats"),
+  userStats: () => request<UserTotal[]>("GET", "/api/stats/users"),
+  myUsage: () => request<MyUsage>("GET", "/api/me/usage"),
 
   // Settings. An update changes only the fields it carries.
   getSettings: () => request<Settings>("GET", "/api/settings"),
