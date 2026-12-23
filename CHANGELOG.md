@@ -6,6 +6,13 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.3.1] — 2026-12-23
+
+Deleting a folder now also deletes its files at the storage providers, instead
+of leaving them there using space. No migration from 1.3.0. Files left behind
+by earlier versions aren't cleaned up: see
+[Upgrading](https://github.com/Kayamii/UniDisk/blob/v1.3.1/docs/UPGRADING.md#from-130-to-131).
+
 ### Fixed
 - Deleting a folder now also deletes the files in it from their storage
   provider. Before, they disappeared from UniDisk but kept using space there.
@@ -17,6 +24,8 @@ All notable changes to UniDisk are documented here. The format is based on
 - After a deletion UniDisk checks how full the account is, so uploads can use
   the freed space. Before, a full account could stay "full".
 - When a proxy in front of UniDisk gives up waiting, the app says so.
+- Deleting an item that is already being deleted answers 409 instead of
+  starting again.
 
 ## [1.3.0] — 2026-12-23
 
@@ -291,7 +300,8 @@ First stable release. 🎉
 - Single container (Go API + React SPA + SQLite). Multi-arch images
   (`linux/amd64`, `linux/arm64`) on GHCR and Docker Hub.
 
-[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/Kayamii/UniDisk/releases/tag/v1.3.1
 [1.3.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.3.0
 [1.2.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.2.0
 [1.1.1]: https://github.com/Kayamii/UniDisk/releases/tag/v1.1.1
