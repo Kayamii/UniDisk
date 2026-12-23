@@ -15,10 +15,27 @@ func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.registry.Descriptors())
 }
 
+// accountRef is all that users who don't manage the pool learn about an
+// account: enough to say which provider an indexed item is in.
+type accountRef struct {
+	ID       int64  `json:"id"`
+	Provider string `json:"provider"`
+}
+
+// handleListAccounts lists the connected accounts. Names (often someone's
+// email address), status and capacity are only for those who may see the pool.
 func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 	accounts, err := s.store.ListAccounts(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not list accounts")
+		return
+	}
+	if !seesPool(r) {
+		refs := make([]accountRef, len(accounts))
+		for i, a := range accounts {
+			refs[i] = accountRef{ID: a.ID, Provider: a.Provider}
+		}
+		writeJSON(w, http.StatusOK, refs)
 		return
 	}
 	if accounts == nil {

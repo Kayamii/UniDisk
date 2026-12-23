@@ -2,8 +2,8 @@
 // sharing.go: the owner of the top-level folder owns everything in it,
 // files.all reaches everything, and shares apply to everything below them.
 
-import { ApiError, type Access, type FileAccess, type FileNode, type Permission,
-  type Principal, type Privilege, type PrincipalKind, type ShareEntry, type SharedItem, type User } from "../api";
+import { ApiError, type Access, type FileAccess, type FileNode, type FileType, type MyUsage, type Permission,
+  type Principal, type Privilege, type PrincipalKind, type ShareEntry, type SharedItem, type User, type UserTotal } from "../api";
 import type { SeedFile } from "./seed";
 import { db } from "./store";
 
@@ -50,12 +50,16 @@ function rank(user: User, file: SeedFile | undefined, withAll = true): number {
   return Math.max(0, ...chain(file).flatMap((f) => sharesOn(f.id).filter((s) => applies(s, user)).map((s) => RANK[s.permission])));
 }
 
-/** The item as a listing returns it: what the user can do with it, no internals. */
+/** The item without the demo's internals. */
+function plain({ body: _body, owner_id: _owner, ...node }: SeedFile): FileNode {
+  return node;
+}
+
+/** The item as a listing returns it, with what the user can do with it. */
 export function view(user: User, file: SeedFile): FileNode {
-  const { body: _body, owner_id: _owner, ...node } = file;
   const level = rank(user, file);
   return {
-    ...node,
+    ...plain(file),
     access: LEVELS[level] ?? undefined,
     can_modify: file.origin !== "discovered" && (level === 3 || rank(user, byId(file.parent_id)) >= 2),
     shared: level === 3 && chain(file).some((f) => sharesOn(f.id).length > 0),
@@ -191,6 +195,57 @@ export function sharedByMe(user: User): SharedItem[] {
       shared_at: shares.reduce((a, s) => (s.at > a ? s.at : a), ""),
     }];
   }).sort(newestFirst);
+}
+
+// --- Storage use (mirrors backend/internal/store/usage.go) ------------------
+
+const TYPES: FileType[] = ["image", "video", "audio", "document", "archive", "other"];
+
+function fileType(mime: string): FileType {
+  const [kind, sub = ""] = mime.toLowerCase().split(";")[0].trim().split("/");
+  if (kind === "image" || kind === "video" || kind === "audio") return kind;
+  if (kind === "text") return "document";
+  if (sub.startsWith("epub")) return "document"; // application/epub+zip
+  if (/zip|x-tar|x-gtar|x-7z|rar|x-bzip|x-xz|zstd/.test(sub)) return "archive";
+  if (/pdf|msword|ms-excel|ms-powerpoint|officedocument|opendocument|rtf|json|xml/.test(sub)) return "document";
+  return "other";
+}
+
+const ownFiles = (userId: number) =>
+  db().files.filter((f) => !f.is_dir && f.origin !== "discovered" && ownerId(f) === userId);
+const bytesOf = (files: SeedFile[]) => files.reduce((n, f) => n + f.size_bytes, 0);
+
+export function myUsage(user: User): Omit<MyUsage, "available_bytes" | "unlimited"> {
+  const files = ownFiles(user.id);
+  return {
+    files: files.length,
+    bytes: bytesOf(files),
+    types: TYPES.map((type) => {
+      const some = files.filter((f) => fileType(f.mime_type) === type);
+      return { type, files: some.length, bytes: bytesOf(some) };
+    }).filter((t) => t.files > 0).sort((a, b) => b.bytes - a.bytes),
+    largest: files.filter((f) => f.size_bytes > 0).sort((a, b) => b.size_bytes - a.size_bytes || a.id - b.id)
+      .slice(0, 10).map((f) => ({ ...plain(f), folder: byId(f.parent_id)?.name })),
+    shared_by_me: sharedByMe(user).length,
+    shared_with_me: sharedWithMe(user).length,
+  };
+}
+
+export function usageByUser(): UserTotal[] {
+  return db().users.map((u) => {
+    const files = ownFiles(u.id);
+    return { user_id: u.id, email: u.email, files: files.length, bytes: bytesOf(files) };
+  }).sort((a, b) => b.bytes - a.bytes || b.files - a.files || a.email.localeCompare(b.email));
+}
+
+export function seesPool(user: User): boolean {
+  return user.privileges.includes("files.all") || user.privileges.includes("providers.manage");
+}
+
+export function requirePool(user: User) {
+  if (!seesPool(user)) {
+    throw new ApiError(403, "pool capacity is for people who manage all files or storage accounts; see /api/me/usage for your own");
+  }
 }
 
 export function directory(user: User, q: string) {

@@ -1,12 +1,13 @@
 import { useEffect } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
-import { useAuth } from "./lib/auth";
+import { seesPool, useAuth } from "./lib/auth";
 import { UploadsProvider } from "./lib/uploads";
 import { AppLayout } from "./components/AppLayout";
 import { LoginPage } from "./pages/LoginPage";
 import { ChangePasswordPage } from "./pages/ChangePasswordPage";
 import { FilesPage } from "./pages/FilesPage";
 import { PoolPage } from "./pages/PoolPage";
+import { MyStoragePage } from "./pages/MyStoragePage";
 import { ProvidersPage } from "./pages/ProvidersPage";
 import { UsersPage } from "./pages/UsersPage";
 import { RolesPage } from "./pages/RolesPage";
@@ -49,7 +50,7 @@ export default function App() {
           {/* Keyed by navigation: choosing the page again goes back to its top. */}
           {can("files.view") && <Route path="/" element={<FilesPage key={key} scope="mine" />} />}
           {can("files.view") && <Route path="/shared" element={<FilesPage key={key} scope="shared" />} />}
-          {can("files.view") && <Route path="/pool" element={<PoolPage />} />}
+          {can("files.view") && <Route path="/pool" element={seesPool(can) ? <PoolPage /> : <MyStoragePage />} />}
           {can("files.view") && <Route path="/keys" element={<ApiKeysPage />} />}
           {can("providers.manage") && <Route path="/providers" element={<ProvidersPage />} />}
           {can("users.manage") && <Route path="/users" element={<UsersPage />} />}

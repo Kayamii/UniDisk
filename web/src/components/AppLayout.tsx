@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { NavLink, useLocation, useNavigate } from "react-router";
 import { Files, HardDrive, Plug, Users, Shield, KeyRound, KeySquare, Moon, Sun, LogOut, Menu, Share2 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useAuth } from "@/lib/auth";
+import { seesPool, useAuth } from "@/lib/auth";
 import type { Privilege } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/Logo";
@@ -84,7 +84,8 @@ function Brand() {
 function SidebarBody({ light, toggle, onNavigate }: { light: boolean; toggle: () => void; onNavigate?: () => void }) {
   const { user, logout, can } = useAuth();
   const navigate = useNavigate();
-  const visibleNav = nav.filter((item) => can(item.priv));
+  const visibleNav = nav.filter((item) => can(item.priv))
+    .map((item) => (item.to === "/pool" && !seesPool(can) ? { ...item, label: "My storage" } : item));
   const pill = useNavPill(useLocation().pathname, visibleNav.map((i) => i.to).join(" "));
   const navRef = pill.ref;
 

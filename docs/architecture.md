@@ -83,8 +83,9 @@ open a stream from that provider, pipe it to the client.
 ## Routing
 
 Uploads are spread **round-robin across every account below a fill threshold**
-(80% by default, configurable under Storage Pool → Routing). When every account
-is above the threshold, the file goes to whichever has the most free space.
+(80% by default, configurable under Storage Pool → Routing, or under My storage
+for roles that manage settings but don't see the pool). When every account is
+above the threshold, the file goes to whichever has the most free space.
 
 ```
 accounts under threshold?  ──yes──►  round-robin among them
@@ -145,13 +146,25 @@ At most two scans run at a time, one per account.
 
 ## Access control
 
-Two layers guard every request:
+Three layers guard every request:
 
 1. **Identity** — either a session JWT (from `/api/auth/login`) or an API key
    (`X-API-Key: udk_…`).
 2. **Privilege** — each endpoint requires one of `files.view`, `files.upload`,
-   `files.download`, `files.delete`, `providers.manage`, `users.manage`,
-   `roles.manage`, `settings.manage`.
+   `files.download`, `files.delete`, `files.all`, `providers.manage`,
+   `users.manage`, `roles.manage`, `settings.manage`.
+3. **Access to the item** — on top of the privilege, every file route resolves
+   what the caller can do with that item: *full* for the owner of its top-level
+   folder and for `files.all`; *view* or *edit* when it, or a folder above it,
+   is shared with the user, their role or everyone; otherwise nothing, and the
+   answer is 404. One function decides (`Access` in
+   `backend/internal/store/access.go`), from the `file_access` table.
+
+Storage use follows the same ownership: a file counts for the owner of its
+top-level folder. The accounts and their capacity are only shown to users with
+`files.all` or `providers.manage`. One exception: an indexed account's content
+sits in a folder named after the account, so whoever that folder is shared with
+sees the name.
 
 Roles bundle privileges; `Admin` and `Viewer` ship built in and custom roles are
 composed by ticking boxes. An API key can never hold a privilege its creator

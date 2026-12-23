@@ -1,0 +1,204 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"strings"
+)
+
+// Storage use per user (v1.3.0, UD-014). A file counts towards the owner of
+// its top-level folder, like access does (see access.go): what others add to
+// your folder is yours. Indexed content has no owner and counts for nobody.
+
+// TypeUsage is how much of one kind of file someone stores.
+type TypeUsage struct {
+	Type  string `json:"type"` // image, video, audio, document, archive or other
+	Files int64  `json:"files"`
+	Bytes int64  `json:"bytes"`
+}
+
+// LargeFile is one of someone's largest files, with the folder it's in.
+type LargeFile struct {
+	*File
+	Folder string `json:"folder,omitempty"` // empty at the top level
+}
+
+// Usage is what one user stores.
+type Usage struct {
+	Files   int64       `json:"files"`
+	Bytes   int64       `json:"bytes"`
+	Types   []TypeUsage `json:"types"` // most bytes first
+	Largest []LargeFile `json:"largest"`
+	// SharedByMe and SharedWithMe count the rows of those two lists.
+	SharedByMe   int64 `json:"shared_by_me"`
+	SharedWithMe int64 `json:"shared_with_me"`
+}
+
+// ownTreeCTE lists everything in a user's own trees as mine(id). Every item
+// has one parent, so a walk down from the top visits each once. Its
+// parameter is the user id.
+const ownTreeCTE = `WITH RECURSIVE mine(id) AS (
+	SELECT id FROM files WHERE parent_id IS NULL AND origin = 'managed' AND user_id = ?
+	UNION ALL
+	SELECT f.id FROM files f JOIN mine ON f.parent_id = mine.id
+)`
+
+// largestFiles is how many of someone's largest files are listed.
+const largestFiles = 10
+
+// UserUsage returns what the caller stores and shares.
+func (s *Store) UserUsage(ctx context.Context, c Caller) (*Usage, error) {
+	u := &Usage{Types: []TypeUsage{}, Largest: []LargeFile{}}
+	if err := s.usageByType(ctx, c.UserID, u); err != nil {
+		return nil, err
+	}
+	if err := s.largest(ctx, c.UserID, u); err != nil {
+		return nil, err
+	}
+	err := s.db.QueryRowContext(ctx, ownTreeCTE+`
+		SELECT COUNT(DISTINCT a.file_id) FROM file_access a JOIN mine ON mine.id = a.file_id`,
+		c.UserID).Scan(&u.SharedByMe)
+	if err != nil {
+		return nil, err
+	}
+	err = s.db.QueryRowContext(ctx, matchingEntriesCTE+`
+		SELECT COUNT(*) FROM (SELECT cand FROM hits WHERE cand NOT IN (SELECT cand FROM owned)
+			GROUP BY cand HAVING MAX(depth) = 0)`,
+		c.UserID, c.RoleID, c.UserID, c.RoleID, c.UserID).Scan(&u.SharedWithMe)
+	return u, err
+}
+
+func (s *Store) usageByType(ctx context.Context, userID int64, u *Usage) error {
+	rows, err := s.db.QueryContext(ctx, ownTreeCTE+`
+		SELECT f.mime_type, COUNT(*), COALESCE(SUM(f.size_bytes), 0)
+		  FROM files f JOIN mine ON mine.id = f.id WHERE f.is_dir = 0 GROUP BY f.mime_type`, userID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	byType := map[string]*TypeUsage{}
+	for rows.Next() {
+		var mime string
+		var files, bytes int64
+		if err := rows.Scan(&mime, &files, &bytes); err != nil {
+			return err
+		}
+		t := fileType(mime)
+		if byType[t] == nil {
+			byType[t] = &TypeUsage{Type: t}
+		}
+		byType[t].Files += files
+		byType[t].Bytes += bytes
+		u.Files += files
+		u.Bytes += bytes
+	}
+	for _, t := range fileTypes {
+		if byType[t] != nil {
+			u.Types = append(u.Types, *byType[t])
+		}
+	}
+	slices.SortStableFunc(u.Types, func(a, b TypeUsage) int { return cmp.Compare(b.Bytes, a.Bytes) })
+	return rows.Err()
+}
+
+func (s *Store) largest(ctx context.Context, userID int64, u *Usage) error {
+	rows, err := s.db.QueryContext(ctx, ownTreeCTE+`
+		SELECT `+prefixed("f", fileCols)+`, COALESCE(p.name, '')
+		  FROM files f JOIN mine ON mine.id = f.id LEFT JOIN files p ON p.id = f.parent_id
+		 WHERE f.is_dir = 0 AND f.size_bytes > 0
+		 ORDER BY f.size_bytes DESC, f.id LIMIT ?`, userID, largestFiles)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		l := LargeFile{File: &File{}}
+		if err := rows.Scan(append(l.scanDest(), &l.Folder)...); err != nil {
+			return err
+		}
+		u.Largest = append(u.Largest, l)
+	}
+	return rows.Err()
+}
+
+// prefixed qualifies a column list with a table alias.
+func prefixed(alias, cols string) string {
+	list := strings.Split(cols, ",")
+	for i, c := range list {
+		list[i] = alias + "." + strings.TrimSpace(c)
+	}
+	return strings.Join(list, ", ")
+}
+
+// UserTotal is one user's storage use, as admins see it.
+type UserTotal struct {
+	UserID int64  `json:"user_id"`
+	Email  string `json:"email"`
+	Files  int64  `json:"files"`
+	Bytes  int64  `json:"bytes"`
+}
+
+// UsageByUser returns every user's storage use, most first. Only folders are
+// walked recursively and their files added up in one go: the database has a
+// single connection, so other requests wait for this.
+func (s *Store) UsageByUser(ctx context.Context) ([]UserTotal, error) {
+	rows, err := s.db.QueryContext(ctx, `WITH RECURSIVE dirs(id, owner) AS (
+			SELECT id, user_id FROM files WHERE parent_id IS NULL AND origin = 'managed' AND is_dir = 1
+			UNION ALL
+			SELECT f.id, dirs.owner FROM files f JOIN dirs ON f.parent_id = dirs.id WHERE f.is_dir = 1
+		), parts(owner, files, bytes) AS (
+			SELECT dirs.owner, COUNT(*), SUM(f.size_bytes)
+			  FROM dirs CROSS JOIN files f ON f.parent_id = dirs.id WHERE f.is_dir = 0 GROUP BY dirs.owner
+			UNION ALL
+			SELECT user_id, COUNT(*), SUM(size_bytes) FROM files
+			 WHERE parent_id IS NULL AND origin = 'managed' AND is_dir = 0 GROUP BY user_id
+		), used(owner, files, bytes) AS (
+			SELECT owner, SUM(files), SUM(bytes) FROM parts GROUP BY owner
+		)
+		SELECT u.id, u.email, COALESCE(used.files, 0), COALESCE(used.bytes, 0)
+		  FROM users u LEFT JOIN used ON used.owner = u.id
+		 ORDER BY 4 DESC, 3 DESC, u.email`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []UserTotal{}
+	for rows.Next() {
+		var t UserTotal
+		if err := rows.Scan(&t.UserID, &t.Email, &t.Files, &t.Bytes); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+var fileTypes = []string{"image", "video", "audio", "document", "archive", "other"}
+
+// fileType sorts a MIME type into one of fileTypes.
+func fileType(mime string) string {
+	mime, _, _ = strings.Cut(strings.ToLower(mime), ";")
+	mime = strings.TrimSpace(mime)
+	kind, sub, _ := strings.Cut(mime, "/")
+	switch kind {
+	case "image", "video", "audio":
+		return kind
+	case "text":
+		return "document"
+	}
+	if strings.HasPrefix(sub, "epub") { // application/epub+zip
+		return "document"
+	}
+	for _, part := range []string{"zip", "x-tar", "x-gtar", "x-7z", "rar", "x-bzip", "x-xz", "zstd"} {
+		if strings.Contains(sub, part) {
+			return "archive"
+		}
+	}
+	for _, part := range []string{"pdf", "msword", "ms-excel", "ms-powerpoint", "officedocument", "opendocument", "rtf", "json", "xml"} {
+		if strings.Contains(sub, part) {
+			return "document"
+		}
+	}
+	return "other"
+}

@@ -10,8 +10,9 @@
 import { ApiError, type Account, type APIKey, type FileNode, type PresignedURL,
   type Principal, type Privilege, type ProviderDescriptor, type Role, type Settings,
   type User, type Visibility } from "../api";
-import { canSee, changeShares, directory, fileAccess, grant, listRoot, ownsFile,
-  requireModifiable, requirePrivilege, requireVisible, requireWritableFolder, sharedByMe, sharedWithMe, view } from "./access";
+import { canSee, changeShares, directory, fileAccess, grant, listRoot, myUsage, ownsFile,
+  requireModifiable, requirePrivilege, requireVisible, requireWritableFolder, sharedByMe, sharedWithMe,
+  requirePool, seesPool, usageByUser, view } from "./access";
 import { advanceScans, isDiscoveredNode, latestScans, startScan } from "./discovery";
 import { DEMO_PASSWORD } from "./credentials";
 import { ALL_PRIVILEGES, DEMO_ADMIN, GB } from "./seed";
@@ -88,6 +89,11 @@ function pickAccount(): Account | undefined {
   return pool.reduce((best, a) =>
     a.quota_bytes - a.used_bytes > best.quota_bytes - best.used_bytes ? a : best
   );
+}
+
+/** Same as the server: free space of accounts with a quota, per account. */
+function availableBytes(accounts: Account[]): number {
+  return accounts.reduce((s, a) => s + (a.quota_bytes > 0 ? Math.max(0, a.quota_bytes - a.used_bytes) : 0), 0);
 }
 
 /** collectDescendants returns a node's id plus every id beneath it. */
@@ -278,7 +284,9 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
 
   // --- Providers & accounts ----------------------------------------------
   if (method === "GET" && path === "/api/providers") return send(PROVIDERS);
-  if (method === "GET" && path === "/api/accounts") return send(state.accounts);
+  if (method === "GET" && path === "/api/accounts") {
+    return send(seesPool(currentUser()) ? state.accounts : state.accounts.map(({ id, provider }) => ({ id, provider })));
+  }
 
   if (method === "POST" && path === "/api/accounts") {
     const provider = String((b as Record<string, unknown>).provider ?? "s3");
@@ -439,16 +447,27 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   }
 
   // --- Stats & settings ---------------------------------------------------
+  if (method === "GET" && path === "/api/me/usage") {
+    const active = state.accounts.filter((a) => a.status === "active"); // the ones uploads go to
+    return send({
+      ...myUsage(currentUser()),
+      available_bytes: availableBytes(active),
+      unlimited: active.some((a) => a.quota_bytes <= 0),
+    });
+  }
+  if (method === "GET" && path === "/api/stats/users") {
+    requirePool(currentUser());
+    return send(usageByUser());
+  }
   if (method === "GET" && path === "/api/stats") {
+    requirePool(currentUser());
     const accounts = state.accounts;
     const total = accounts.reduce((s, a) => s + a.quota_bytes, 0);
     const used = accounts.reduce((s, a) => s + a.used_bytes, 0);
     return send({
       total_bytes: total,
       used_bytes: used,
-      // Same as the server: free space of accounts with a quota, per account.
-      available_bytes: accounts.reduce(
-        (s, a) => s + (a.quota_bytes > 0 ? Math.max(0, a.quota_bytes - a.used_bytes) : 0), 0),
+      available_bytes: availableBytes(accounts),
       account_count: accounts.length,
       accounts: accounts.map((a) => ({
         id: a.id, provider: a.provider, display_name: a.display_name,

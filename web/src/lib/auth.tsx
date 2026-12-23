@@ -57,6 +57,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 }
 
+/** Who sees the connected accounts and how full they are; as on the server. */
+export const seesPool = (can: AuthState["can"]) => can("files.all") || can("providers.manage");
+
 export function useAuth(): AuthState {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error("useAuth must be used within AuthProvider");
