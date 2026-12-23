@@ -54,6 +54,8 @@ var otherRoutes = map[string]string{
 	"POST /api/accounts":                 "providers.manage",
 	"DELETE /api/accounts/{id}":          "providers.manage",
 	"POST /api/accounts/{id}/scan":       "providers.manage",
+	"DELETE /api/accounts/{id}/scan":     "providers.manage",
+	"PUT /api/accounts/{id}":             "providers.manage",
 	"GET /api/scans":                     "providers.manage",
 	"GET /api/oauth/{provider}/start":    "providers.manage",
 	"GET /api/oauth/{provider}/callback": "OAuth state token",

@@ -2,9 +2,12 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
+	"time"
 
+	"github.com/unidisk/unidisk/internal/discovery"
 	"github.com/unidisk/unidisk/internal/provider"
 	"github.com/unidisk/unidisk/internal/store"
 )
@@ -38,11 +41,72 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, refs)
 		return
 	}
-	if accounts == nil {
-		accounts = []*store.Account{}
-	}
 	s.countFileUsage(r.Context(), accounts)
-	writeJSON(w, http.StatusOK, accounts)
+	scans, err := s.store.LatestScans(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not list accounts")
+		return
+	}
+	latest := make(map[int64]*store.Scan, len(scans))
+	for _, sc := range scans {
+		latest[sc.AccountID] = sc
+	}
+	views := make([]accountView, len(accounts))
+	for i, a := range accounts {
+		views[i].Account = a
+		if at, ok := discovery.NextSync(a, latest[a.ID]); ok {
+			views[i].NextSyncAt = &at
+		}
+	}
+	writeJSON(w, http.StatusOK, views)
+}
+
+// accountView is an account as its managers see it.
+type accountView struct {
+	*store.Account
+	// NextSyncAt is when it's scanned again by itself, if it is.
+	NextSyncAt *time.Time `json:"next_sync_at,omitempty"`
+}
+
+// Limits of sync_interval_minutes: an hour, so that scans don't use up a
+// provider's request quota, to 30 days.
+const (
+	minSyncMinutes = 60
+	maxSyncMinutes = 30 * 24 * 60
+)
+
+// handleUpdateAccount changes how often an account is scanned again
+// (PUT /api/accounts/{id}); 0 turns it off.
+func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		SyncIntervalMinutes *int `json:"sync_interval_minutes"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	minutes := body.SyncIntervalMinutes
+	if minutes == nil || *minutes != 0 && (*minutes < minSyncMinutes || *minutes > maxSyncMinutes) {
+		writeError(w, http.StatusBadRequest,
+			fmt.Sprintf("sync_interval_minutes must be 0 (off) or %d to %d", minSyncMinutes, maxSyncMinutes))
+		return
+	}
+	if *minutes == 0 {
+		minutes = nil
+	}
+	err := s.store.SetSyncInterval(r.Context(), id, minutes)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "account not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not save the interval")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type addAccountBody struct {

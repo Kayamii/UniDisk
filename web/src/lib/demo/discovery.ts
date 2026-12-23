@@ -5,7 +5,7 @@
 // moves running scans forward and, when one finishes, writes the account's
 // index (a read-only tree under a folder named after the account).
 
-import type { FileNode, Scan } from "../api";
+import type { Account, FileNode, Scan } from "../api";
 import type { SeedFile } from "./seed";
 
 /** How long a simulated scan takes. */
@@ -119,7 +119,7 @@ export function buildIndex(
 }
 
 interface DiscoveryState {
-  accounts: { id: number; provider: string; display_name: string }[];
+  accounts: Account[];
   files: SeedFile[];
   scans: Scan[];
 }
@@ -131,16 +131,45 @@ export function startScan(state: DiscoveryState, accountId: number, newId: () =>
   const t = new Date().toISOString();
   const scan: Scan = {
     id: newId(), account_id: accountId, status: "running", items_seen: 0,
+    items_added: 0, items_updated: 0, items_removed: 0,
     folders_done: 0, folders_total: 1, created_at: t, started_at: t, updated_at: t,
   };
   state.scans.push(scan);
   return { scan, created: true };
 }
 
-/** advanceScans moves running scans forward; returns true if anything changed. */
+/** stopScan ends the scan in progress, if there is one. */
+export function stopScan(state: DiscoveryState, accountId: number): Scan | undefined {
+  const scan = state.scans.find((s) => s.account_id === accountId && (s.status === "running" || s.status === "queued"));
+  if (!scan) return undefined;
+  scan.status = "cancelled";
+  scan.finished_at = scan.updated_at = new Date().toISOString();
+  return scan;
+}
+
+/** nextSync is when an account is scanned again by itself, if it is. */
+export function nextSync(account: Account, scans: Scan[]): string | undefined {
+  if (!account.sync_interval_minutes || account.status === "error") return undefined;
+  const last = latestScans(scans).find((s) => s.account_id === account.id);
+  if (!last) return account.created_at;
+  if (!last.finished_at) return undefined;
+  return new Date(new Date(last.finished_at).getTime() + account.sync_interval_minutes * 60_000).toISOString();
+}
+
+/**
+ * advanceScans moves running scans forward and starts those that are due;
+ * returns true if anything changed.
+ */
 export function advanceScans(state: DiscoveryState, newId: () => number): boolean {
   let changed = false;
   const nowMs = Date.now();
+  for (const account of state.accounts) {
+    const due = nextSync(account, state.scans);
+    if (due && new Date(due).getTime() <= nowMs) {
+      startScan(state, account.id, newId);
+      changed = true;
+    }
+  }
   for (const scan of state.scans) {
     if (scan.status !== "running") continue;
     const account = state.accounts.find((a) => a.id === scan.account_id);
@@ -162,6 +191,7 @@ export function advanceScans(state: DiscoveryState, newId: () => number): boolea
       }
     } else {
       state.files.push(...buildIndex(account, newId, t));
+      scan.items_added = totals.items;
     }
     scan.status = "completed";
     scan.items_seen = totals.items;

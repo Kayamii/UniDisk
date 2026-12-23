@@ -107,6 +107,39 @@ test.describe("scans on the Providers page", () => {
     await expect(page.getByRole("button", { name: /^OneDrive · work/ })).toBeVisible();
   });
 
+  test("stops a scan", async ({ page }) => {
+    const card = page.locator("div[class*=card]").filter({ hasText: "OneDrive · work" }).first();
+    await card.getByRole("button", { name: "Scan" }).click();
+    await card.getByRole("button", { name: "Stop" }).click();
+    await expect(card.getByRole("status")).toContainText("Indexing stopped");
+    await expect(card.getByRole("button", { name: "Stop" })).toHaveCount(0);
+
+    // Nothing was indexed yet, and it can be started again.
+    await card.getByRole("button", { name: "Rescan" }).click();
+    await expect(card.getByRole("status")).toContainText("Indexed 10 items", { timeout: 15_000 });
+  });
+
+  test("sets how often an account is rescanned", async ({ page }) => {
+    // Seeded: rescanned daily, with changes in the last scan.
+    const seeded = page.locator("div[class*=card]").filter({ hasText: INDEXED }).first();
+    await expect(seeded.getByRole("status")).toContainText(/2 new, 1 changed · 1 h ago · next in 23 h/);
+
+    // Never scanned: setting an interval starts the first scan.
+    const card = page.locator("div[class*=card]").filter({ hasText: "OneDrive · work" }).first();
+    const interval = card.getByRole("combobox", { name: "Automatic rescan of OneDrive · work" });
+    await expect(interval).toContainText("Off");
+    await interval.click();
+    await page.getByRole("option", { name: "Every 6 hours" }).click();
+    await expect(interval).toContainText("Every 6 hours");
+    await expect(card.getByRole("status")).toContainText(/Indexed 10 items · just now · next in 6 h/, { timeout: 15_000 });
+
+    await page.reload();
+    await expect(interval).toContainText("Every 6 hours");
+    await interval.click();
+    await page.getByRole("option", { name: "Off" }).click();
+    await expect(card.getByRole("status")).not.toContainText("next");
+  });
+
   test("shows a failed scan", async ({ page }) => {
     const card = page.locator("div[class*=card]").filter({ hasText: "Backblaze B2 · cold" }).first();
     await expect(card.getByRole("status")).toContainText(

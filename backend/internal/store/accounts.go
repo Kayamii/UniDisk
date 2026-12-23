@@ -9,7 +9,8 @@ import (
 )
 
 const accountCols = `id, user_id, provider, display_name, credentials_json,
-	status, quota_bytes, used_bytes, priority, created_at, last_checked_at`
+	status, quota_bytes, used_bytes, priority, created_at, last_checked_at,
+	sync_interval_minutes`
 
 // CreateAccount persists a verified provider account and returns it. UserID
 // records who connected it; the account itself is part of the shared pool.
@@ -65,6 +66,14 @@ func (s *Store) UpdateAccountUsage(ctx context.Context, id, quota, used int64) e
 	return err
 }
 
+// SetSyncInterval sets how often an account is scanned again (nil = only by
+// hand).
+func (s *Store) SetSyncInterval(ctx context.Context, id int64, minutes *int) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE accounts SET sync_interval_minutes = ? WHERE id = ?`, minutes, id)
+	return affected(res, err)
+}
+
 // UpdateAccountCredentials replaces an account's (already encrypted)
 // credentials, e.g. after an OAuth refresh rotated the refresh token.
 func (s *Store) UpdateAccountCredentials(ctx context.Context, id int64, encryptedCreds string) error {
@@ -112,7 +121,8 @@ func (s *Store) DeleteAccount(ctx context.Context, id int64) error {
 func (s *Store) scanAccount(row *sql.Row) (*Account, error) {
 	var a Account
 	err := row.Scan(&a.ID, &a.UserID, &a.Provider, &a.DisplayName, &a.CredentialsJSON,
-		&a.Status, &a.QuotaBytes, &a.UsedBytes, &a.Priority, &a.CreatedAt, &a.LastCheckedAt)
+		&a.Status, &a.QuotaBytes, &a.UsedBytes, &a.Priority, &a.CreatedAt, &a.LastCheckedAt,
+		&a.SyncIntervalMinutes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -125,7 +135,8 @@ func (s *Store) scanAccount(row *sql.Row) (*Account, error) {
 func (s *Store) scanAccountRows(rows *sql.Rows) (*Account, error) {
 	var a Account
 	err := rows.Scan(&a.ID, &a.UserID, &a.Provider, &a.DisplayName, &a.CredentialsJSON,
-		&a.Status, &a.QuotaBytes, &a.UsedBytes, &a.Priority, &a.CreatedAt, &a.LastCheckedAt)
+		&a.Status, &a.QuotaBytes, &a.UsedBytes, &a.Priority, &a.CreatedAt, &a.LastCheckedAt,
+		&a.SyncIntervalMinutes)
 	if err != nil {
 		return nil, err
 	}

@@ -151,7 +151,17 @@ they can be browsed in the same file manager:
   characters and bounded in length. Malformed MIME types are discarded. Every
   download response carries `nosniff` and a sandboxing CSP.
 
+- Stopping a scan marks it `cancelled` first, so a page already being fetched
+  can't be committed afterwards, then interrupts its worker. Nothing is removed.
+- Each page commit counts the entries it added and changed (name, folder, size,
+  type or modified time), and completion counts those removed.
+
 At most two scans run at a time, one per account.
+
+Accounts with a `sync_interval_minutes` are scanned again by themselves. Once a
+minute the scanner starts a scan for each one whose last scan ended, however it
+ended, at least that long ago. A provider that keeps failing is therefore tried
+once per interval. Accounts that need to be reconnected are left alone.
 
 ## Access control
 

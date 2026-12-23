@@ -45,6 +45,9 @@ type Account struct {
 	Priority        int        `json:"priority"`
 	CreatedAt       time.Time  `json:"created_at"`
 	LastCheckedAt   *time.Time `json:"last_checked_at,omitempty"`
+	// SyncIntervalMinutes is how often the account is scanned again by
+	// itself; nil = only by hand.
+	SyncIntervalMinutes *int `json:"sync_interval_minutes,omitempty"`
 }
 
 // Origin values for File.Origin.
@@ -92,15 +95,21 @@ const (
 	ScanRunning   = "running"
 	ScanCompleted = "completed"
 	ScanFailed    = "failed"
+	ScanCancelled = "cancelled"
 )
 
 // Scan is one discovery pass over a provider account.
 type Scan struct {
-	ID           int64      `json:"id"`
-	AccountID    int64      `json:"account_id"`
-	RequestedBy  *int64     `json:"-"`
-	Status       string     `json:"status"`
-	ItemsSeen    int64      `json:"items_seen"`
+	ID          int64  `json:"id"`
+	AccountID   int64  `json:"account_id"`
+	RequestedBy *int64 `json:"-"`
+	Status      string `json:"status"`
+	ItemsSeen   int64  `json:"items_seen"`
+	// What changed in the index: files and folders that are new, different
+	// (for a folder: renamed or moved) or gone from the provider.
+	ItemsAdded   int64      `json:"items_added"`
+	ItemsUpdated int64      `json:"items_updated"`
+	ItemsRemoved int64      `json:"items_removed"`
 	FoldersDone  int64      `json:"folders_done"`
 	FoldersTotal int64      `json:"folders_total"`
 	Error        *string    `json:"error,omitempty"`

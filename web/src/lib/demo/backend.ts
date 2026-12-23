@@ -13,7 +13,7 @@ import { ApiError, type Account, type APIKey, type FileNode, type PresignedURL,
 import { canSee, changeShares, directory, fileAccess, grant, listRoot, myUsage, ownsFile,
   requireModifiable, requirePrivilege, requireVisible, requireWritableFolder, sharedByMe, sharedWithMe,
   requirePool, seesPool, usageByUser, view } from "./access";
-import { advanceScans, isDiscoveredNode, latestScans, startScan } from "./discovery";
+import { advanceScans, isDiscoveredNode, latestScans, nextSync, startScan, stopScan } from "./discovery";
 import { DEMO_PASSWORD } from "./credentials";
 import { ALL_PRIVILEGES, DEMO_ADMIN, GB } from "./seed";
 import { db, getBlob, nextId, persist, putBlob } from "./store";
@@ -285,7 +285,9 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   // --- Providers & accounts ----------------------------------------------
   if (method === "GET" && path === "/api/providers") return send(PROVIDERS);
   if (method === "GET" && path === "/api/accounts") {
-    return send(seesPool(currentUser()) ? state.accounts : state.accounts.map(({ id, provider }) => ({ id, provider })));
+    return send(seesPool(currentUser())
+      ? state.accounts.map((a) => ({ ...a, next_sync_at: nextSync(a, state.scans) }))
+      : state.accounts.map(({ id, provider }) => ({ id, provider })));
   }
 
   if (method === "POST" && path === "/api/accounts") {
@@ -308,6 +310,13 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   }
 
   const accountId = path.match(/^\/api\/accounts\/(\d+)$/);
+  if (method === "PUT" && accountId) {
+    const account = state.accounts.find((a) => a.id === Number(accountId[1]));
+    if (!account) throw new ApiError(404, "account not found");
+    account.sync_interval_minutes = Number((b as Record<string, unknown>).sync_interval_minutes) || undefined;
+    persist();
+    return send(undefined);
+  }
   if (method === "DELETE" && accountId) {
     const id = Number(accountId[1]);
     state.accounts = state.accounts.filter((a) => a.id !== id);
@@ -329,6 +338,12 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
       throw new ApiError(409, "the account needs to be reconnected before it can be scanned");
     }
     const { scan } = startScan(state, account.id, nextId);
+    persist();
+    return send(scan);
+  }
+  if (method === "DELETE" && scanAccount) {
+    const scan = stopScan(state, Number(scanAccount[1]));
+    if (!scan) throw new ApiError(404, "no scan is in progress for this account");
     persist();
     return send(scan);
   }
