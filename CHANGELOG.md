@@ -8,9 +8,9 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [1.3.1] — 2026-12-23
 
-Deleting a folder now really frees its space at the storage providers. No
-migration. Files left behind by folders deleted before this version aren't
-cleaned up: see
+Deleting a folder now also deletes its files at the storage providers, instead
+of leaving them there using space. No migration from 1.3.0. Files left behind
+by earlier versions aren't cleaned up: see
 [Upgrading](https://github.com/Kayamii/UniDisk/blob/v1.3.1/docs/UPGRADING.md#from-130-to-131).
 
 ### Fixed
@@ -24,6 +24,8 @@ cleaned up: see
 - After a deletion UniDisk checks how full the account is, so uploads can use
   the freed space. Before, a full account could stay "full".
 - When a proxy in front of UniDisk gives up waiting, the app says so.
+- Deleting an item that is already being deleted answers 409 instead of
+  starting again.
 
 ## [1.3.0] — 2026-12-23
 
