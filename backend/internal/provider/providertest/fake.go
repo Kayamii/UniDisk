@@ -294,3 +294,12 @@ func (f *Fake) Tree() []string {
 	sort.Strings(out)
 	return out
 }
+
+// Edit replaces a file's content, as if done outside UniDisk.
+func (f *Fake) Edit(id string, content []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	it := f.items[id]
+	it.Size, it.ModifiedAt = int64(len(content)), it.ModifiedAt.Add(time.Hour)
+	f.items[id], f.content[id] = it, content
+}

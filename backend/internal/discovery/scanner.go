@@ -69,7 +69,7 @@ type Scanner struct {
 	mu      sync.Mutex
 	ctx     context.Context // cancelled by Shutdown
 	stop    context.CancelFunc
-	running map[int64]context.CancelFunc // by account id
+	running map[int64]worker // by account id
 	// pending holds a scan started while the account's previous worker was
 	// still winding down (its scan already finished in the database); it is
 	// launched as soon as that worker exits. By account id.
@@ -79,6 +79,12 @@ type Scanner struct {
 	// afterRun, if set, runs after a scan returns but before its worker
 	// exits. Tests use it to hold that window open.
 	afterRun func()
+}
+
+// worker is the goroutine running an account's scan.
+type worker struct {
+	scanID int64
+	cancel context.CancelFunc
 }
 
 // New builds a scanner. Call Resume once at startup and Shutdown on exit.
@@ -92,7 +98,7 @@ func New(st *store.Store, p *pool.Service, reg *provider.Registry) *Scanner {
 		backoff:  func(n int) time.Duration { return time.Duration(1<<n) * time.Second },
 		ctx:      ctx,
 		stop:     stop,
-		running:  map[int64]context.CancelFunc{},
+		running:  map[int64]worker{},
 		pending:  map[int64]int64{},
 	}
 }
@@ -148,12 +154,37 @@ func (s *Scanner) Resume(ctx context.Context) error {
 // fails, the caller should Resume so the scan is picked up again.
 func (s *Scanner) Cancel(accountID int64) {
 	s.mu.Lock()
-	cancel := s.running[accountID]
+	w, ok := s.running[accountID]
 	delete(s.pending, accountID)
 	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if ok {
+		w.cancel()
 	}
+}
+
+// Stop ends the account's queued or running scan for good, keeping what it has
+// indexed so far. store.ErrNotFound means there was none.
+func (s *Scanner) Stop(ctx context.Context, accountID int64) (*store.Scan, error) {
+	sc, err := s.store.ActiveScan(ctx, accountID)
+	if err != nil {
+		return nil, err
+	}
+	// Recorded first: from then on the worker can't record anything more,
+	// wherever it is (store.ErrScanEnded).
+	err = s.store.CancelScan(ctx, sc.ID, accountID)
+	if err != nil && !errors.Is(err, store.ErrScanEnded) { // ended by itself just now
+		return nil, err
+	}
+	s.mu.Lock()
+	// It can be both, if Resume launched it again while it was running.
+	if s.pending[accountID] == sc.ID {
+		delete(s.pending, accountID)
+	}
+	if w, ok := s.running[accountID]; ok && w.scanID == sc.ID {
+		w.cancel()
+	}
+	s.mu.Unlock()
+	return s.store.ScanByID(ctx, sc.ID)
 }
 
 // Shutdown stops all scans and waits for them to return. Interrupted scans
@@ -179,12 +210,13 @@ func (s *Scanner) launch(scanID, accountID int64) {
 	}
 	if _, busy := s.running[accountID]; busy {
 		// The account's worker is still exiting. A new scan row can only
-		// exist once the previous scan finished, so run it next.
-		s.pending[accountID] = scanID
+		// exist once the previous scan finished, so run it next. The newest
+		// counts: an older one has been stopped since it was created.
+		s.pending[accountID] = max(s.pending[accountID], scanID)
 		return
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	s.running[accountID] = cancel
+	s.running[accountID] = worker{scanID, cancel}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -217,12 +249,15 @@ func (s *Scanner) launch(scanID, accountID int64) {
 // run executes one scan to completion, failure, or interruption.
 func (s *Scanner) run(ctx context.Context, scanID, accountID int64) {
 	fail := func(userMsg string, err error) {
+		if errors.Is(err, store.ErrScanEnded) {
+			return // stopped meanwhile
+		}
 		log.Printf("discovery: scan %d of account %d failed: %v", scanID, accountID, err)
 		// The scan's context may be the reason we're failing; record the
 		// failure regardless.
 		bg, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if ferr := s.store.FailScan(bg, scanID, accountID, userMsg); ferr != nil {
+		if ferr := s.store.FailScan(bg, scanID, accountID, userMsg); ferr != nil && !errors.Is(ferr, store.ErrScanEnded) {
 			log.Printf("discovery: could not record failure of scan %d: %v", scanID, ferr)
 		}
 	}
@@ -256,6 +291,10 @@ func (s *Scanner) run(ctx context.Context, scanID, accountID int64) {
 			fail("could not read scan progress", err)
 		}
 		return
+	}
+
+	if sc.Status != store.ScanRunning {
+		return // stopped before it began
 	}
 
 	var (

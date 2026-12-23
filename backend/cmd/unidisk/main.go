@@ -82,6 +82,7 @@ func main() {
 	if err := scanner.Resume(context.Background()); err != nil {
 		log.Printf("discovery: could not resume interrupted scans: %v", err)
 	}
+	scanner.RunSchedule()
 
 	srv := api.NewServer(st, authSvc, tokens, registry, poolSvc, scanner, cryptoBox, cfg.PublicURL)
 	trusted, err := api.ParseTrustedProxies(cfg.TrustedProxies)

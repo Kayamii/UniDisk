@@ -72,6 +72,7 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	// which providers are connected).
 	handle("GET /api/providers", s.requirePrivilege(store.PrivProvidersManage, s.handleListProviders))
 	handle("GET /api/accounts", s.requirePrivilege(store.PrivFilesView, s.handleListAccounts))
+	handle("PUT /api/accounts/{id}", s.requirePrivilege(store.PrivProvidersManage, s.handleUpdateAccount))
 	handle("POST /api/accounts", s.requirePrivilege(store.PrivProvidersManage, s.handleAddAccount))
 	handle("DELETE /api/accounts/{id}", s.requirePrivilege(store.PrivProvidersManage, s.handleDeleteAccount))
 
@@ -79,6 +80,7 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	// managed with providers.manage; the indexed files are then visible
 	// through the normal file endpoints (files.view).
 	handle("POST /api/accounts/{id}/scan", s.requirePrivilege(store.PrivProvidersManage, s.handleStartScan))
+	handle("DELETE /api/accounts/{id}/scan", s.requirePrivilege(store.PrivProvidersManage, s.handleStopScan))
 	handle("GET /api/scans", s.requirePrivilege(store.PrivProvidersManage, s.handleListScans))
 
 	// OAuth "Connect" flow. /start needs providers.manage; /callback is the

@@ -35,6 +35,26 @@ func (s *Server) handleStartScan(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleStopScan ends the scan in progress (DELETE /api/accounts/{id}/scan) and
+// answers with it. What it indexed so far stays; nothing is removed.
+func (s *Server) handleStopScan(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	sc, err := s.scanner.Stop(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "no scan is in progress for this account")
+		return
+	}
+	if err != nil {
+		log.Printf("stop scan of account %d: %v", id, err)
+		writeError(w, http.StatusInternalServerError, "could not stop the scan")
+		return
+	}
+	writeJSON(w, http.StatusOK, sc)
+}
+
 // handleListScans returns the latest scan of every account (GET /api/scans),
 // which is what the dashboard needs to show status and progress.
 func (s *Server) handleListScans(w http.ResponseWriter, r *http.Request) {

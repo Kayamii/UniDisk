@@ -217,7 +217,7 @@ const (
 // ListFolder lists the direct, non-trashed children of a folder ("" = My
 // Drive's root). Only My Drive is walked: shared drives and "Shared with me"
 // items outside it are not indexed. A file with several parents is indexed
-// once, under whichever parent was listed last.
+// once, under whichever parent is listed first.
 func (p *Provider) ListFolder(ctx context.Context, creds map[string]string, folderID, pageToken string) ([]provider.RemoteItem, string, error) {
 	svc, err := p.driveService(ctx, creds)
 	if err != nil {

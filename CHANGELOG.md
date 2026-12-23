@@ -6,6 +6,18 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Auto-rescan**: each account can be indexed again by itself every hour, 6
+  hours, day or week. It's off until you turn it on under Providers, or with
+  `PUT /api/accounts/{id}`.
+- A scan in progress can be stopped (**Stop**, or
+  `DELETE /api/accounts/{id}/scan`). What it indexed so far stays.
+- A finished scan says how many items were new, changed and removed.
+
+### Changed
+- The database moves to schema version 5, after a backup. Earlier versions
+  can't open it afterwards.
+
 ## [1.3.1] — 2026-12-23
 
 Deleting a folder now also deletes its files at the storage providers, instead

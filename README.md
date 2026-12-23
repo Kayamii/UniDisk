@@ -315,7 +315,8 @@ files.
 ### Index files already in your accounts
 Accounts usually hold files from before UniDisk. When you connect an account,
 UniDisk indexes its existing content in the background; **Providers → Scan /
-Rescan** does it again on demand. The content then appears in **Files** under a
+Rescan** does it again on demand, and **Auto-rescan** next to it repeats it
+every hour, 6 hours, day or week (off unless you turn it on). The content then appears in **Files** under a
 folder named after the account, with the provider's own folder structure.
 
 - **Read-only.** Indexed files can be browsed, searched, previewed, downloaded
@@ -329,6 +330,10 @@ folder named after the account, with the provider's own folder structure.
   a failed scan leaves the index as it was. Files you uploaded through UniDisk are
   recognised and are not indexed a second time.
 - **Resumable.** A scan interrupted by a restart continues where it stopped.
+- **Can be stopped.** What was indexed so far stays, and nothing is removed. An
+  account with Auto-rescan on is scanned again when its next turn comes.
+- **Says what changed.** A finished scan shows how many items were new, changed
+  and removed since the one before.
 - **Who can do what.** Scanning needs `providers.manage`. Only
   admins (`files.all`) see indexed files until they share the account's folder
   or something in it; shared indexed files can be viewed, and downloaded with
@@ -345,8 +350,9 @@ folder named after the account, with the provider's own folder structure.
 | --- | --- |
 | ![Home](docs/screenshots/discovery-home.png) | ![Providers](docs/screenshots/discovery-providers.png) |
 
-- **Not live.** The index reflects the last scan; rescan to pick up changes made
-  outside UniDisk. Downloading an item deleted in the provider since the last
+- **Not live.** The index reflects the last scan; rescan, or turn on
+  Auto-rescan, to pick up changes made outside UniDisk. Every scan lists the
+  whole account, so pick a longer interval for very large ones. Downloading an item deleted in the provider since the last
   scan fails until the next scan removes it.
 
 ### API keys (use UniDisk from your apps)
@@ -417,9 +423,11 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `GET` | `/api/me/usage` | What you store: total, by type, 10 largest files, items shared, and the free space for everyone |
 | `GET` | `/api/stats` | Pool capacity and accounts; needs `files.all` or `providers.manage` as well as `files.view` |
 | `GET` | `/api/stats/users` | Files and bytes per user; same access as `/api/stats` |
-| `GET` | `/api/accounts` | Connected accounts; without `files.all` or `providers.manage`, only each one's `id` and `provider` |
+| `GET` | `/api/accounts` | Connected accounts; without `files.all` or `providers.manage`, only each one's `id` and `provider`. `next_sync_at` is when an account is scanned again by itself |
 | `POST` | `/api/accounts/{id}/scan` | Index an account's existing content (`202`; `200` if one is already running) |
-| `GET` | `/api/scans` | Latest scan per account: status, progress, error |
+| `DELETE` | `/api/accounts/{id}/scan` | Stop the scan in progress, keeping what it indexed (`404` if there is none) |
+| `PUT` | `/api/accounts/{id}` | Scan the account again every `sync_interval_minutes`: 60 to 43200, or 0 for off |
+| `GET` | `/api/scans` | Latest scan per account: status, progress, items added, updated and removed, error |
 | `GET` | `/s/{token}` | Public download (no auth) |
 
 ---

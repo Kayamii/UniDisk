@@ -1,16 +1,22 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
-import { HardDrive, Loader2, RefreshCw, ScanSearch, Trash2 } from "lucide-react";
+import { CircleStop, HardDrive, Loader2, RefreshCw, ScanSearch, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, type Account, type Scan } from "@/lib/api";
-import { formatAgo, providerTitle } from "@/lib/providers";
+import { formatAgo, formatInterval, formatUntil, providerTitle } from "@/lib/providers";
 import { formatBytes } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { AddProviderDialog } from "@/components/AddProviderDialog";
 import { useConfirm } from "@/components/ConfirmDialog";
 
 const SCAN_POLL_MS = 2000;
+// While nothing is being indexed: often enough to notice a scheduled scan.
+const IDLE_POLL_MS = 60_000;
+
+/** Choices of automatic rescan, in minutes; 0 is off. */
+const INTERVALS = [0, 60, 360, 1440, 10080];
 
 const isActive = (s?: Scan) => s?.status === "queued" || s?.status === "running";
 
@@ -22,6 +28,8 @@ export function ProvidersPage() {
   const [reconnecting, setReconnecting] = useState<number | null>(null);
   // Latest discovery scan per account id.
   const [scans, setScans] = useState<Record<number, Scan>>({});
+  // The account whose scan is being started or stopped.
+  const [switching, setSwitching] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [params, setParams] = useSearchParams();
 
@@ -48,13 +56,36 @@ export function ProvidersPage() {
   }, []);
 
   // Poll while any scan is in progress, so progress and completion show up
-  // without a reload. Stops by itself once every scan has finished.
+  // without a reload.
   const scanning = Object.values(scans).some(isActive);
   useEffect(() => {
     if (!scanning) return;
-    const t = setTimeout(loadScans, SCAN_POLL_MS);
-    return () => clearTimeout(t);
-  }, [scanning, scans, loadScans]);
+    const t = setInterval(loadScans, SCAN_POLL_MS);
+    return () => clearInterval(t);
+  }, [scanning, loadScans]);
+
+  // Otherwise look now and then for scans the schedule started. The accounts
+  // are read again too: when the next scan is due changes with each one.
+  const scheduled = accounts.some((a) => a.sync_interval_minutes);
+  const refresh = useCallback(() => {
+    api.accounts().then(setAccounts).catch(() => {
+      // Keep the last known values.
+    });
+    loadScans();
+  }, [loadScans]);
+  useEffect(() => {
+    if (scanning || !scheduled) return;
+    const t = setInterval(refresh, IDLE_POLL_MS);
+    return () => clearInterval(t);
+  }, [scanning, scheduled, refresh]);
+  // And whenever one ends, even while others go on.
+  const active = Object.values(scans).filter(isActive).map((s) => s.id).join();
+  const wasActive = useRef("");
+  useEffect(() => {
+    const now = active.split(",");
+    if (wasActive.current && wasActive.current.split(",").some((id) => !now.includes(id))) refresh();
+    wasActive.current = active;
+  }, [active, refresh]);
 
   // Surface the OAuth callback result (left in the URL) as a toast, then clear it.
   const connected = params.get("connected");
@@ -83,11 +114,43 @@ export function ProvidersPage() {
   }
 
   async function scan(a: Account) {
+    setSwitching(a.id);
     try {
       const sc = await api.startScan(a.id);
       setScans((prev) => ({ ...prev, [a.id]: sc }));
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : "Could not start the scan");
+    } finally {
+      setSwitching(null);
+    }
+  }
+
+  async function stop(a: Account) {
+    setSwitching(a.id);
+    try {
+      const sc = await api.stopScan(a.id);
+      setScans((prev) => ({ ...prev, [a.id]: sc }));
+    } catch (e) {
+      // 404: it finished in the meantime, which the refresh shows.
+      if (!(e instanceof ApiError && e.status === 404)) {
+        toast.error(e instanceof ApiError ? e.message : "Could not stop indexing");
+      }
+      loadScans();
+    } finally {
+      setSwitching(null);
+    }
+  }
+
+  async function setSyncInterval(a: Account, minutes: number) {
+    const show = (value?: number) =>
+      setAccounts((prev) => prev.map((x) => (x.id === a.id ? { ...x, sync_interval_minutes: value } : x)));
+    show(minutes || undefined);
+    try {
+      await api.setSyncInterval(a.id, minutes);
+      refresh();
+    } catch (e) {
+      show(a.sync_interval_minutes);
+      toast.error(e instanceof ApiError ? e.message : "Could not save how often to rescan");
     }
   }
 
@@ -156,10 +219,10 @@ export function ProvidersPage() {
                           {a.status === "error" ? "needs reconnection" : a.status}
                         </span>
                       </p>
-                      <ScanLine scan={sc} />
+                      <ScanLine scan={sc} nextAt={a.next_sync_at} />
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1 self-end sm:self-auto">
+                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-1 self-end sm:self-auto">
                     {needsReconnect && oauthProviders.has(a.provider) && (
                       <Button
                         variant="outline"
@@ -172,11 +235,28 @@ export function ProvidersPage() {
                       </Button>
                     )}
                     {!needsReconnect && (
+                      <IntervalSelect account={a} onChange={(minutes) => setSyncInterval(a, minutes)} />
+                    )}
+                    {isActive(sc) ? (
                       <Button
                         variant="ghost"
                         size="sm"
+                        className="sm:w-24 sm:justify-start"
+                        // Not the second click of a double click on Scan, which was here.
+                        onClick={(e) => e.detail < 2 && stop(a)}
+                        disabled={switching === a.id}
+                        title="Stop indexing. What was indexed so far stays."
+                      >
+                        <CircleStop className="mr-1.5 h-3.5 w-3.5" />
+                        Stop
+                      </Button>
+                    ) : !needsReconnect && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="sm:w-24 sm:justify-start"
                         onClick={() => scan(a)}
-                        disabled={isActive(sc)}
+                        disabled={switching === a.id}
                         title="Index the files already stored in this account"
                       >
                         <ScanSearch className="mr-1.5 h-3.5 w-3.5" />
@@ -197,9 +277,47 @@ export function ProvidersPage() {
   );
 }
 
-/** ScanLine summarises an account's latest discovery scan in one line. */
-function ScanLine({ scan }: { scan?: Scan }) {
-  if (!scan) return null;
+/** IntervalSelect chooses how often an account is indexed again by itself. */
+function IntervalSelect({ account, onChange }: { account: Account; onChange: (minutes: number) => void }) {
+  const current = account.sync_interval_minutes ?? 0;
+  // The API accepts other intervals than the ones offered here.
+  const choices = INTERVALS.includes(current) ? INTERVALS : [...INTERVALS, current].sort((a, b) => a - b);
+  return (
+    <Select value={String(current)} onValueChange={(v) => onChange(Number(v))}>
+      <SelectTrigger className="h-8 w-auto gap-1.5 text-xs sm:w-48" aria-label={`Auto-rescan of ${account.display_name}`}>
+        <span className="text-muted-foreground">Auto-rescan</span>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent align="end">
+        {choices.map((m) => (
+          <SelectItem key={m} value={String(m)}>
+            {m === 0 ? "Off" : formatInterval(m)}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+/** changes lists what a scan changed: "2 new, 1 removed". */
+function changes(scan: Scan): string {
+  // On a first scan everything is new, which the total already says.
+  if (scan.items_added === scan.items_seen && !scan.items_updated && !scan.items_removed) return "";
+  return [
+    [scan.items_added, "new"] as const,
+    [scan.items_updated, "changed"] as const,
+    [scan.items_removed, "removed"] as const,
+  ]
+    .filter(([n]) => n > 0)
+    .map(([n, what]) => `${n.toLocaleString()} ${what}`)
+    .join(", ");
+}
+
+/** ScanLine summarises an account's latest discovery scan, and when the next is. */
+function ScanLine({ scan, nextAt }: { scan?: Scan; nextAt?: string }) {
+  if (!scan) {
+    return nextAt ? <p className="mt-0.5 text-xs text-muted-foreground">Indexing starts {formatUntil(nextAt)}</p> : null;
+  }
   const items = scan.items_seen.toLocaleString();
   if (scan.status === "queued" || scan.status === "running") {
     const folders =
@@ -215,15 +333,26 @@ function ScanLine({ scan }: { scan?: Scan }) {
   }
   if (scan.status === "failed") {
     return (
-      // Touch has no hover title: show up to two lines on phones.
-      <p className="mt-0.5 line-clamp-2 break-words text-xs text-destructive sm:line-clamp-none sm:truncate" role="status" title={scan.error}>
-        Indexing failed: {scan.error ?? "unknown error"}
-      </p>
+      <>
+        {/* Touch has no hover title: show up to two lines on phones. */}
+        <p className="mt-0.5 line-clamp-2 break-words text-xs text-destructive sm:line-clamp-none sm:truncate" role="status" title={scan.error}>
+          Indexing failed: {scan.error ?? "unknown error"}
+        </p>
+        {nextAt && <p className="mt-0.5 text-xs text-muted-foreground">Next try {formatUntil(nextAt)}</p>}
+      </>
     );
   }
+  const result = [
+    scan.status === "cancelled" ? `Indexing stopped after ${items} items` : `Indexed ${items} items`,
+    changes(scan),
+  ];
+  // The times are outside the status, or a screen reader would read it out
+  // again whenever they change.
+  const times = [formatAgo(scan.finished_at), nextAt && `next ${formatUntil(nextAt)}`];
   return (
-    <p className="mt-0.5 text-xs text-muted-foreground" role="status">
-      Indexed {items} items · {formatAgo(scan.finished_at)}
+    <p className="mt-0.5 text-xs text-muted-foreground">
+      <span role="status">{result.filter(Boolean).join(" · ")}</span>
+      {times.filter(Boolean).map((t) => ` · ${t}`)}
     </p>
   );
 }

@@ -44,6 +44,10 @@ export interface Account {
   used_bytes: number;
   priority: number;
   created_at: string;
+  /** How often it's scanned again by itself; absent when off. */
+  sync_interval_minutes?: number;
+  /** When it's scanned again by itself, if it is. */
+  next_sync_at?: string;
 }
 
 export interface FileNode {
@@ -125,7 +129,7 @@ export interface Page { limit: number; offset: number }
 export const isDiscovered = (f: FileNode) => f.origin === "discovered";
 export const isDownloadable = (f: FileNode) => !f.is_dir && f.downloadable !== false;
 
-export type ScanStatus = "queued" | "running" | "completed" | "failed";
+export type ScanStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
 
 /** One discovery pass over a provider account. */
 export interface Scan {
@@ -133,6 +137,9 @@ export interface Scan {
   account_id: number;
   status: ScanStatus;
   items_seen: number;
+  items_added: number;
+  items_updated: number;
+  items_removed: number;
   folders_done: number;
   folders_total: number;
   error?: string;
@@ -363,6 +370,10 @@ export const api = {
   // Discovery: index content that already exists in an account.
   scans: () => request<Scan[]>("GET", "/api/scans"),
   startScan: (accountId: number) => request<Scan>("POST", `/api/accounts/${accountId}/scan`),
+  stopScan: (accountId: number) => request<Scan>("DELETE", `/api/accounts/${accountId}/scan`),
+  /** Scans the account again every so many minutes; 0 turns it off. */
+  setSyncInterval: (accountId: number, minutes: number) =>
+    request<void>("PUT", `/api/accounts/${accountId}`, { sync_interval_minutes: minutes }),
 
   // Files. Pass a page to fetch a window of a large folder. mineOnly keeps
   // an admin's top level to their own items.

@@ -16,12 +16,17 @@ var ErrScanActive = errors.New("a scan is already in progress for this account")
 // for the status display; older rows are pruned when a scan finishes).
 const scansKept = 10
 
-const scanCols = `id, account_id, requested_by, status, items_seen, folders_done,
-	folders_total, error, created_at, started_at, updated_at, finished_at`
+// ErrScanEnded is returned when recording something for a scan that is no
+// longer queued or running, because it was cancelled meanwhile.
+var ErrScanEnded = errors.New("the scan has ended")
+
+const scanCols = `id, account_id, requested_by, status, items_seen, items_added,
+	items_updated, items_removed, folders_done, folders_total, error, created_at, started_at, updated_at, finished_at`
 
 func scanScan(row interface{ Scan(...any) error }) (*Scan, error) {
 	var sc Scan
 	err := row.Scan(&sc.ID, &sc.AccountID, &sc.RequestedBy, &sc.Status, &sc.ItemsSeen,
+		&sc.ItemsAdded, &sc.ItemsUpdated, &sc.ItemsRemoved,
 		&sc.FoldersDone, &sc.FoldersTotal, &sc.Error, &sc.CreatedAt, &sc.StartedAt,
 		&sc.UpdatedAt, &sc.FinishedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -214,6 +219,9 @@ func (s *Store) CommitScanPage(ctx context.Context, p ScanPage) (ScanPageResult,
 		return result, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := requireActive(ctx, tx, p.ScanID); err != nil {
+		return result, err
+	}
 
 	var parentID int64
 	err = tx.QueryRowContext(ctx,
@@ -227,22 +235,49 @@ func (s *Store) CommitScanPage(ctx context.Context, p ScanPage) (ScanPageResult,
 	}
 
 	now := time.Now().UTC()
-	var queued int64
+	var queued, added, updated int64
 	for _, it := range p.Items {
 		// '' is reserved for the account root; an item claiming to be its
 		// own folder would create a cycle.
 		if it.RemoteID == "" || it.RemoteID == p.Folder {
 			continue
 		}
-		var managed bool
-		if err := tx.QueryRowContext(ctx,
-			`SELECT EXISTS (SELECT 1 FROM files WHERE account_id = ? AND remote_id = ? AND origin = 'managed')`,
-			p.Account.ID, it.RemoteID).Scan(&managed); err != nil {
+		// What's known about the object; a managed row comes first.
+		var (
+			known    = true
+			origin   string
+			was      DiscoveredItem
+			wasIn    sql.NullInt64
+			wasMtime sql.NullTime
+			seenIn   sql.NullInt64
+		)
+		err := tx.QueryRowContext(ctx,
+			`SELECT origin, name, is_dir, size_bytes, mime_type, parent_id, provider_modified_at, last_seen_scan_id FROM files
+			 WHERE account_id = ? AND remote_id = ? ORDER BY origin = 'managed' DESC LIMIT 1`,
+			p.Account.ID, it.RemoteID).Scan(&origin, &was.Name, &was.IsDir, &was.Size, &was.MimeType, &wasIn, &wasMtime, &seenIn)
+		if errors.Is(err, sql.ErrNoRows) {
+			known = false
+		} else if err != nil {
 			return result, err
 		}
-		if managed {
+		if origin == OriginManaged {
 			result.SkippedManaged = true
 			continue
+		}
+		// Listed before by this scan: it has several parents (Google Drive), or
+		// was moved meanwhile. It stays where it was first; going back and forth
+		// would look like a change in every scan.
+		if known && seenIn.Valid && seenIn.Int64 == p.ScanID {
+			continue
+		}
+		switch {
+		case !known:
+			added++
+		case was.Name != it.Name || wasIn.Int64 != parentID || was.IsDir != it.IsDir,
+			// A folder's own date changes with its content, which is counted
+			// already.
+			!it.IsDir && (was.Size != it.Size || was.MimeType != it.MimeType || !sameTime(wasMtime, it.ModifiedAt)):
+			updated++
 		}
 
 		if _, err := tx.ExecContext(ctx,
@@ -296,13 +331,15 @@ func (s *Store) CommitScanPage(ctx context.Context, p ScanPage) (ScanPageResult,
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE scans SET
 			items_seen = items_seen + ?,
+			items_added = items_added + ?,
+			items_updated = items_updated + ?,
 			folders_total = folders_total + ?,
 			folders_done = folders_done + ?,
 			current_folder = CASE WHEN ? THEN NULL ELSE current_folder END,
 			page_token = CASE WHEN ? THEN NULL ELSE ? END,
 			updated_at = ?
 		 WHERE id = ?`,
-		len(p.Items), queued, boolInt(done), done, done, p.NextToken, now, p.ScanID); err != nil {
+		len(p.Items), added, updated, queued, boolInt(done), done, done, p.NextToken, now, p.ScanID); err != nil {
 		return result, err
 	}
 	if done {
@@ -346,13 +383,22 @@ func (s *Store) FinishScan(ctx context.Context, scanID, accountID int64) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	// Stale rows; their discovered descendants cascade.
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM files
-		 WHERE account_id = ? AND origin = 'discovered' AND remote_id <> ''
-		   AND (last_seen_scan_id IS NULL OR last_seen_scan_id <> ?)`, accountID, scanID); err != nil {
+	if err := requireActive(ctx, tx, scanID); err != nil {
 		return err
+	}
+
+	// Stale rows; their discovered descendants cascade (and are stale too, so
+	// counting first counts them all).
+	const stale = ` FROM files WHERE account_id = ? AND origin = 'discovered' AND remote_id <> ''
+		   AND (last_seen_scan_id IS NULL OR last_seen_scan_id <> ?)`
+	var removed int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)`+stale, accountID, scanID).Scan(&removed); err != nil {
+		return err
+	}
+	if removed > 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE`+stale, accountID, scanID); err != nil {
+			return err
+		}
 	}
 
 	if err := pruneManagedFolders(ctx, tx, scanID, accountID); err != nil {
@@ -367,7 +413,7 @@ func (s *Store) FinishScan(ctx context.Context, scanID, accountID int64) error {
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE scans SET status = 'completed', error = NULL, current_folder = NULL, page_token = NULL,
-			updated_at = ?, finished_at = ? WHERE id = ?`, now, now, scanID); err != nil {
+			items_removed = items_removed + ?, updated_at = ?, finished_at = ? WHERE id = ?`, removed, now, now, scanID); err != nil {
 		return err
 	}
 	if err := endScan(ctx, tx, scanID, accountID); err != nil {
@@ -376,14 +422,64 @@ func (s *Store) FinishScan(ctx context.Context, scanID, accountID int64) error {
 	return tx.Commit()
 }
 
+// requireActive makes sure a scan wasn't cancelled before more is recorded for
+// it. That matters most for FinishScan: a cancelled scan has no folders left
+// to list, which must not be taken for having seen everything.
+func requireActive(ctx context.Context, tx *sql.Tx, scanID int64) error {
+	var active bool
+	err := tx.QueryRowContext(ctx,
+		`SELECT status IN ('queued', 'running') FROM scans WHERE id = ?`, scanID).Scan(&active)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !active {
+		return ErrScanEnded
+	}
+	return err
+}
+
+func sameTime(a sql.NullTime, b *time.Time) bool {
+	if !a.Valid || b == nil {
+		return !a.Valid && b == nil
+	}
+	return a.Time.Equal(*b)
+}
+
 // FailScan records a scan failure. The index is left as it was: entries
 // recorded so far are kept and nothing is removed.
 func (s *Store) FailScan(ctx context.Context, scanID, accountID int64, msg string) error {
+	return s.stopScan(ctx, scanID, accountID, ScanFailed, &msg)
+}
+
+// CancelScan ends a scan at someone's request. Like a failed scan, it leaves
+// the index as it is.
+func (s *Store) CancelScan(ctx context.Context, scanID, accountID int64) error {
+	return s.stopScan(ctx, scanID, accountID, ScanCancelled, nil)
+}
+
+// ActiveScan returns the account's queued or running scan, or ErrNotFound.
+func (s *Store) ActiveScan(ctx context.Context, accountID int64) (*Scan, error) {
+	return s.activeScanFor(ctx, accountID)
+}
+
+func (s *Store) stopScan(ctx context.Context, scanID, accountID int64, status string, msg *string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := requireActive(ctx, tx, scanID); err != nil {
+		return err
+	}
+	// UniDisk's own uploads on S3 each have a folder, "ab12cd34/". Those this
+	// scan found but didn't list yet are known by the key of the upload in them
+	// ('0' is the character after '/').
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE scan_queue SET held_managed = 1
+		 WHERE scan_id = ? AND done = 0 AND substr(remote_id, -1) = '/'
+		   AND EXISTS (SELECT 1 FROM files m WHERE m.account_id = ? AND m.origin = 'managed'
+			AND m.remote_id > scan_queue.remote_id
+			AND m.remote_id < substr(scan_queue.remote_id, 1, length(scan_queue.remote_id) - 1) || '0')`,
+		scanID, accountID); err != nil {
+		return err
+	}
 	// Pruning only removes empty folders that held UniDisk's own files, so it
 	// is safe even when the scan did not finish.
 	if err := pruneManagedFolders(ctx, tx, scanID, accountID); err != nil {
@@ -391,8 +487,8 @@ func (s *Store) FailScan(ctx context.Context, scanID, accountID int64, msg strin
 	}
 	now := time.Now().UTC()
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE scans SET status = 'failed', error = ?, current_folder = NULL, page_token = NULL,
-			updated_at = ?, finished_at = ? WHERE id = ?`, msg, now, now, scanID); err != nil {
+		`UPDATE scans SET status = ?, error = ?, current_folder = NULL, page_token = NULL,
+			updated_at = ?, finished_at = ? WHERE id = ?`, status, msg, now, now, scanID); err != nil {
 		return err
 	}
 	if err := endScan(ctx, tx, scanID, accountID); err != nil {
@@ -406,7 +502,8 @@ func (s *Store) FailScan(ctx context.Context, scanID, accountID int64, msg strin
 // folder exists only because of UniDisk's own uploads (S3 stores each upload
 // under its own key prefix), so showing it as an empty indexed folder would
 // be noise. Which folders qualify is recorded on scan_queue as the scan runs,
-// so it survives an interrupted scan.
+// so it survives an interrupted scan. A folder the scan had only just added
+// doesn't count as new.
 func pruneManagedFolders(ctx context.Context, tx *sql.Tx, scanID, accountID int64) error {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT remote_id FROM scan_queue WHERE scan_id = ? AND held_managed = 1`, scanID)
@@ -431,12 +528,13 @@ func pruneManagedFolders(ctx context.Context, tx *sql.Tx, scanID, accountID int6
 			var (
 				id     int64
 				parent sql.NullString
+				fresh  bool
 			)
 			err := tx.QueryRowContext(ctx,
-				`SELECT id, remote_parent_id FROM files
+				`SELECT id, remote_parent_id, COALESCE(discovered_at >= (SELECT created_at FROM scans WHERE id = ?), 0) FROM files
 				 WHERE account_id = ? AND remote_id = ? AND origin = 'discovered' AND is_dir = 1
 				   AND NOT EXISTS (SELECT 1 FROM files c WHERE c.parent_id = files.id)`,
-				accountID, folder).Scan(&id, &parent)
+				scanID, accountID, folder).Scan(&id, &parent, &fresh)
 			if errors.Is(err, sql.ErrNoRows) {
 				break // gone already, or not empty
 			}
@@ -445,6 +543,12 @@ func pruneManagedFolders(ctx context.Context, tx *sql.Tx, scanID, accountID int6
 			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM files WHERE id = ?`, id); err != nil {
 				return err
+			}
+			if fresh {
+				if _, err := tx.ExecContext(ctx,
+					`UPDATE scans SET items_added = MAX(items_added - 1, 0) WHERE id = ?`, scanID); err != nil {
+					return err
+				}
 			}
 			folder = parent.String
 		}
@@ -458,7 +562,7 @@ func endScan(ctx context.Context, tx *sql.Tx, scanID, accountID int64) error {
 		return err
 	}
 	_, err := tx.ExecContext(ctx,
-		`DELETE FROM scans WHERE account_id = ? AND status IN ('completed', 'failed')
+		`DELETE FROM scans WHERE account_id = ? AND status NOT IN ('queued', 'running')
 		   AND id NOT IN (SELECT id FROM scans WHERE account_id = ? ORDER BY id DESC LIMIT ?)`,
 		accountID, accountID, scansKept)
 	return err

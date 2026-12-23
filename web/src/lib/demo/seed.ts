@@ -65,7 +65,7 @@ export function seedAccounts(): Account[] {
     {
       id: 1, provider: "googledrive", display_name: "Google Drive · personal",
       status: "active", quota_bytes: 15 * GB, used_bytes: 11.2 * GB,
-      priority: 0, created_at: daysAgo(96),
+      priority: 0, created_at: daysAgo(96), sync_interval_minutes: 1440,
     },
     {
       id: 2, provider: "googledrive", display_name: "Google Drive · archive",
@@ -229,11 +229,13 @@ export function seedScans(): Scan[] {
   return [
     {
       id: 1, account_id: INDEXED_ACCOUNT, status: "completed", items_seen: totals.items,
+      items_added: 2, items_updated: 1, items_removed: 0,
       folders_done: totals.folders, folders_total: totals.folders, created_at: finished, started_at: finished,
       updated_at: finished, finished_at: finished,
     },
     {
       id: 2, account_id: FAILED_ACCOUNT, status: "failed", items_seen: 0,
+      items_added: 0, items_updated: 0, items_removed: 0,
       folders_done: 0, folders_total: 1, error: "the provider is rate-limiting requests; try again later",
       created_at: daysAgo(1), started_at: daysAgo(1), updated_at: daysAgo(1), finished_at: daysAgo(1),
     },
