@@ -6,14 +6,24 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.3.0] — 2026-12-23
+
+Files are now private to the person who uploads them, and shared on purpose:
+with people, roles or everyone. The upgrade migrates the database (after a
+backup) and keeps what people see today visible to them, but only a file's
+owner and admins can change it. Existing API keys only reach their user's own
+files and those shared with that user, and no longer the pool's capacity. Read
+[Upgrading](https://github.com/Kayamii/UniDisk/blob/v1.3.0/docs/UPGRADING.md#from-120-to-130)
+first.
+
 ### Added
 - Sharing in the app. Uploading or creating a folder at the top level asks
   who can see it (only me, everyone, or specific people and roles). **Share**
   in an item's menu adds people and roles, opens it to everyone and manages
   its public links in one place, and always shows who can really open the
-  item, including through a folder above. A **Shared** page lists what's shared with you and by you; people who
-  can't upload start there. Shared items are marked, and only actions that
-  will work are offered.
+  item, including through a folder above. A **Shared** page lists what's
+  shared with you and by you; people who can't upload start there. Shared
+  items are marked, and only actions that will work are offered.
 - Uploads continue while you move around the app, and past a file that
   fails; what couldn't be uploaded is listed at the end.
 - An item's owner sees every public link to it, also those made by people
@@ -265,7 +275,8 @@ First stable release. 🎉
 - Single container (Go API + React SPA + SQLite). Multi-arch images
   (`linux/amd64`, `linux/arm64`) on GHCR and Docker Hub.
 
-[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.3.0
 [1.2.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.2.0
 [1.1.1]: https://github.com/Kayamii/UniDisk/releases/tag/v1.1.1
 [1.1.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.1.0

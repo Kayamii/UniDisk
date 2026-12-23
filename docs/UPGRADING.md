@@ -1,5 +1,95 @@
 # Upgrading UniDisk
 
+## From 1.2.0 to 1.3.0
+
+1.3.0 makes files private to whoever uploads them, and adds sharing with
+people, roles and everyone. It changes the database schema. Replace the image
+and restart: the first start copies the database to
+`/data/unidisk.db.pre-v4-<timestamp>.bak`, then migrates it. Upgrading straight
+from 1.1.x works the same way. Before you start, back up `/data` (the copy
+doesn't include `unidisk.key`) and make sure there's room for one more copy of
+`unidisk.db`.
+
+### What changes for people
+
+- **Nothing disappears.** Everything already at the top level, including
+  indexed accounts, is shared with everyone, view only. People find other
+  people's items under **Shared**; **Files** shows their own.
+- **Only owners and admins can change those files.** Renaming, deleting or
+  adding to someone else's folder now needs an *edit* share from its owner or
+  an admin.
+- **New files are private** unless the uploader chooses otherwise. An admin can
+  change what new files start as under **Storage Pool → New files**.
+- **Accounts connected from now on are visible to admins only** until you share
+  their folder. An indexed account's folder is named after the account, so
+  whoever you share it with sees that name.
+- **Public links keep working** while the person who made them can still see
+  the file. If you stop sharing a file with them, their link stops too.
+- **Signed-in users can look each other up by email address** to share with
+  them (from two letters typed, ten results at most).
+- **Deleting a user** keeps their files and storage accounts: both move to the
+  admin who deletes them.
+
+### Custom roles
+
+The new privilege **See and manage all files** (`files.all`) is added to the
+Admin role only. A custom role that is meant to manage everyone's files, even
+one with every other privilege, needs it ticked under **Roles**.
+
+### API clients and monitoring
+
+Existing API keys don't have `files.all`, including keys made by admins:
+
+- They reach their user's own files and what's shared with that user, no longer
+  everyone's. `GET /api/files` without a folder lists only the user's own items;
+  the rest is under `GET /api/files/shared-with-me`.
+- `GET /api/stats` answers 403.
+- `GET /api/accounts` returns only each account's `id` and `provider`.
+
+If a client needs any of this, create a new key with **See and manage all
+files** ticked (you must have it yourself). Uploads through the API are private
+too: add `?visibility=everyone` to share them.
+
+### Making existing files private
+
+If existing files should be private as well, an admin can stop sharing one item
+at a time in its **Share** dialog, or everything at once with the commands
+below (they need `curl` and `jq`). They remove the "everyone" share from every
+top-level item, indexed accounts included; owners and admins keep access. Run
+them right after upgrading: they also remove "everyone" from items people
+have shared that way on purpose since.
+
+```bash
+URL=https://your-unidisk
+TOKEN=$(curl -s $URL/api/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"admin@example.com","password":"your-password"}' | jq -r .token)
+
+curl -sf $URL/api/files -H "Authorization: Bearer $TOKEN" |
+  jq -c '[.[].id] as $ids | range(0; $ids | length; 1000)
+    | {ids: $ids[. : . + 1000], remove: [{principal_kind: "everyone"}]}' |
+  while read -r body; do
+    curl -sf -X PUT $URL/api/files/access -H "Authorization: Bearer $TOKEN" \
+      -H 'Content-Type: application/json' -d "$body" || echo "failed: $body"
+  done
+```
+
+To leave indexed accounts shared, replace `[.[].id]` with
+`[.[] | select(.origin != "discovered") | .id]`.
+
+### Rolling back to 1.2.0
+
+1.2.0 refuses to start on the migrated database. Stop UniDisk, restore the
+copy, then start the 1.2.0 image:
+
+```bash
+cp /data/unidisk.db.pre-v4-<timestamp>.bak /data/unidisk.db
+rm -f /data/unidisk.db-wal /data/unidisk.db-shm
+```
+
+Changes made after the upgrade are not in the copy. Files uploaded since stay
+in your provider accounts, but 1.2.0 won't list them until you scan the
+account.
+
 ## From 1.1.1 to 1.2.0
 
 No schema change: replace the image and restart. You can roll back to 1.1.1
