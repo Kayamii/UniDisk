@@ -137,8 +137,7 @@ func (p *Provider) rpc(ctx context.Context, c *http.Client, path string, arg any
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		msg, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("dropbox %s: %s: %s", path, resp.Status, string(msg))
+		return fmt.Errorf("dropbox %s: %w", path, provider.ResponseError(resp))
 	}
 	if out == nil {
 		return nil

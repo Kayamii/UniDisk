@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -99,7 +100,11 @@ func PlainClient(ctx context.Context) *http.Client {
 // ResponseError reads a non-2xx response into a *StatusError (body capped).
 func ResponseError(resp *http.Response) *StatusError {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-	return &StatusError{Code: resp.StatusCode, Status: resp.Status, Body: string(body)}
+	se := &StatusError{Code: resp.StatusCode, Status: resp.Status, Body: string(body)}
+	if secs, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && secs > 0 {
+		se.RetryAfter = time.Duration(secs) * time.Second
+	}
+	return se
 }
 
 // ASCIIJSON escapes every non-ASCII character (and DEL, 0x7F) in a JSON

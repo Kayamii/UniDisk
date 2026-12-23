@@ -35,7 +35,13 @@ type Service struct {
 	// refreshes so two concurrent operations never spend the same single-use
 	// refresh token (the loser would invalidate the account).
 	credLocks sync.Map
+
+	// deleting holds the ids of nodes being deleted right now.
+	deleting sync.Map
 }
+
+// refreshTimeout bounds a token refresh, which holds the account's lock.
+const refreshTimeout = 30 * time.Second
 
 // ErrReadOnly is returned for operations that would change a discovered
 // node: it mirrors an object UniDisk did not create, and indexing must never
@@ -92,7 +98,9 @@ func (s *Service) providerFor(ctx context.Context, a *store.Account) (provider.P
 	if err != nil {
 		return nil, nil, err
 	}
-	fresh, changed, err := refresher.FreshCredentials(ctx, creds)
+	refreshCtx, cancel := context.WithTimeout(ctx, refreshTimeout)
+	defer cancel()
+	fresh, changed, err := refresher.FreshCredentials(refreshCtx, creds)
 	if err != nil {
 		if errors.Is(err, provider.ErrReauthRequired) {
 			// Surface it in the dashboard; a transient failure does not.
@@ -103,7 +111,8 @@ func (s *Service) providerFor(ctx context.Context, a *store.Account) (provider.P
 		return nil, nil, fmt.Errorf("account %d: %w", a.ID, err)
 	}
 	if changed {
-		if err := s.saveCreds(ctx, a.ID, fresh); err != nil {
+		// Saved even if the caller has left: the old token may be spent.
+		if err := s.saveCreds(context.WithoutCancel(ctx), a.ID, fresh); err != nil {
 			// The old refresh token may already be spent, so failing loudly is
 			// better than proceeding with credentials we could not keep.
 			return nil, nil, fmt.Errorf("account %d: persist refreshed credentials: %w", a.ID, err)

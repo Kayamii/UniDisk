@@ -7,9 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/unidisk/unidisk/internal/provider"
 	"github.com/unidisk/unidisk/internal/store"
 )
 
@@ -48,6 +51,10 @@ func TestDeletingAFolderDeletesItsFilesAtTheProvider(t *testing.T) {
 	e := newMatrixEnv(t)
 	top := e.folder("owner", nil, "Top")
 	sub := e.folder("owner", &top, "Sub")
+	// None of this may go: a folder next to it, a file at the top, an indexed one.
+	next := e.folder("owner", nil, "Next")
+	keep := e.stored(next, "keep", 3)
+	keep = append(keep, e.prov.Uploads()...)
 	want := map[string]bool{}
 	for _, id := range append(e.stored(top, "a", 5), e.stored(sub, "b", 230)...) { // several batches
 		want[id] = true
@@ -67,6 +74,21 @@ func TestDeletingAFolderDeletesItsFilesAtTheProvider(t *testing.T) {
 	}
 	if rec := e.as("owner", http.MethodGet, "/api/files?parent="+itoa(top), nil, nil); rec.Code != http.StatusNotFound {
 		t.Errorf("the folder is still there: %d", rec.Code)
+	}
+	if n := e.names("owner", next); n != "keep000.txt,keep001.txt,keep002.txt" {
+		t.Errorf("the folder next to it now has %q", n)
+	}
+	for _, id := range keep {
+		if rc, err := e.prov.Download(context.Background(), nil, id); err != nil {
+			t.Errorf("%s, outside the folder, is gone from the provider", id)
+		} else {
+			_ = rc.Close()
+		}
+	}
+	for _, item := range []string{"private", "public", "inside", "found"} {
+		if rec := e.as("admin", http.MethodGet, "/api/files/"+itoa(e.item[item])+"/download", nil, nil); rec.Code != http.StatusOK {
+			t.Errorf("%s, outside the folder: %d", item, rec.Code)
+		}
 	}
 }
 
@@ -170,5 +192,122 @@ func TestDeleteFinishesWhenTheClientLeaves(t *testing.T) {
 	}
 	if _, err := e.store.FileByID(context.Background(), top); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("the folder is still there: %v", err)
+	}
+}
+
+// A file that arrives while the folder is being deleted goes with it, at the
+// provider too, and a second click doesn't start a second deletion.
+func TestDeleteWhileOthersActOnTheFolder(t *testing.T) {
+	e := newMatrixEnv(t)
+	top := e.folder("owner", nil, "Top")
+	e.stored(top, "a", 5)
+	var once sync.Once
+	second := 0
+	e.prov.DeleteHook = func(string) error {
+		once.Do(func() {
+			e.upload("owner", &top, "late.txt")
+			second = e.as("owner", http.MethodDelete, "/api/files/"+itoa(top), nil, nil).Code
+		})
+		return nil
+	}
+	if rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top), nil, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+	if second != http.StatusConflict {
+		t.Errorf("deleting it again meanwhile: %d, want 409", second)
+	}
+	if n := len(e.prov.Deletes()); n != 6 {
+		t.Errorf("%d provider deletes, want the 5 files and the late one", n)
+	}
+}
+
+func TestDeleteIsPatientWithRateLimitsAndNotWithRefusals(t *testing.T) {
+	backoff := provider.ChunkBackoff
+	provider.ChunkBackoff = func(int) time.Duration { return 0 }
+	t.Cleanup(func() { provider.ChunkBackoff = backoff })
+	e := newMatrixEnv(t)
+	top := e.folder("owner", nil, "Top")
+	e.stored(top, "a", 1)
+	var calls atomic.Int64
+	del := func() int { return e.as("owner", http.MethodDelete, "/api/files/"+itoa(top), nil, nil).Code }
+
+	e.prov.DeleteHook = func(string) error { calls.Add(1); return &provider.StatusError{Code: http.StatusForbidden} }
+	if code := del(); code != http.StatusBadGateway || calls.Load() != 1 {
+		t.Errorf("refused: %d after %d calls, want 502 after 1", code, calls.Load())
+	}
+	calls.Store(0)
+	e.prov.DeleteHook = func(string) error {
+		if calls.Add(1) < 5 {
+			return fmt.Errorf("delete: %w", &provider.StatusError{Code: http.StatusTooManyRequests})
+		}
+		return nil
+	}
+	if code := del(); code != http.StatusNoContent || calls.Load() != 5 {
+		t.Errorf("rate limited: %d after %d calls, want 204 after 5", code, calls.Load())
+	}
+}
+
+// Failures here and there don't make it give up; only an account that keeps
+// failing does, and that doesn't hold up the others.
+func TestDeleteGivesUpPerAccountOnlyWhenItKeepsFailing(t *testing.T) {
+	e := newMatrixEnv(t)
+	ctx := context.Background()
+	top := e.folder("owner", nil, "Top")
+	refused := map[string]bool{}
+	for i, id := range e.stored(top, "a", 100) {
+		refused[id] = i%5 == 0 // 20 of 100, never many in a row
+	}
+	accounts, err := e.store.ListAccounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Its credentials can't be read, so nothing on it can be deleted.
+	broken, err := e.store.CreateAccount(ctx, &store.Account{UserID: e.adminID, Provider: accounts[0].Provider,
+		DisplayName: "broken", CredentialsJSON: "x", Status: "active", Priority: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := "unreachable"
+	if _, err := e.store.CreateFile(ctx, &store.File{UserID: e.adminID, ParentID: &top, Name: "b.txt", AccountID: &broken.ID, RemoteID: &remote}); err != nil {
+		t.Fatal(err)
+	}
+	e.prov.DeleteHook = func(id string) error {
+		if refused[id] {
+			return &provider.StatusError{Code: http.StatusForbidden}
+		}
+		return nil
+	}
+	rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top), nil, nil)
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "21 of 101 files") {
+		t.Errorf("delete: %d %s, want 21 of 101 kept", rec.Code, rec.Body)
+	}
+}
+
+func TestDeletingRefreshesHowFullTheAccountIs(t *testing.T) {
+	e := newMatrixEnv(t)
+	ctx := context.Background()
+	top := e.folder("owner", nil, "Top")
+	e.stored(top, "a", 1)
+	accounts, err := e.store.ListAccounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.UpdateAccountUsage(ctx, accounts[0].ID, 1000, 1000); err != nil { // full
+		t.Fatal(err)
+	}
+	if rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top), nil, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		a, err := e.store.AccountByID(ctx, accounts[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.UsedBytes == 0 { // what the provider says now
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("still %d bytes used", a.UsedBytes)
+		}
 	}
 }

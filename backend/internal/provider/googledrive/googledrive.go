@@ -192,6 +192,15 @@ func (p *Provider) Delete(ctx context.Context, creds map[string]string, remoteID
 		if errors.As(err, &apiErr) && apiErr.Code == http.StatusNotFound {
 			return nil // already gone
 		}
+		if apiErr != nil {
+			se := &provider.StatusError{Code: apiErr.Code, Status: http.StatusText(apiErr.Code), Body: apiErr.Message}
+			for _, e := range apiErr.Errors {
+				if e.Reason == "rateLimitExceeded" || e.Reason == "userRateLimitExceeded" {
+					se.Code = http.StatusTooManyRequests // Drive sends these as 403
+				}
+			}
+			return fmt.Errorf("delete from google drive: %w", se)
+		}
 		return fmt.Errorf("delete from google drive: %w", err)
 	}
 	return nil

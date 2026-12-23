@@ -364,7 +364,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     } catch (e) {
       toast.error(`Couldn’t delete ${node.name}`, { id, description: e instanceof ApiError ? e.message : undefined });
     }
-    refresh(); // also after a failure: part of a folder may be gone
+    latestRefresh.current(); // also after a failure: part of a folder may be gone
   }
 
   const canUpload = can("files.upload");

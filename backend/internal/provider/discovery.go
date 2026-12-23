@@ -79,9 +79,10 @@ func MimeByExtension(name string) string {
 // StatusError is a non-2xx HTTP response from a provider API. Its message
 // is "<status>: <body>", as the providers' errors have always read.
 type StatusError struct {
-	Code   int
-	Status string
-	Body   string
+	RetryAfter time.Duration // from the Retry-After header, if it was in seconds
+	Code       int
+	Status     string
+	Body       string
 }
 
 func (e *StatusError) Error() string { return e.Status + ": " + e.Body }

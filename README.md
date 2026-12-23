@@ -405,7 +405,7 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `GET` | `/api/files/{id}/download` | Download (add `?inline=1` to preview) |
 | `GET` | `/api/files/search?q=<term>` | Search files by name |
 | `POST` | `/api/files/folder` | Create a folder |
-| `PUT` / `DELETE` | `/api/files/{id}` | Rename / delete |
+| `PUT` / `DELETE` | `/api/files/{id}` | Rename / delete. Deleting a folder deletes the files in it from their providers, and answers when that's done. 502 if a provider kept some: those stay listed, so try again |
 | `GET` / `PUT` | `/api/files/{id}/access` | Who an item is shared with / replace it (`{"entries":[{"principal_kind":"user\|role\|everyone","principal_id":5,"permission":"view\|edit"}]}`, at most 100); owner or `files.all`, and changing needs `files.upload` |
 | `PUT` | `/api/files/access` | Add/remove entries on up to 1000 items: `{"ids":[..],"add":[..],"remove":[..]}` (at most 100 of each) |
 | `GET` | `/api/files/shared-with-me` | Items shared with you, each shared folder once (`?limit=&offset=`, 200 by default) |

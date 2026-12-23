@@ -445,6 +445,10 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, readOnlyMessage)
 		return
 	}
+	if errors.Is(err, pool.ErrDeleting) {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
 	var failed *pool.DeleteError
 	if errors.As(err, &failed) {
 		what := "the file couldn't be deleted from its storage provider, so it's still here"
@@ -455,6 +459,7 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		log.Printf("delete of file %d failed: %v", id, err)
 		writeError(w, http.StatusInternalServerError, "could not delete file")
 		return
 	}

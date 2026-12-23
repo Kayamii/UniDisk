@@ -80,6 +80,15 @@ sequenceDiagram
 Downloads run the same path in reverse: look up which account holds the file,
 open a stream from that provider, pipe it to the client.
 
+Deleting goes to the providers first, for a folder with every file in it at any
+depth. A record goes only once the provider has deleted the object (or no
+longer has it), so nothing is forgotten while it still uses space; what a
+provider won't delete stays listed and can be tried again. The deletion
+finishes even if the client leaves. To clear files on an account that no longer
+works, disconnect the account, then delete them: that removes the records only.
+Many providers move deleted files to their own trash, so space there may free
+up later.
+
 ## Routing
 
 Uploads are spread **round-robin across every account below a fill threshold**
