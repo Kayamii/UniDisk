@@ -7,6 +7,25 @@ All notable changes to UniDisk are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- Sharing in the app. Uploading or creating a folder at the top level asks
+  who can see it (only me, everyone, or specific people and roles). **Share**
+  in an item's menu adds people and roles, opens it to everyone and manages
+  its public links in one place, and always shows who can really open the
+  item, including through a folder above. A **Shared** page lists what's shared with you and by you; people who
+  can't upload start there. Shared items are marked, and only actions that
+  will work are offered.
+- Uploads continue while you move around the app, and past a file that
+  fails; what couldn't be uploaded is listed at the end.
+- An item's owner sees every public link to it, also those made by people
+  it's shared with, and can remove them (`GET /api/presigned?file_id=`;
+  needs `files.download`, like all public links).
+- Admins see everyone's files with their owners, or just their own, and
+  choose under Storage Pool what new files start as.
+- Listings and search say what the caller can do with each item (`access`,
+  `can_modify`) and, to its owner, whether it's `shared` (itself or
+  through a folder above);
+  `GET /api/files?owner=me` lists only the caller's own top-level items;
+  `GET /api/files/{id}/access` includes shares inherited from folders above.
 - Sharing API: choose who sees a new upload or folder (`visibility` =
   private, everyone, or custom roles and users, with view or edit); manage
   an item's shares (`GET`/`PUT /api/files/{id}/access`) or many at once
@@ -37,6 +56,8 @@ All notable changes to UniDisk are documented here. The format is based on
 - Deleting a user no longer deletes the records of their files and of the
   storage accounts they connected (which left the objects orphaned in the
   providers): both move to the admin who deletes the user.
+- Uploading a file whose name is taken in that folder says so (409) before
+  anything is sent to a provider, instead of blaming the provider (502).
 
 ### Changed
 - Upgrading shares every existing top-level item with everyone, view only,

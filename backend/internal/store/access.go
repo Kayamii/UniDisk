@@ -46,6 +46,19 @@ const (
 	PrincipalEveryone = "everyone"
 )
 
+// String names a level as the API reports it.
+func (l AccessLevel) String() string {
+	switch l {
+	case AccessView:
+		return "view"
+	case AccessEdit:
+		return "edit"
+	case AccessFull:
+		return "full"
+	}
+	return "none"
+}
+
 // Caller is who is asking, as far as file access is concerned.
 type Caller struct {
 	UserID int64

@@ -7,6 +7,8 @@ const PORT = 4180;
 
 export default defineConfig({
   testDir: "e2e",
+  // Every test has its own browser storage, and the demo keeps all state there.
+  fullyParallel: true,
   timeout: 30_000,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",

@@ -5,6 +5,7 @@
 /* shadcn/ui "neutral" theme. Dark is the default (:root); .light overrides. */
 @layer base {
   :root {
+    color-scheme: dark; /* native controls (radios, number spinners) */
     --background: 0 0% 3.9%;
     --foreground: 0 0% 98%;
     --card: 0 0% 3.9%;
@@ -41,6 +42,7 @@
   }
 
   .light {
+    color-scheme: light;
     --background: 0 0% 100%;
     --foreground: 0 0% 3.9%;
     --card: 0 0% 100%;

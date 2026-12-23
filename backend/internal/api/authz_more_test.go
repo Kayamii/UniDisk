@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -182,5 +183,96 @@ func TestPublicLinksFollowTheCreatorsAccess(t *testing.T) {
 	}
 	if listed() {
 		t.Error("after the share is revoked, the link is still listed (with the file's name)")
+	}
+}
+
+// The owner sees and can stop every public link to their file, also those
+// made by people it's shared with; others only deal with their own.
+func TestOwnersManageAllLinksToTheirFiles(t *testing.T) {
+	e := newMatrixEnv(t)
+	type link struct {
+		ID        int64  `json:"id"`
+		CreatedBy string `json:"created_by"`
+		Working   bool   `json:"working"`
+	}
+	create := func(actor string) int64 {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"file_id": e.item["inside"]})
+		return decode[link](t, e.as(actor, http.MethodPost, "/api/presigned", body, nil)).ID
+	}
+	list := func(actor string) []link {
+		t.Helper()
+		return decode[[]link](t, e.as(actor, http.MethodGet, "/api/presigned?file_id="+itoa(e.item["inside"]), nil, nil))
+	}
+	remove := func(actor string, id int64) int {
+		return e.as(actor, http.MethodDelete, "/api/presigned/"+itoa(id), nil, nil).Code
+	}
+	view, edit, own := create("viewUser"), create("editUser"), create("owner")
+
+	if got := list("owner"); len(got) != 3 || got[2].ID != view || got[2].CreatedBy != "viewUser@test.local" {
+		t.Errorf("owner sees %+v, want all three links with who made them", got)
+	}
+	if got := list("admin"); len(got) != 3 {
+		t.Errorf("admin sees %+v, want all three", got)
+	}
+	if got := list("editUser"); len(got) != 1 || got[0].ID != edit {
+		t.Errorf("editUser sees %+v, want only their own", got)
+	}
+	if rec := e.as("stranger", http.MethodGet, "/api/presigned?file_id="+itoa(e.item["inside"]), nil, nil); rec.Code != http.StatusNotFound {
+		t.Errorf("stranger lists links: %d, want 404", rec.Code)
+	}
+	if rec := e.as("owner", http.MethodGet, "/api/presigned?file_id=x", nil, nil); rec.Code != http.StatusBadRequest {
+		t.Errorf("bad file_id: %d, want 400", rec.Code)
+	}
+	// A link that stopped with its creator's access still shows to the owner,
+	// who can remove it before it could come back.
+	if err := e.store.Unshare(context.Background(), e.item["shared"], store.PrincipalUser, e.userID("viewUser@test.local")); err != nil {
+		t.Fatal(err)
+	}
+	if got := list("owner"); len(got) != 3 || got[2].Working || !got[1].Working || !got[0].Working {
+		t.Errorf("after unsharing with viewUser the owner sees %+v, want their link listed as not working", got)
+	}
+	for _, actor := range []string{"stranger", "editUser"} {
+		if c := remove(actor, own); c != http.StatusNotFound {
+			t.Errorf("%s removes the owner's link: %d, want 404", actor, c)
+		}
+	}
+	if c := remove("owner", view); c != http.StatusNoContent {
+		t.Errorf("owner removes viewUser's link: %d", c)
+	}
+	if c := remove("editUser", edit); c != http.StatusNoContent {
+		t.Errorf("editUser removes their own link: %d", c)
+	}
+	if c := remove("admin", own); c != http.StatusNoContent {
+		t.Errorf("admin removes the owner's link: %d", c)
+	}
+	if got := list("owner"); len(got) != 0 {
+		t.Errorf("links left: %+v", got)
+	}
+}
+
+// Uploading a name the folder already holds says so, sends nothing to the
+// provider and leaves the existing file alone. Top-level names may repeat.
+func TestUploadToATakenName(t *testing.T) {
+	e := newMatrixEnv(t)
+	up := func(target string) *httptest.ResponseRecorder {
+		return e.as("owner", http.MethodPost, target, []byte("other content"), map[string]string{"X-Filename": "inside.txt"})
+	}
+	rec := up("/api/files/upload?parent=" + itoa(e.item["shared"]))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "already exists") {
+		t.Errorf("taken name: %d %s, want 409 saying so", rec.Code, rec.Body)
+	}
+	if got := e.as("owner", http.MethodGet, "/api/files/"+itoa(e.item["inside"])+"/download", nil, nil).Body.String(); got != "content of inside.txt" {
+		t.Errorf("existing file now holds %q", got)
+	}
+	for range 2 {
+		if rec := up("/api/files/upload"); rec.Code != http.StatusCreated {
+			t.Errorf("same name at the top level: %d %s", rec.Code, rec.Body)
+		}
+	}
+	// Two uploads racing for one name: the database decides, with the same error.
+	parent := e.item["shared"]
+	if _, err := e.store.CreateFile(context.Background(), &store.File{UserID: e.adminID, ParentID: &parent, Name: "inside.txt"}); !errors.Is(err, store.ErrNameTaken) {
+		t.Errorf("CreateFile on a taken name: %v, want ErrNameTaken", err)
 	}
 }

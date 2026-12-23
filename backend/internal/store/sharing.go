@@ -572,3 +572,100 @@ func (s *Store) UpdateSettingsFields(ctx context.Context, fillThreshold *int, de
 		 WHERE id = 1`, fillThreshold, defaultVisibility)
 	return err
 }
+
+// EntrySummary is what a listing needs to know about one file's own entries.
+type EntrySummary struct {
+	Shared bool        // the file has entries of its own
+	Level  AccessLevel // the most its own entries give the caller
+}
+
+// EntrySummaries reads the own entries of many files at once (files without
+// entries are absent).
+func (s *Store) EntrySummaries(ctx context.Context, c Caller, fileIDs []int64) (map[int64]EntrySummary, error) {
+	out := map[int64]EntrySummary{}
+	const batch = 500 // well under SQLite's bound-parameter limit
+	for start := 0; start < len(fileIDs); start += batch {
+		marks, ids := inList(fileIDs[start:min(start+batch, len(fileIDs))])
+		args := append([]any{c.UserID, c.RoleID}, ids...)
+		rows, err := s.db.QueryContext(ctx,
+			`SELECT a.file_id, MAX(CASE WHEN NOT `+matchesCaller+` THEN 0 WHEN a.permission = 'edit' THEN 2 ELSE 1 END)
+			   FROM file_access a WHERE a.file_id IN (`+marks+`) GROUP BY a.file_id`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id int64
+			var level int
+			if err := rows.Scan(&id, &level); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[id] = EntrySummary{Shared: true, Level: AccessLevel(level)}
+		}
+		err = rows.Err()
+		_ = rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// HasShares reports whether an item or any folder above it has entries: if
+// so, everything inside it is shared too.
+func (s *Store) HasShares(ctx context.Context, fileID int64) (bool, error) {
+	var shared bool
+	err := s.db.QueryRowContext(ctx, ancestorsCTE+`
+		SELECT EXISTS (SELECT 1 FROM file_access a JOIN anc ON a.file_id = anc.id)`, fileID).Scan(&shared)
+	return shared, err
+}
+
+// InheritedShare is an entry on a folder above an item, which also applies
+// to the item.
+type InheritedShare struct {
+	ShareEntry
+	FolderID   int64  `json:"folder_id"`
+	FolderName string `json:"folder_name"`
+}
+
+// InheritedShares lists the entries on the folders above a file.
+func (s *Store) InheritedShares(ctx context.Context, fileID int64) ([]InheritedShare, error) {
+	rows, err := s.db.QueryContext(ctx, ancestorsCTE+` SELECT id FROM anc WHERE id <> ?`, fileID, fileID)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	out := []InheritedShare{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	entries, err := s.shareEntries(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	folders, err := s.filesByID(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids { // nearest folder first
+		for _, e := range entries[id] {
+			if f := folders[id]; f != nil {
+				out = append(out, InheritedShare{ShareEntry: e, FolderID: id, FolderName: f.Name})
+			}
+		}
+	}
+	return out, nil
+}

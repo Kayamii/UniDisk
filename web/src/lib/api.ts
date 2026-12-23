@@ -68,7 +68,59 @@ export interface FileNode {
   discovered_at?: string;
   /** When a scan last confirmed this item. */
   last_synced_at?: string;
+  /** What the signed-in user can do with it (listings and search). */
+  access?: Access;
+  /** Whether they can rename and delete it (privileges still apply). */
+  can_modify?: boolean;
+  /** Shared, itself or through a folder above (only told to who manages it). */
+  shared?: boolean;
+  /** Owner's email, where everyone's items are listed. */
+  owner?: string;
 }
+
+/** view: open and download; edit: also change what's inside; full: owner or admin. */
+export type Access = "view" | "edit" | "full";
+export type Permission = "view" | "edit";
+export type PrincipalKind = "user" | "role" | "everyone";
+
+/** Someone to share with: a user, everyone with a role, or every user (id 0). */
+export interface Principal {
+  principal_kind: PrincipalKind;
+  principal_id: number;
+  /** Email, role name or "Everyone". */
+  name: string;
+}
+
+export interface ShareEntry extends Principal {
+  permission: Permission;
+  created_at: string;
+}
+
+export interface FileAccess {
+  /** Email; absent for indexed content, which has no owner. */
+  owner?: string;
+  entries: ShareEntry[];
+  /** Shares on folders above, which apply to the item too. */
+  inherited: (ShareEntry & { folder_id: number; folder_name: string })[];
+}
+
+/** A row of "Shared with me" (permission, shared_by) or "Shared by me" (entries). */
+export interface SharedItem extends FileNode {
+  permission?: Permission;
+  shared_by?: string;
+  shared_at: string;
+  entries?: ShareEntry[];
+}
+
+/** Who should see a new top-level item. */
+export interface Visibility {
+  mode: "private" | "everyone" | "custom";
+  /** For custom: the users and roles. */
+  people: Principal[];
+  permission: Permission;
+}
+
+export interface Page { limit: number; offset: number }
 
 export const isDiscovered = (f: FileNode) => f.origin === "discovered";
 export const isDownloadable = (f: FileNode) => !f.is_dir && f.downloadable !== false;
@@ -116,6 +168,8 @@ export interface AccountSummary {
 
 export interface Settings {
   fill_threshold_pct: number;
+  /** Who sees new top-level items unless the uploader chooses. */
+  default_upload_visibility: "private" | "everyone";
 }
 
 export interface APIKey {
@@ -137,6 +191,10 @@ export interface PresignedURL {
   expires_at: string | null;
   downloads: number;
   url: string;
+  /** Email of who made it, in lists. */
+  created_by?: string;
+  /** False while whoever made it can't open the file themselves. */
+  working: boolean;
 }
 
 export interface PoolStats {
@@ -205,6 +263,13 @@ async function request<T>(
   return data as T;
 }
 
+function pageQuery(page?: Page): string {
+  return page ? `?limit=${page.limit}&offset=${page.offset}` : "";
+}
+
+const idsOf = (v: Visibility, kind: PrincipalKind) =>
+  v.people.filter((p) => p.principal_kind === kind).map((p) => p.principal_id);
+
 interface AuthResponse {
   token: string;
   user: User;
@@ -262,10 +327,12 @@ export const api = {
   scans: () => request<Scan[]>("GET", "/api/scans"),
   startScan: (accountId: number) => request<Scan>("POST", `/api/accounts/${accountId}/scan`),
 
-  // Files. Pass a page to fetch a window of a large folder.
-  files: (parent?: number | null, page?: { limit: number; offset: number }) => {
+  // Files. Pass a page to fetch a window of a large folder. mineOnly keeps
+  // an admin's top level to their own items.
+  files: (parent?: number | null, page?: Page, mineOnly = false) => {
     const q = new URLSearchParams();
     if (parent != null) q.set("parent", String(parent));
+    else if (mineOnly) q.set("owner", "me");
     if (page) {
       q.set("limit", String(page.limit));
       q.set("offset", String(page.offset));
@@ -275,18 +342,43 @@ export const api = {
   },
   searchFiles: (q: string) =>
     request<FileNode[]>("GET", `/api/files/search?q=${encodeURIComponent(q)}`),
-  createFolder: (name: string, parentId: number | null) =>
-    request<FileNode>("POST", "/api/files/folder", { name, parent_id: parentId }),
+  createFolder: (name: string, parentId: number | null, visibility?: Visibility) =>
+    request<FileNode>("POST", "/api/files/folder", {
+      name, parent_id: parentId,
+      ...(visibility && {
+        visibility: visibility.mode, permission: visibility.permission,
+        users: idsOf(visibility, "user"), roles: idsOf(visibility, "role"),
+      }),
+    }),
   renameFile: (id: number, name: string) =>
     request<void>("PUT", `/api/files/${id}`, { name }),
   deleteFile: (id: number) => request<void>("DELETE", `/api/files/${id}`),
 
+  // Sharing
+  sharedWithMe: (page?: Page) =>
+    request<SharedItem[]>("GET", `/api/files/shared-with-me${pageQuery(page)}`),
+  sharedByMe: (page?: Page) =>
+    request<SharedItem[]>("GET", `/api/files/shared-by-me${pageQuery(page)}`),
+  fileAccess: (id: number) => request<FileAccess>("GET", `/api/files/${id}/access`),
+  share: (id: number, who: Principal, permission: Permission) =>
+    request<void>("PUT", "/api/files/access", {
+      ids: [id], add: [{ principal_kind: who.principal_kind, principal_id: who.principal_id, permission }],
+    }),
+  unshare: (id: number, who: Principal) =>
+    request<void>("PUT", "/api/files/access", {
+      ids: [id], remove: [{ principal_kind: who.principal_kind, principal_id: who.principal_id }],
+    }),
+  /** Users (from 2 characters) and all roles, for choosing whom to share with. */
+  directory: (q: string) =>
+    request<{ users: { id: number; email: string }[]; roles: { id: number; name: string }[] }>(
+      "GET", `/api/directory?q=${encodeURIComponent(q)}`),
+
   // Stats
   stats: () => request<PoolStats>("GET", "/api/stats"),
 
-  // Settings (routing threshold)
+  // Settings. An update changes only the fields it carries.
   getSettings: () => request<Settings>("GET", "/api/settings"),
-  updateSettings: (s: Settings) => request<Settings>("PUT", "/api/settings", s),
+  updateSettings: (s: Partial<Settings>) => request<Settings>("PUT", "/api/settings", s),
 
   // API keys
   apiKeys: () => request<APIKey[]>("GET", "/api/keys"),
@@ -298,7 +390,8 @@ export const api = {
   deleteApiKey: (id: number) => request<void>("DELETE", `/api/keys/${id}`),
 
   // Presigned share links
-  presigned: () => request<PresignedURL[]>("GET", "/api/presigned"),
+  /** Links to one file: all of them for its owner, else the user's own. */
+  presigned: (fileId: number) => request<PresignedURL[]>("GET", `/api/presigned?file_id=${fileId}`),
   createPresigned: (fileId: number, expiresInHours: number) =>
     request<PresignedURL>("POST", "/api/presigned", {
       file_id: fileId, expires_in_hours: expiresInHours,
@@ -313,14 +406,24 @@ export const api = {
   upload(
     file: File,
     parent: number | null,
-    onProgress?: (p: { loaded: number; total: number; bps: number }) => void
+    onProgress?: (p: { loaded: number; total: number; bps: number }) => void,
+    visibility?: Visibility
   ): Promise<FileNode> {
-    if (isDemo) return demo().then((d) => d.demoUpload(file, parent, onProgress));
+    if (isDemo) return demo().then((d) => d.demoUpload(file, parent, onProgress, visibility));
 
     return new Promise<FileNode>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      const qs = parent != null ? `?parent=${parent}` : "";
-      xhr.open("POST", `/api/files/upload${qs}`);
+      const q = new URLSearchParams();
+      if (parent != null) q.set("parent", String(parent));
+      if (visibility) {
+        q.set("visibility", visibility.mode);
+        q.set("permission", visibility.permission);
+        if (visibility.mode === "custom") {
+          q.set("users", idsOf(visibility, "user").join(","));
+          q.set("roles", idsOf(visibility, "role").join(","));
+        }
+      }
+      xhr.open("POST", `/api/files/upload?${q}`);
       xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name));
       xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
       const token = getToken();
@@ -333,11 +436,21 @@ export const api = {
         onProgress({ loaded: e.loaded, total: e.total, bps: e.loaded / seconds });
       };
       xhr.onload = () => {
-        const data = xhr.responseText ? JSON.parse(xhr.responseText) : undefined;
+        let data;
+        try {
+          data = JSON.parse(xhr.responseText);
+        } catch {
+          // Not from UniDisk: a proxy's own error page, say.
+          reject(new ApiError(xhr.status, xhr.status === 413
+            ? "the file is larger than a proxy in front of UniDisk allows"
+            : `upload failed (${xhr.status})`));
+          return;
+        }
         if (xhr.status >= 200 && xhr.status < 300) resolve(data as FileNode);
         else reject(new ApiError(xhr.status, data?.error ?? "upload failed"));
       };
       xhr.onerror = () => reject(new ApiError(0, "network error during upload"));
+      xhr.onabort = () => reject(new ApiError(0, "upload interrupted"));
       xhr.send(file);
     });
   },

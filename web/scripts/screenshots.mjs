@@ -80,6 +80,13 @@ async function dismissToasts(page) {
   await toasts.first().waitFor({ state: "detached", timeout: 8000 }).catch(() => {});
 }
 
+/** openShare opens the share dialog of a listed item and waits for its people. */
+async function openShare(page, name) {
+  await page.getByRole("button", { name: `Actions for ${name}` }).click();
+  await page.getByRole("menuitem", { name: "Share" }).click();
+  await page.getByRole("heading", { name: "Who can open it" }).waitFor();
+}
+
 /** signIn goes to a fresh demo session and logs in as the seeded admin. */
 async function signIn(page) {
   await page.goto(BASE, { waitUntil: "networkidle" });
@@ -118,21 +125,36 @@ async function main() {
     await page.locator("button.rounded-r-none").first().click();
 
     // 4. In-app preview of a text file
-    await page.getByRole("button", { name: /README\.md/ }).click();
+    await page.getByRole("button", { name: "README.md", exact: true }).click();
     await page.waitForTimeout(600);
     await shot(page, "preview");
     await page.keyboard.press("Escape");
     await page.waitForTimeout(300);
 
-    // 5. Share link dialog, with a link already created
-    const row = page.locator("tr", { hasText: "budget-2026.csv" });
-    await row.locator("button").last().click();
-    await page.getByRole("menuitem", { name: "Share link" }).click();
-    await page.getByRole("button", { name: "Create link" }).click();
-    await page.waitForTimeout(500);
+    // 5. Sharing: a file with a public link, a folder, an upload, and the
+    // Shared page
+    await openShare(page, "quarterly-report.pdf");
     await shot(page, "share-link");
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(300);
+    await page.getByRole("button", { name: "Done" }).click();
+    await openShare(page, "Projects");
+    await shot(page, "share-folder");
+    await page.getByRole("button", { name: "Done" }).click();
+    await page.locator("input[type=file]").setInputFiles([
+      { name: "summer-trip.jpg", mimeType: "image/jpeg", buffer: Buffer.from("x") },
+    ]);
+    await shot(page, "upload-visibility");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("link", { name: "Shared" }).click();
+    await page.getByRole("button", { name: "Release builds" }).first().waitFor();
+    await shot(page, "shared-with-me");
+
+    // Indexed content from a provider
+    await page.getByRole("link", { name: "Files" }).click();
+    await page.getByRole("button", { name: /^Google Drive · personal/ }).waitFor();
+    await shot(page, "discovery-home");
+    await page.getByRole("button", { name: /^Google Drive · personal/ }).click();
+    await page.getByRole("button", { name: "Taxes", exact: true }).waitFor();
+    await shot(page, "discovery-indexed");
 
     // 6. Storage pool — the aggregation story in one screen. Captured tall so
     // every connected account is visible.
@@ -146,6 +168,7 @@ async function main() {
     // 7. Providers — connected accounts
     await page.getByRole("link", { name: "Providers" }).click();
     await shot(page, "providers");
+    await shot(page, "discovery-providers");
 
     // 8. Add provider — the schema-driven credential form
     await page.getByRole("button", { name: "Add provider" }).click();

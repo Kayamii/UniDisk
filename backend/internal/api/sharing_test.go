@@ -453,3 +453,109 @@ func TestDirectoryLimits(t *testing.T) {
 		t.Errorf("API key: %d, want 403", c)
 	}
 }
+
+// Listings, search and shared folders tell a client what the caller can do
+// with each item, and it matches what the server then allows.
+func TestListingsSayWhatTheCallerCanDo(t *testing.T) {
+	e := newMatrixEnv(t)
+	shared := e.item["shared"]
+	type view struct {
+		ID        int64  `json:"id"`
+		Name      string `json:"name"`
+		Access    string `json:"access"`
+		CanModify bool   `json:"can_modify"`
+		Shared    bool   `json:"shared"`
+	}
+	get := func(actor, target string) map[string]view {
+		t.Helper()
+		out := map[string]view{}
+		for _, v := range decode[[]view](t, e.as(actor, http.MethodGet, target, nil, nil)) {
+			out[v.Name] = v
+		}
+		return out
+	}
+	levels := map[string]string{"owner": "full", "admin": "full", "editUser": "edit", "viewUser": "view", "teamUser": "view"}
+	for actor, want := range levels {
+		for _, target := range []string{"/api/files?parent=" + itoa(shared), "/api/files/search?q=inside"} {
+			v := get(actor, target)["inside.txt"]
+			if v.Access != want || v.CanModify != canModify(actor, "inside") {
+				t.Errorf("%s %s: %+v, want access %s, can_modify %v", actor, target, v, want, canModify(actor, "inside"))
+			}
+		}
+	}
+	// The root shows which items are shared; people a file is shared with
+	// aren't told about its other shares.
+	root := get("owner", "/api/files")
+	if !root["Shared"].Shared || !root["public.txt"].Shared || root["private.txt"].Shared {
+		t.Errorf("owner's root shared flags = %+v", root)
+	}
+	// What's inside a shared folder is shared too, wherever it's listed; only
+	// who manages it is told.
+	for _, target := range []string{"/api/files?parent=" + itoa(shared), "/api/files/search?q=inside"} {
+		for actor, want := range map[string]bool{"owner": true, "admin": true, "editUser": false} {
+			if got := get(actor, target)["inside.txt"].Shared; got != want {
+				t.Errorf("%s %s: inside.txt shared = %v, want %v", actor, target, got, want)
+			}
+		}
+	}
+	if v := get("stranger", "/api/files/search?q=public")["public.txt"]; v.Access != "view" || v.CanModify || v.Shared {
+		t.Errorf("stranger's public.txt = %+v, want view only, no shared flag", v)
+	}
+	// Indexed content is never modifiable, even for files.all.
+	if v := get("admin", "/api/files/search?q=found")["found.txt"]; v.Access != "full" || v.CanModify {
+		t.Errorf("admin's found.txt = %+v, want full access but not modifiable", v)
+	}
+	// An item shared for more than its folder says so.
+	if err := e.store.Share(context.Background(), e.folder("owner", &shared, "Drop"), store.PrincipalUser, e.userID("viewUser@test.local"), store.PermissionEdit, 0); err != nil {
+		t.Fatal(err)
+	}
+	if v := get("viewUser", "/api/files?parent="+itoa(shared))["Drop"]; v.Access != "edit" || v.CanModify {
+		t.Errorf("viewUser's Drop = %+v, want edit inside, but not modifiable itself", v)
+	}
+	// The shared lists say it too: an edit share still doesn't make the
+	// shared item itself modifiable; the owner's own items are.
+	if v := get("editUser", "/api/files/shared-with-me")["Shared"]; v.Access != "edit" || v.CanModify || v.Shared {
+		t.Errorf("editUser's shared-with-me row = %+v, want edit, not modifiable", v)
+	}
+	if v := get("owner", "/api/files/shared-by-me")["Shared"]; v.Access != "full" || !v.CanModify || !v.Shared {
+		t.Errorf("owner's shared-by-me row = %+v, want full and modifiable", v)
+	}
+	if err := e.store.Share(context.Background(), shared, store.PrincipalUser, e.adminID, store.PermissionView, 0); err != nil {
+		t.Fatal(err)
+	}
+	if v := get("admin", "/api/files/shared-with-me")["Shared"]; v.Access != "full" || !v.CanModify {
+		t.Errorf("admin's shared-with-me row = %+v, want full (files.all)", v)
+	}
+	// files.all: everyone's items by default, only their own with owner=me.
+	e.upload("admin", nil, "admins.txt")
+	if mine := get("admin", "/api/files?owner=me"); len(mine) != 1 || mine["admins.txt"].Name == "" {
+		t.Errorf("admin's own root = %v", mine)
+	}
+	if all := get("admin", "/api/files"); all["private.txt"].Name == "" || all["admins.txt"].Name == "" {
+		t.Errorf("admin's full root = %v", all)
+	}
+	if got := get("stranger", "/api/files?owner=all"); len(got) != 0 {
+		t.Errorf("owner=all widened a stranger's root: %v", got)
+	}
+}
+
+// The share dialog can say an item is also visible through a folder above.
+func TestAccessListsInheritedShares(t *testing.T) {
+	e := newMatrixEnv(t)
+	got := decode[struct {
+		Entries   []entryJSON `json:"entries"`
+		Inherited []struct {
+			entryJSON
+			FolderID   int64  `json:"folder_id"`
+			FolderName string `json:"folder_name"`
+		} `json:"inherited"`
+	}](t, e.as("owner", http.MethodGet, "/api/files/"+itoa(e.item["inside"])+"/access", nil, nil))
+	if len(got.Entries) != 0 || len(got.Inherited) != 4 {
+		t.Fatalf("inside.txt: own %v, inherited %v; want none of its own and Shared's four", got.Entries, got.Inherited)
+	}
+	for _, in := range got.Inherited {
+		if in.FolderID != e.item["shared"] || in.FolderName != "Shared" || in.Name == "" {
+			t.Errorf("inherited entry = %+v", in)
+		}
+	}
+}

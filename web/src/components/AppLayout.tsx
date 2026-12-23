@@ -1,17 +1,19 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { NavLink, useLocation } from "react-router";
-import { Files, HardDrive, Plug, Users, Shield, KeyRound, KeySquare, Moon, Sun, LogOut, Menu } from "lucide-react";
+import { NavLink, useLocation, useNavigate } from "react-router";
+import { Files, HardDrive, Plug, Users, Shield, KeyRound, KeySquare, Moon, Sun, LogOut, Menu, Share2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/lib/auth";
 import type { Privilege } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/Logo";
 import { DemoBanner } from "@/components/DemoBanner";
+import { UploadCard } from "@/components/UploadCard";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 
 // Each nav item is shown only if the user holds its required privilege.
 const nav: { to: string; label: string; icon: typeof Files; end: boolean; priv: Privilege }[] = [
   { to: "/", label: "Files", icon: Files, end: true, priv: "files.view" },
+  { to: "/shared", label: "Shared", icon: Share2, end: false, priv: "files.view" },
   { to: "/pool", label: "Storage Pool", icon: HardDrive, end: false, priv: "files.view" },
   { to: "/keys", label: "API Keys", icon: KeySquare, end: false, priv: "files.view" },
   { to: "/providers", label: "Providers", icon: Plug, end: false, priv: "providers.manage" },
@@ -81,6 +83,7 @@ function Brand() {
  */
 function SidebarBody({ light, toggle, onNavigate }: { light: boolean; toggle: () => void; onNavigate?: () => void }) {
   const { user, logout, can } = useAuth();
+  const navigate = useNavigate();
   const visibleNav = nav.filter((item) => can(item.priv));
   const pill = useNavPill(useLocation().pathname, visibleNav.map((i) => i.to).join(" "));
   const navRef = pill.ref;
@@ -158,7 +161,7 @@ function SidebarBody({ light, toggle, onNavigate }: { light: boolean; toggle: ()
           <KeyRound className="h-4 w-4" />
           Change password
         </NavLink>
-        <Button variant="outline" size="sm" className="w-full justify-start" onClick={logout}>
+        <Button variant="outline" size="sm" className="w-full justify-start" onClick={() => { logout(); navigate("/"); /* the next person starts fresh */ }}>
           <LogOut className="h-4 w-4" />
           Sign out
         </Button>
@@ -214,7 +217,10 @@ export function AppLayout({ children }: { children: ReactNode }) {
 
         <main className="flex flex-1 flex-col overflow-y-auto">
           <DemoBanner />
-          <div className="animate-page-in mx-auto w-full max-w-5xl px-4 py-6 sm:px-8 sm:py-8">{children}</div>
+          <div className="animate-page-in mx-auto w-full max-w-5xl px-4 py-6 sm:px-8 sm:py-8">
+            <UploadCard />
+            {children}
+          </div>
         </main>
       </div>
     </div>

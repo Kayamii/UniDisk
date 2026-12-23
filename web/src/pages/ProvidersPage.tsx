@@ -115,7 +115,8 @@ export function ProvidersPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Providers</h1>
           <p className="text-sm text-muted-foreground">
-            Connected storage accounts that make up your pool.
+            Connected storage accounts that make up your pool. Files already in an account
+            are visible only to admins until you share its folder in Files.
           </p>
         </div>
         <AddProviderDialog onAdded={load} />

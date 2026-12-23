@@ -4,6 +4,7 @@
 import type {
   Account, APIKey, FileNode, PresignedURL, Privilege, Role, Scan, Settings, User,
 } from "../api";
+import type { DemoShare } from "./access";
 import { buildIndex, templateTotals } from "./discovery";
 
 export const GB = 1024 ** 3;
@@ -90,7 +91,7 @@ export function seedAccounts(): Account[] {
 }
 
 export function seedSettings(): Settings {
-  return { fill_threshold_pct: 80 };
+  return { fill_threshold_pct: 80, default_upload_visibility: "private" };
 }
 
 export function seedApiKeys(): APIKey[] {
@@ -112,7 +113,7 @@ export function seedPresigned(): PresignedURL[] {
   return [
     {
       id: 1, token: "kR3xN8pQ2vLm", file_id: 21, file_name: "quarterly-report.pdf",
-      created_at: daysAgo(3), expires_at: daysAgo(-4), downloads: 12,
+      created_at: daysAgo(3), expires_at: daysAgo(-4), downloads: 12, created_by: DEMO_ADMIN.email, working: true,
       url: `${location.origin}${import.meta.env.BASE_URL}s/kR3xN8pQ2vLm`,
     },
   ];
@@ -125,6 +126,8 @@ export function seedPresigned(): PresignedURL[] {
  */
 export interface SeedFile extends FileNode {
   body?: string;
+  /** Who created it (the demo admin unless set). */
+  owner_id?: number;
 }
 
 export function seedFiles(): SeedFile[] {
@@ -135,10 +138,10 @@ function seedManagedFiles(): SeedFile[] {
   const f = (
     id: number, parent_id: number | null, name: string, is_dir: boolean,
     size_bytes: number, mime_type: string, account_id: number | undefined,
-    ageDays: number, body?: string
+    ageDays: number, body?: string, owner_id?: number
   ): SeedFile => ({
     id, parent_id, name, is_dir, size_bytes, mime_type, account_id,
-    created_at: daysAgo(ageDays), updated_at: daysAgo(ageDays), body,
+    created_at: daysAgo(ageDays), updated_at: daysAgo(ageDays), body, owner_id,
   });
 
   return [
@@ -189,6 +192,28 @@ function seedManagedFiles(): SeedFile[] {
     f(80, 4, "db-2026-08-14.sql.gz", false, 312 * MB, "application/gzip", 5, 1),
     f(81, 4, "db-2026-08-13.sql.gz", false, 309 * MB, "application/gzip", 5, 2),
     f(82, 4, "db-2026-08-12.sql.gz", false, 311 * MB, "application/gzip", 5, 3),
+
+    // Another user's folder, shared with the admin's role
+    f(5, null, "Release builds", true, 0, "", undefined, 4, undefined, 3),
+    f(90, 5, "unidisk-linux-amd64.tar.gz", false, 24 * MB, "application/gzip", 2, 4, undefined, 3),
+    f(91, 5, "checksums.txt", false, 412, "text/plain", 1, 4,
+      "9f2c1e  unidisk-linux-amd64.tar.gz\n", 3),
+  ];
+}
+
+/** Who the seeded items are shared with (user 1 is the admin, 3 is devbot). */
+export function seedShares(): DemoShare[] {
+  const s = (
+    file_id: number, kind: DemoShare["kind"], id: number,
+    permission: DemoShare["permission"], by: string, ageDays: number
+  ): DemoShare => ({ file_id, kind, id, permission, by, at: daysAgo(ageDays) });
+  const admin = DEMO_ADMIN.email;
+  return [
+    s(2, "everyone", 0, "view", admin, 28),
+    s(3, "role", 3, "edit", admin, 11),
+    s(21, "user", 2, "view", admin, 3),
+    s(5, "role", 1, "view", "devbot@unidisk.local", 4),
+    s(seedIndexedFiles()[0].id, "everyone", 0, "view", admin, 0.04),
   ];
 }
 
