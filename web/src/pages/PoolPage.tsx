@@ -214,8 +214,8 @@ function UsageByUser() {
                 return (
                   <TableRow key={u.user_id}>
                     <TableCell className="font-medium [overflow-wrap:anywhere]">
-                      {u.email}
-                      {u.user_id === user?.id && <span className="ml-2 text-xs font-normal text-muted-foreground">(you)</span>}
+                      {u.email}{" "}
+                      {u.user_id === user?.id && <span className="ml-1 text-xs font-normal text-muted-foreground">(you)</span>}
                     </TableCell>
                     <TableCell className="hidden text-right tabular-nums text-muted-foreground sm:table-cell">{u.files}</TableCell>
                     <TableCell className="text-right tabular-nums">{formatBytes(u.bytes)}</TableCell>
@@ -232,8 +232,10 @@ function UsageByUser() {
           </Table>
         </div>
       )}
-      {users && users.length > TOP_USERS && !all && (
-        <Button variant="outline" size="sm" onClick={() => setAll(true)}>Show all {users.length} users</Button>
+      {users && users.length > TOP_USERS && (
+        <Button variant="outline" size="sm" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : `Show all ${users.length} users`}
+        </Button>
       )}
     </section>
   );

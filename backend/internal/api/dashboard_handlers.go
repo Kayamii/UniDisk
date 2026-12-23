@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/unidisk/unidisk/internal/store"
 )
@@ -62,6 +63,8 @@ func (s *Server) handleMyUsage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not load your storage use")
 		return
 	}
+	// Uploads only go to active accounts, so only their room counts.
+	accounts = slices.DeleteFunc(accounts, func(a *store.Account) bool { return a.Status != "active" })
 	resp := myUsage{Usage: usage, AvailableBytes: availableBytes(accounts)}
 	for _, a := range accounts {
 		resp.Unlimited = resp.Unlimited || a.QuotaBytes <= 0

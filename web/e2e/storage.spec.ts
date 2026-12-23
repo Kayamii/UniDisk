@@ -41,6 +41,20 @@ test("someone who uploads sees their own storage, not the pool", async ({ page }
   await expect(page.getByRole("button", { name: "Shared by me" })).toHaveAttribute("aria-pressed", "true");
 });
 
+test("My storage follows an upload that finishes while it's open", async ({ page }) => {
+  await signIn(page, DEVBOT);
+  await page.locator("input[type=file]").setInputFiles([
+    { name: "clip.mp4", mimeType: "video/mp4", buffer: Buffer.alloc(40 * 1024 * 1024) },
+  ]);
+  await page.getByRole("dialog").getByRole("button", { name: "Upload" }).click();
+  await page.getByRole("link", { name: "My storage" }).click();
+  await expect(page.getByRole("heading", { name: "My storage" })).toBeVisible();
+  // Read before the upload was done, then again after it.
+  await expect(page.getByRole("heading", { name: "Sharing" })).toBeVisible();
+  await expect(page.getByText("Uploaded clip.mp4")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /clip\.mp4/ })).toBeVisible();
+});
+
 test("a viewer has nothing of their own, and finds what's shared", async ({ page }) => {
   await signIn(page, "maya@unidisk.local");
   await page.getByRole("link", { name: "My storage" }).click();
@@ -56,7 +70,7 @@ test("an admin sees the pool and who uses it", async ({ page }) => {
   await expect(page.getByText("Accounts", { exact: true })).toBeVisible();
   await expect(page.getByText("Usage by user")).toBeVisible();
   const rows = page.getByRole("table").getByRole("row");
-  await expect(rows.nth(1)).toContainText("admin@unidisk.local(you)");
+  await expect(rows.nth(1)).toContainText("admin@unidisk.local (you)");
   await expect(rows.filter({ hasText: DEVBOT })).toBeVisible();
   await expect(rows.filter({ hasText: "maya@unidisk.local" })).toContainText("0%");
 });

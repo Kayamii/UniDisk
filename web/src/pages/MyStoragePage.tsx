@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   Archive, ChevronRight, File, FileText, Image, Music, Share2, Users, Video, type LucideIcon,
@@ -6,6 +6,7 @@ import {
 import { api, isDownloadable, type FileNode, type FileType, type MyUsage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { fileIcon } from "@/lib/fileIcon";
+import { useUploads } from "@/lib/uploads";
 import { cn, formatBytes } from "@/lib/utils";
 import { PreviewDialog } from "@/components/PreviewDialog";
 import { StorageSettings } from "@/pages/PoolPage";
@@ -32,22 +33,36 @@ export function MyStoragePage() {
   const [failed, setFailed] = useState(false);
   const [preview, setPreview] = useState<FileNode | null>(null);
 
+  const [attempt, setAttempt] = useState(0);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const { finished } = useUploads();
+
+  // Read again when an upload finishes; what's shown stays until then.
   useEffect(() => {
-    if (failed) return;
-    api.myUsage().then(setUsage).catch(() => setFailed(true));
-  }, [failed]);
+    let latest = true;
+    api.myUsage()
+      .then((u) => { if (latest) { setUsage(u); setFailed(false); } })
+      .catch(() => { if (latest) setFailed(true); });
+    return () => { latest = false; };
+  }, [finished, attempt]);
+
+  function retry() {
+    setFailed(false);
+    setAttempt((n) => n + 1);
+    heading.current?.focus(); // the button goes away
+  }
 
   return (
     <div className="space-y-8">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">My storage</h1>
+        <h1 ref={heading} tabIndex={-1} className="text-2xl font-semibold tracking-tight outline-none">My storage</h1>
         <p className="text-sm text-muted-foreground">Everything in your own folders, including what others add to them.</p>
       </div>
 
       {failed ? (
         <div className="flex items-center gap-3">
           <p className="text-sm text-destructive">Couldn’t load your storage use.</p>
-          <Button variant="outline" size="sm" onClick={() => setFailed(false)}>Try again</Button>
+          <Button variant="outline" size="sm" onClick={retry}>Try again</Button>
         </div>
       ) : !usage ? (
         <>

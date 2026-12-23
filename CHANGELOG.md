@@ -67,7 +67,8 @@ All notable changes to UniDisk are documented here. The format is based on
 - The connected accounts and their capacity are shown only to users with
   `files.all` or `providers.manage`. For others, and for API keys without
   `files.all`, `GET /api/stats` answers 403 and `GET /api/accounts` returns
-  only each account's `id` and `provider`.
+  only each account's `id` and `provider`. An indexed account's folder is
+  named after the account, so people it's shared with still see that name.
 - Upgrading shares every existing top-level item with everyone, view only,
   so nobody loses sight of a file; new uploads are private.
 - A user's root folder lists the items they own (everything for `files.all`).

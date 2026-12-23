@@ -448,10 +448,11 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
 
   // --- Stats & settings ---------------------------------------------------
   if (method === "GET" && path === "/api/me/usage") {
+    const active = state.accounts.filter((a) => a.status === "active"); // the ones uploads go to
     return send({
       ...myUsage(currentUser()),
-      available_bytes: availableBytes(state.accounts),
-      unlimited: state.accounts.some((a) => a.quota_bytes <= 0),
+      available_bytes: availableBytes(active),
+      unlimited: active.some((a) => a.quota_bytes <= 0),
     });
   }
   if (method === "GET" && path === "/api/stats/users") {

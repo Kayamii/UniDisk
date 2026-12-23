@@ -139,15 +139,22 @@ type UserTotal struct {
 	Bytes  int64  `json:"bytes"`
 }
 
-// UsageByUser returns every user's storage use, most first.
+// UsageByUser returns every user's storage use, most first. Only folders are
+// walked recursively and their files added up in one go: the database has a
+// single connection, so other requests wait for this.
 func (s *Store) UsageByUser(ctx context.Context) ([]UserTotal, error) {
-	rows, err := s.db.QueryContext(ctx, `WITH RECURSIVE tree(id, owner) AS (
-			SELECT id, user_id FROM files WHERE parent_id IS NULL AND origin = 'managed'
+	rows, err := s.db.QueryContext(ctx, `WITH RECURSIVE dirs(id, owner) AS (
+			SELECT id, user_id FROM files WHERE parent_id IS NULL AND origin = 'managed' AND is_dir = 1
 			UNION ALL
-			SELECT f.id, tree.owner FROM files f JOIN tree ON f.parent_id = tree.id
+			SELECT f.id, dirs.owner FROM files f JOIN dirs ON f.parent_id = dirs.id WHERE f.is_dir = 1
+		), parts(owner, files, bytes) AS (
+			SELECT dirs.owner, COUNT(*), SUM(f.size_bytes)
+			  FROM dirs CROSS JOIN files f ON f.parent_id = dirs.id WHERE f.is_dir = 0 GROUP BY dirs.owner
+			UNION ALL
+			SELECT user_id, COUNT(*), SUM(size_bytes) FROM files
+			 WHERE parent_id IS NULL AND origin = 'managed' AND is_dir = 0 GROUP BY user_id
 		), used(owner, files, bytes) AS (
-			SELECT tree.owner, COUNT(*), SUM(f.size_bytes)
-			  FROM tree JOIN files f ON f.id = tree.id WHERE f.is_dir = 0 GROUP BY tree.owner
+			SELECT owner, SUM(files), SUM(bytes) FROM parts GROUP BY owner
 		)
 		SELECT u.id, u.email, COALESCE(used.files, 0), COALESCE(used.bytes, 0)
 		  FROM users u LEFT JOIN used ON used.owner = u.id
@@ -180,12 +187,15 @@ func fileType(mime string) string {
 	case "text":
 		return "document"
 	}
+	if strings.HasPrefix(sub, "epub") { // application/epub+zip
+		return "document"
+	}
 	for _, part := range []string{"zip", "x-tar", "x-gtar", "x-7z", "rar", "x-bzip", "x-xz", "zstd"} {
 		if strings.Contains(sub, part) {
 			return "archive"
 		}
 	}
-	for _, part := range []string{"pdf", "msword", "ms-excel", "ms-powerpoint", "officedocument", "opendocument", "rtf", "epub", "json", "xml"} {
+	for _, part := range []string{"pdf", "msword", "ms-excel", "ms-powerpoint", "officedocument", "opendocument", "rtf", "json", "xml"} {
 		if strings.Contains(sub, part) {
 			return "document"
 		}

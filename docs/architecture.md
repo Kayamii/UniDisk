@@ -83,8 +83,9 @@ open a stream from that provider, pipe it to the client.
 ## Routing
 
 Uploads are spread **round-robin across every account below a fill threshold**
-(80% by default, configurable under Storage Pool → Routing). When every account
-is above the threshold, the file goes to whichever has the most free space.
+(80% by default, configurable under Storage Pool → Routing, or under My storage
+for roles that manage settings but don't see the pool). When every account is
+above the threshold, the file goes to whichever has the most free space.
 
 ```
 accounts under threshold?  ──yes──►  round-robin among them
@@ -160,8 +161,10 @@ Three layers guard every request:
    `backend/internal/store/access.go`), from the `file_access` table.
 
 Storage use follows the same ownership: a file counts for the owner of its
-top-level folder. Account names and capacity are only shown to users with
-`files.all` or `providers.manage`.
+top-level folder. The accounts and their capacity are only shown to users with
+`files.all` or `providers.manage`. One exception: an indexed account's content
+sits in a folder named after the account, so whoever that folder is shared with
+sees the name.
 
 Roles bundle privileges; `Admin` and `Viewer` ship built in and custom roles are
 composed by ticking boxes. An API key can never hold a privilege its creator

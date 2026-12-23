@@ -50,12 +50,16 @@ function rank(user: User, file: SeedFile | undefined, withAll = true): number {
   return Math.max(0, ...chain(file).flatMap((f) => sharesOn(f.id).filter((s) => applies(s, user)).map((s) => RANK[s.permission])));
 }
 
-/** The item as a listing returns it: what the user can do with it, no internals. */
+/** The item without the demo's internals. */
+function plain({ body: _body, owner_id: _owner, ...node }: SeedFile): FileNode {
+  return node;
+}
+
+/** The item as a listing returns it, with what the user can do with it. */
 export function view(user: User, file: SeedFile): FileNode {
-  const { body: _body, owner_id: _owner, ...node } = file;
   const level = rank(user, file);
   return {
-    ...node,
+    ...plain(file),
     access: LEVELS[level] ?? undefined,
     can_modify: file.origin !== "discovered" && (level === 3 || rank(user, byId(file.parent_id)) >= 2),
     shared: level === 3 && chain(file).some((f) => sharesOn(f.id).length > 0),
@@ -201,8 +205,9 @@ function fileType(mime: string): FileType {
   const [kind, sub = ""] = mime.toLowerCase().split(";")[0].trim().split("/");
   if (kind === "image" || kind === "video" || kind === "audio") return kind;
   if (kind === "text") return "document";
+  if (sub.startsWith("epub")) return "document"; // application/epub+zip
   if (/zip|x-tar|x-gtar|x-7z|rar|x-bzip|x-xz|zstd/.test(sub)) return "archive";
-  if (/pdf|msword|ms-excel|ms-powerpoint|officedocument|opendocument|rtf|epub|json|xml/.test(sub)) return "document";
+  if (/pdf|msword|ms-excel|ms-powerpoint|officedocument|opendocument|rtf|json|xml/.test(sub)) return "document";
   return "other";
 }
 
@@ -220,7 +225,7 @@ export function myUsage(user: User): Omit<MyUsage, "available_bytes" | "unlimite
       return { type, files: some.length, bytes: bytesOf(some) };
     }).filter((t) => t.files > 0).sort((a, b) => b.bytes - a.bytes),
     largest: files.filter((f) => f.size_bytes > 0).sort((a, b) => b.size_bytes - a.size_bytes || a.id - b.id)
-      .slice(0, 10).map((f) => ({ ...view(user, f), folder: byId(f.parent_id)?.name })),
+      .slice(0, 10).map((f) => ({ ...plain(f), folder: byId(f.parent_id)?.name })),
     shared_by_me: sharedByMe(user).length,
     shared_with_me: sharedWithMe(user).length,
   };

@@ -12,6 +12,7 @@ func TestFileType(t *testing.T) {
 		"application/pdf":           "document",
 		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "document",
 		"application/json":         "document",
+		"application/epub+zip":     "document",
 		"application/zip":          "archive",
 		"application/gzip":         "archive",
 		"application/x-tar":        "archive",
