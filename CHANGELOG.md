@@ -8,11 +8,12 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [1.3.0] — 2026-12-23
 
-Files are now private to the person who uploads them, and shared on purpose:
-with people, roles or everyone. The upgrade migrates the database (after a
-backup) and keeps what people see today visible to them, but only a file's
-owner and admins can change it. Existing API keys only reach their user's own
-files and those shared with that user, and no longer the pool's capacity. Read
+New files are private to the person who uploads them, and shared on purpose:
+with people, roles or everyone. Inside a folder, files follow the folder. The
+upgrade migrates the database (after a backup) and keeps what people see today
+visible to everyone, also what's added to existing folders later, but only
+owners and admins can change it. Existing API keys can only change their
+user's own files, and no longer read the pool's capacity. Read
 [Upgrading](https://github.com/Kayamii/UniDisk/blob/v1.3.0/docs/UPGRADING.md#from-120-to-130)
 first.
 
@@ -28,7 +29,8 @@ first.
   fails; what couldn't be uploaded is listed at the end.
 - An item's owner sees every public link to it, also those made by people
   it's shared with, and can remove them (`GET /api/presigned?file_id=`;
-  needs `files.download`, like all public links).
+  needs `files.download`, like all public links). Each link says who made it
+  (`created_by`) and whether it still works (`working`).
 - **My storage** for people who aren't admins: how much they store, by type,
   their largest files, what they share and how much room is left
   (`GET /api/me/usage`). Admins see usage by user on the Storage Pool page
@@ -59,8 +61,9 @@ first.
   add to it. Other users reach someone's files only when they're shared
   with them, their role or everyone (view or edit, covering everything
   inside a folder). Changing other people's files needs ownership or an
-  edit share on the folder holding them. Items a user can't reach answer
-  404 in every file route, including search and public link creation.
+  edit share on the folder holding them. Items a user can't reach never
+  show up in lists or search, and opening, changing or linking to them
+  answers 404.
 - A public link works only while its creator can still see the file, so
   revoking a share also stops the links made through it.
 - New privilege `files.all` ("See and manage all files"). The Admin role has
@@ -69,7 +72,7 @@ first.
 ### Fixed
 - Deleting a user no longer deletes the records of their files and of the
   storage accounts they connected (which left the objects orphaned in the
-  providers): both move to the admin who deletes the user.
+  providers): both move to whoever deletes the user.
 - Uploading a file whose name is taken in that folder says so (409) before
   anything is sent to a provider, instead of blaming the provider (502).
 
@@ -82,6 +85,7 @@ first.
 - Upgrading shares every existing top-level item with everyone, view only,
   so nobody loses sight of a file; new uploads are private.
 - A user's root folder lists the items they own (everything for `files.all`).
+- `PUT /api/settings` changes only the fields it's sent.
 - Indexed provider content is visible to `files.all` users until it's shared.
 
 ## [1.2.0] — 2026-12-22

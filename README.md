@@ -308,7 +308,7 @@ indexed from a provider is visible to `files.all` users until it's shared.
 Anything else answers 404, so private files can't be discovered by id.
 A public link works only while the person who created it can still see the
 file. Deleting a user keeps their files and connected accounts: they move to
-the admin who deleted them. Note that whoever can manage roles or users can
+whoever deleted them. Note that whoever can manage roles or users can
 give themselves `files.all`, so treat those privileges as full access to
 files.
 
