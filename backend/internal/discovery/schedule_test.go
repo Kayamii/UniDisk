@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/unidisk/unidisk/internal/provider"
 	"github.com/unidisk/unidisk/internal/store"
 )
 
@@ -61,6 +62,87 @@ func TestFoldersOfManagedFilesAreNotCountedAsNew(t *testing.T) {
 	}
 }
 
+// Google Drive can list one file in several folders. It's indexed in the first,
+// and isn't a change every time.
+func TestFileInSeveralFoldersIsNotAChange(t *testing.T) {
+	e := newEnv(t)
+	a, b := e.fake.AddFolder("", "A"), e.fake.AddFolder("", "B")
+	shared := provider.RemoteItem{ID: "shared", Name: "shared.txt", Size: 1, Downloadable: true}
+	e.fake.AddItem(a, shared)
+	e.fake.AddItem(b, shared)
+	for _, want := range []string{"3 new, 0 changed, 0 removed", "0 new, 0 changed, 0 removed"} {
+		if got := changes(e.scan()); got != want {
+			t.Errorf("%s, want %s", got, want)
+		}
+		assertPaths(t, e.index(), "/A", "/A/shared.txt", "/B")
+	}
+}
+
+// Stopping leaves no empty folders for uploads the scan hadn't come to.
+func TestStopLeavesNoFoldersOfManagedFiles(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	first := e.fake.AddFolder("", "first")
+	for _, dir := range []string{"ab12cd34", "other"} {
+		e.fake.AddItem("", provider.RemoteItem{ID: dir + "/", Name: dir, IsDir: true})
+	}
+	key := "ab12cd34/upload.txt"
+	if _, err := e.store.CreateFile(ctx, &store.File{
+		UserID: e.account.UserID, Name: "upload.txt", AccountID: &e.account.ID, RemoteID: &key}); err != nil {
+		t.Fatal(err)
+	}
+	at, release := make(chan struct{}), make(chan struct{})
+	e.fake.ListHook = func(folder, _ string) error {
+		if folder == first {
+			close(at)
+			<-release
+		}
+		return nil
+	}
+	if _, err := e.scanner.Start(ctx, e.account.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	<-at
+	sc, err := e.scanner.Stop(ctx, e.account.ID)
+	close(release)
+	e.scanner.Wait()
+	if err != nil || sc.ItemsAdded != 2 {
+		t.Errorf("stop: %+v, %v; want 2 new", sc, err)
+	}
+	assertPaths(t, e.index(), "/first", "/other")
+}
+
+// Resume launches every active scan again, running or not; Stop must still
+// interrupt the one that runs.
+func TestStopAfterResumeInterruptsTheWorker(t *testing.T) {
+	e := newEnv(t)
+	e.standardTree()
+	ctx := context.Background()
+	for range maxConcurrentScans {
+		e.scanner.sem <- struct{}{} // so the worker waits until it's interrupted
+	}
+	if _, err := e.scanner.Start(ctx, e.account.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.scanner.Resume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.scanner.Stop(ctx, e.account.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { e.scanner.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("the worker still runs")
+	}
+	for range maxConcurrentScans {
+		<-e.scanner.sem
+	}
+	<-done
+}
+
 func TestStopKeepsTheIndex(t *testing.T) {
 	e := newEnv(t)
 	docs, _ := e.standardTree()
@@ -97,6 +179,10 @@ func TestStopKeepsTheIndex(t *testing.T) {
 
 	// The worker can't record anything any more, least of all that the scan is
 	// complete, which would remove what it hadn't seen.
+	page := store.ScanPage{ScanID: started.ID, Account: e.account, Items: []store.DiscoveredItem{{RemoteID: "late", Name: "late.txt"}}}
+	if _, err := e.store.CommitScanPage(ctx, page); !errors.Is(err, store.ErrScanEnded) {
+		t.Errorf("recording a page of a stopped scan: %v, want ErrScanEnded", err)
+	}
 	if err := e.store.FinishScan(ctx, started.ID, e.account.ID); !errors.Is(err, store.ErrScanEnded) {
 		t.Errorf("finishing a stopped scan: %v, want ErrScanEnded", err)
 	}

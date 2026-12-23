@@ -138,10 +138,27 @@ export function startScan(state: DiscoveryState, accountId: number, newId: () =>
   return { scan, created: true };
 }
 
+/**
+ * addToIndex indexes the account's first `items` items, leaving out those that
+ * are indexed already, and returns how many it added.
+ */
+function addToIndex(state: DiscoveryState, account: Account, newId: () => number, items: number): number {
+  const have = state.files.filter((f) => f.origin === "discovered" && f.account_id === account.id);
+  // Always in the same order, a folder before its content; the first is the root.
+  const all = buildIndex(account, newId, new Date().toISOString());
+  const ids = new Map(have.map((f, i) => [all[i]?.id, f.id]));
+  const added = all.slice(have.length, items + 1);
+  for (const f of added) if (f.parent_id !== null) f.parent_id = ids.get(f.parent_id) ?? f.parent_id;
+  state.files.push(...added);
+  return added.length - (have.length === 0 && added.length > 0 ? 1 : 0);
+}
+
 /** stopScan ends the scan in progress, if there is one. */
-export function stopScan(state: DiscoveryState, accountId: number): Scan | undefined {
+export function stopScan(state: DiscoveryState, accountId: number, newId: () => number): Scan | undefined {
   const scan = state.scans.find((s) => s.account_id === accountId && (s.status === "running" || s.status === "queued"));
   if (!scan) return undefined;
+  const account = state.accounts.find((a) => a.id === accountId);
+  if (account) scan.items_added = addToIndex(state, account, newId, scan.items_seen);
   scan.status = "cancelled";
   scan.finished_at = scan.updated_at = new Date().toISOString();
   return scan;
@@ -184,14 +201,9 @@ export function advanceScans(state: DiscoveryState, newId: () => number): boolea
     if (ratio < 1) continue;
 
     const t = new Date(nowMs).toISOString();
-    const hasIndex = state.files.some((f) => f.origin === "discovered" && f.account_id === account.id);
-    if (hasIndex) {
-      for (const f of state.files) {
-        if (f.origin === "discovered" && f.account_id === account.id) f.last_synced_at = t;
-      }
-    } else {
-      state.files.push(...buildIndex(account, newId, t));
-      scan.items_added = totals.items;
+    scan.items_added = addToIndex(state, account, newId, totals.items);
+    for (const f of state.files) {
+      if (f.origin === "discovered" && f.account_id === account.id) f.last_synced_at = t;
     }
     scan.status = "completed";
     scan.items_seen = totals.items;

@@ -313,7 +313,11 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   if (method === "PUT" && accountId) {
     const account = state.accounts.find((a) => a.id === Number(accountId[1]));
     if (!account) throw new ApiError(404, "account not found");
-    account.sync_interval_minutes = Number((b as Record<string, unknown>).sync_interval_minutes) || undefined;
+    const minutes = (b as Record<string, unknown>).sync_interval_minutes;
+    if (typeof minutes !== "number" || (minutes !== 0 && (minutes < 60 || minutes > 43200))) {
+      throw new ApiError(400, "sync_interval_minutes must be 0 (off) or 60 to 43200");
+    }
+    account.sync_interval_minutes = minutes || undefined;
     persist();
     return send(undefined);
   }
@@ -342,7 +346,7 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     return send(scan);
   }
   if (method === "DELETE" && scanAccount) {
-    const scan = stopScan(state, Number(scanAccount[1]));
+    const scan = stopScan(state, Number(scanAccount[1]), nextId);
     if (!scan) throw new ApiError(404, "no scan is in progress for this account");
     persist();
     return send(scan);

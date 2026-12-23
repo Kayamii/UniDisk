@@ -176,9 +176,11 @@ func (s *Scanner) Stop(ctx context.Context, accountID int64) (*store.Scan, error
 		return nil, err
 	}
 	s.mu.Lock()
+	// It can be both, if Resume launched it again while it was running.
 	if s.pending[accountID] == sc.ID {
 		delete(s.pending, accountID)
-	} else if w, ok := s.running[accountID]; ok && w.scanID == sc.ID {
+	}
+	if w, ok := s.running[accountID]; ok && w.scanID == sc.ID {
 		w.cancel()
 	}
 	s.mu.Unlock()
@@ -208,8 +210,9 @@ func (s *Scanner) launch(scanID, accountID int64) {
 	}
 	if _, busy := s.running[accountID]; busy {
 		// The account's worker is still exiting. A new scan row can only
-		// exist once the previous scan finished, so run it next.
-		s.pending[accountID] = scanID
+		// exist once the previous scan finished, so run it next. The newest
+		// counts: an older one has been stopped since it was created.
+		s.pending[accountID] = max(s.pending[accountID], scanID)
 		return
 	}
 	ctx, cancel := context.WithCancel(s.ctx)

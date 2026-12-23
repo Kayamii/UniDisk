@@ -249,11 +249,12 @@ func (s *Store) CommitScanPage(ctx context.Context, p ScanPage) (ScanPageResult,
 			was      DiscoveredItem
 			wasIn    sql.NullInt64
 			wasMtime sql.NullTime
+			seenIn   sql.NullInt64
 		)
 		err := tx.QueryRowContext(ctx,
-			`SELECT origin, name, is_dir, size_bytes, mime_type, parent_id, provider_modified_at FROM files
+			`SELECT origin, name, is_dir, size_bytes, mime_type, parent_id, provider_modified_at, last_seen_scan_id FROM files
 			 WHERE account_id = ? AND remote_id = ? ORDER BY origin = 'managed' DESC LIMIT 1`,
-			p.Account.ID, it.RemoteID).Scan(&origin, &was.Name, &was.IsDir, &was.Size, &was.MimeType, &wasIn, &wasMtime)
+			p.Account.ID, it.RemoteID).Scan(&origin, &was.Name, &was.IsDir, &was.Size, &was.MimeType, &wasIn, &wasMtime, &seenIn)
 		if errors.Is(err, sql.ErrNoRows) {
 			known = false
 		} else if err != nil {
@@ -261,6 +262,12 @@ func (s *Store) CommitScanPage(ctx context.Context, p ScanPage) (ScanPageResult,
 		}
 		if origin == OriginManaged {
 			result.SkippedManaged = true
+			continue
+		}
+		// Listed before by this scan: it has several parents (Google Drive), or
+		// was moved meanwhile. It stays where it was first; going back and forth
+		// would look like a change in every scan.
+		if known && seenIn.Valid && seenIn.Int64 == p.ScanID {
 			continue
 		}
 		switch {
@@ -459,6 +466,18 @@ func (s *Store) stopScan(ctx context.Context, scanID, accountID int64, status st
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err := requireActive(ctx, tx, scanID); err != nil {
+		return err
+	}
+	// UniDisk's own uploads on S3 each have a folder, "ab12cd34/". Those this
+	// scan found but didn't list yet are known by the key of the upload in them
+	// ('0' is the character after '/').
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE scan_queue SET held_managed = 1
+		 WHERE scan_id = ? AND done = 0 AND substr(remote_id, -1) = '/'
+		   AND EXISTS (SELECT 1 FROM files m WHERE m.account_id = ? AND m.origin = 'managed'
+			AND m.remote_id > scan_queue.remote_id
+			AND m.remote_id < substr(scan_queue.remote_id, 1, length(scan_queue.remote_id) - 1) || '0')`,
+		scanID, accountID); err != nil {
 		return err
 	}
 	// Pruning only removes empty folders that held UniDisk's own files, so it

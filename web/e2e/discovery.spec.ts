@@ -110,34 +110,44 @@ test.describe("scans on the Providers page", () => {
   test("stops a scan", async ({ page }) => {
     const card = page.locator("div[class*=card]").filter({ hasText: "OneDrive · work" }).first();
     await card.getByRole("button", { name: "Scan" }).click();
+    await expect(card.getByRole("status")).toContainText(/Indexing… [1-9] items/);
     await card.getByRole("button", { name: "Stop" }).click();
-    await expect(card.getByRole("status")).toContainText("Indexing stopped");
+    await expect(card.getByRole("status")).toContainText(/Indexing stopped after [1-9] items/);
     await expect(card.getByRole("button", { name: "Stop" })).toHaveCount(0);
 
-    // Nothing was indexed yet, and it can be started again.
+    // What was indexed stays, and the next scan adds the rest.
+    await page.getByRole("link", { name: "Files" }).click();
+    await page.getByRole("button", { name: /^OneDrive · work/ }).click();
+    await expect(page.getByRole("button", { name: "Camera Uploads", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "trip-plan.md", exact: true })).toHaveCount(0);
+    await page.getByRole("link", { name: "Providers" }).click();
     await card.getByRole("button", { name: "Rescan" }).click();
-    await expect(card.getByRole("status")).toContainText("Indexed 10 items", { timeout: 15_000 });
+    await expect(card.getByRole("status")).toContainText(/Indexed 10 items · [1-9] new/, { timeout: 15_000 });
+    await page.getByRole("link", { name: "Files" }).click();
+    await page.getByRole("button", { name: /^OneDrive · work/ }).click();
+    await expect(page.getByRole("button", { name: "trip-plan.md", exact: true })).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Camera Uploads", exact: true })).toHaveCount(1);
   });
 
   test("sets how often an account is rescanned", async ({ page }) => {
     // Seeded: rescanned daily, with changes in the last scan.
     const seeded = page.locator("div[class*=card]").filter({ hasText: INDEXED }).first();
-    await expect(seeded.getByRole("status")).toContainText(/2 new, 1 changed · 1 h ago · next in 23 h/);
+    await expect(seeded).toContainText(/2 new, 1 changed · 1 h ago · next in 23 h/);
 
     // Never scanned: setting an interval starts the first scan.
     const card = page.locator("div[class*=card]").filter({ hasText: "OneDrive · work" }).first();
-    const interval = card.getByRole("combobox", { name: "Automatic rescan of OneDrive · work" });
+    const interval = card.getByRole("combobox", { name: "Auto-rescan of OneDrive · work" });
     await expect(interval).toContainText("Off");
     await interval.click();
     await page.getByRole("option", { name: "Every 6 hours" }).click();
     await expect(interval).toContainText("Every 6 hours");
-    await expect(card.getByRole("status")).toContainText(/Indexed 10 items · just now · next in 6 h/, { timeout: 15_000 });
+    await expect(card).toContainText(/Indexed 10 items · just now · next in 6 h/, { timeout: 15_000 });
 
     await page.reload();
     await expect(interval).toContainText("Every 6 hours");
     await interval.click();
     await page.getByRole("option", { name: "Off" }).click();
-    await expect(card.getByRole("status")).not.toContainText("next");
+    await expect(card).not.toContainText("next in");
   });
 
   test("shows a failed scan", async ({ page }) => {

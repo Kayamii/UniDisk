@@ -28,7 +28,8 @@ export function ProvidersPage() {
   const [reconnecting, setReconnecting] = useState<number | null>(null);
   // Latest discovery scan per account id.
   const [scans, setScans] = useState<Record<number, Scan>>({});
-  const [stopping, setStopping] = useState<number | null>(null);
+  // The account whose scan is being started or stopped.
+  const [switching, setSwitching] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [params, setParams] = useSearchParams();
 
@@ -77,11 +78,14 @@ export function ProvidersPage() {
     const t = setInterval(refresh, IDLE_POLL_MS);
     return () => clearInterval(t);
   }, [scanning, scheduled, refresh]);
-  const wasScanning = useRef(false);
+  // And whenever one ends, even while others go on.
+  const active = Object.values(scans).filter(isActive).map((s) => s.id).join();
+  const wasActive = useRef("");
   useEffect(() => {
-    if (wasScanning.current && !scanning) refresh();
-    wasScanning.current = scanning;
-  }, [scanning, refresh]);
+    const now = active.split(",");
+    if (wasActive.current && wasActive.current.split(",").some((id) => !now.includes(id))) refresh();
+    wasActive.current = active;
+  }, [active, refresh]);
 
   // Surface the OAuth callback result (left in the URL) as a toast, then clear it.
   const connected = params.get("connected");
@@ -110,16 +114,19 @@ export function ProvidersPage() {
   }
 
   async function scan(a: Account) {
+    setSwitching(a.id);
     try {
       const sc = await api.startScan(a.id);
       setScans((prev) => ({ ...prev, [a.id]: sc }));
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : "Could not start the scan");
+    } finally {
+      setSwitching(null);
     }
   }
 
   async function stop(a: Account) {
-    setStopping(a.id);
+    setSwitching(a.id);
     try {
       const sc = await api.stopScan(a.id);
       setScans((prev) => ({ ...prev, [a.id]: sc }));
@@ -130,7 +137,7 @@ export function ProvidersPage() {
       }
       loadScans();
     } finally {
-      setStopping(null);
+      setSwitching(null);
     }
   }
 
@@ -235,8 +242,9 @@ export function ProvidersPage() {
                         variant="ghost"
                         size="sm"
                         className="sm:w-24 sm:justify-start"
-                        onClick={() => stop(a)}
-                        disabled={stopping === a.id}
+                        // Not the second click of a double click on Scan, which was here.
+                        onClick={(e) => e.detail < 2 && stop(a)}
+                        disabled={switching === a.id}
                         title="Stop indexing. What was indexed so far stays."
                       >
                         <CircleStop className="mr-1.5 h-3.5 w-3.5" />
@@ -248,6 +256,7 @@ export function ProvidersPage() {
                         size="sm"
                         className="sm:w-24 sm:justify-start"
                         onClick={() => scan(a)}
+                        disabled={switching === a.id}
                         title="Index the files already stored in this account"
                       >
                         <ScanSearch className="mr-1.5 h-3.5 w-3.5" />
@@ -275,7 +284,7 @@ function IntervalSelect({ account, onChange }: { account: Account; onChange: (mi
   const choices = INTERVALS.includes(current) ? INTERVALS : [...INTERVALS, current].sort((a, b) => a - b);
   return (
     <Select value={String(current)} onValueChange={(v) => onChange(Number(v))}>
-      <SelectTrigger className="h-8 w-auto gap-1.5 text-xs sm:w-48" aria-label={`Automatic rescan of ${account.display_name}`}>
+      <SelectTrigger className="h-8 w-auto gap-1.5 text-xs sm:w-48" aria-label={`Auto-rescan of ${account.display_name}`}>
         <span className="text-muted-foreground">Auto-rescan</span>
         <SelectValue />
       </SelectTrigger>
@@ -333,15 +342,17 @@ function ScanLine({ scan, nextAt }: { scan?: Scan; nextAt?: string }) {
       </>
     );
   }
-  const parts = [
+  const result = [
     scan.status === "cancelled" ? `Indexing stopped after ${items} items` : `Indexed ${items} items`,
     changes(scan),
-    formatAgo(scan.finished_at),
-    nextAt && `next ${formatUntil(nextAt)}`,
   ];
+  // The times are outside the status, or a screen reader would read it out
+  // again whenever they change.
+  const times = [formatAgo(scan.finished_at), nextAt && `next ${formatUntil(nextAt)}`];
   return (
-    <p className="mt-0.5 text-xs text-muted-foreground" role="status">
-      {parts.filter(Boolean).join(" · ")}
+    <p className="mt-0.5 text-xs text-muted-foreground">
+      <span role="status">{result.filter(Boolean).join(" · ")}</span>
+      {times.filter(Boolean).map((t) => ` · ${t}`)}
     </p>
   );
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -58,5 +59,17 @@ func TestMigrateScheduledScans(t *testing.T) {
 	}
 	if sc, err := st.CreateScan(ctx, 1, nil); err != nil || sc.ID != 10 {
 		t.Errorf("next scan: %+v, %v; want id 10, never used before", sc, err)
+	}
+	// The rebuilt table keeps its constraints: one active scan per account, and
+	// scans and their queue go with the account.
+	if _, err := st.CreateScan(ctx, 1, nil); !errors.Is(err, ErrScanActive) {
+		t.Errorf("second active scan: %v, want ErrScanActive", err)
+	}
+	if err := st.DeleteAccount(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := st.db.QueryRow(`SELECT (SELECT COUNT(*) FROM scans) + (SELECT COUNT(*) FROM scan_queue)`).Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d scans and queued folders left after deleting the account, %v", left, err)
 	}
 }
