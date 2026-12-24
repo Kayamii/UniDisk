@@ -93,20 +93,25 @@ test("someone else's private folders stay out of it", async ({ page }) => {
   await signIn(page, "maya@unidisk.local");
   await box(page).fill("trip-plan");
   await expect(rows(page)).toHaveCount(1);
+  // She doesn't manage accounts: places are providers, not account names.
+  await filters(page).getByRole("combobox", { name: "Where" }).click();
+  await expect(page.getByRole("option", { name: "Google Drive", exact: true })).toBeVisible();
+  await expect(page.getByRole("option", { name: "Google Drive · archive" })).toHaveCount(0);
 
   // Only a folder inside a private one is shared with her: she finds what's in
   // it, under that folder's name, and not what's next to it or above.
   await page.evaluate(() => {
-    const key = "unidisk_demo_state_v3";
-    const s = JSON.parse(localStorage.getItem(key)!);
     const at = new Date().toISOString();
     const item = (id: number, parent_id: number | null, name: string, is_dir: boolean) => ({
       id, parent_id, name, is_dir, size_bytes: 1, mime_type: is_dir ? "inode/directory" : "text/plain", created_at: at, updated_at: at, owner_id: 1,
     });
-    s.files.push(item(9001, null, "Secret parent", true), item(9002, 9001, "Open folder", true),
-      item(9003, 9002, "zebra open.txt", false), item(9004, 9001, "zebra hidden.txt", false));
-    s.shares.push({ file_id: 9002, kind: "user", id: 2, permission: "view", by: "admin@unidisk.local", at });
-    localStorage.setItem(key, JSON.stringify(s));
+    // Whatever is missing here, the demo fills in.
+    localStorage.setItem("unidisk_demo_state_v3", JSON.stringify({
+      session: "maya@unidisk.local",
+      files: [item(9001, null, "Secret parent", true), item(9002, 9001, "Open folder", true),
+        item(9003, 9002, "zebra open.txt", false), item(9004, 9001, "zebra hidden.txt", false)],
+      shares: [{ file_id: 9002, kind: "user", id: 2, permission: "view", by: "admin@unidisk.local", at }],
+    }));
   });
   await page.reload();
   await box(page).fill("zebra");
@@ -116,9 +121,4 @@ test("someone else's private folders stay out of it", async ({ page }) => {
   await expect(page).toHaveURL(/#\/shared$/);
   await expect(page.getByRole("button", { name: "Shared with me" }).last()).toBeVisible();
   await expect(page.getByRole("button", { name: "zebra open.txt", exact: true })).toBeVisible();
-  await box(page).fill("trip-plan");
-  // She doesn't manage accounts: places are providers, not account names.
-  await filters(page).getByRole("combobox", { name: "Where" }).click();
-  await expect(page.getByRole("option", { name: "Google Drive", exact: true })).toBeVisible();
-  await expect(page.getByRole("option", { name: "Google Drive · archive" })).toHaveCount(0);
 });
