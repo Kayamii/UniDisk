@@ -177,7 +177,8 @@ migrating; document user-visible effects in `docs/UPGRADING.md`.
 ### Version number
 
 The version comes from the release (`CHANGELOG.md`), through the Dockerfile's
-`VERSION` build argument; builds without it say `dev`. The one in
+`VERSION` build argument; builds without it say
+`dev` (`UNIDISK_VERSION` sets it with Docker Compose). The one in
 `web/package.json` isn't used and stays `0.0.0`.
 
 Please match the existing code style, and update docs when behavior changes.

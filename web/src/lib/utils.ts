@@ -14,3 +14,10 @@ export function formatBytes(bytes: number): string {
   const value = bytes / Math.pow(1024, i);
   return `${value.toFixed(value >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
 }
+
+/** The release notes of a version, if it's a release: not "dev", say, or "1.4.0-3-gabc1234". */
+export function releaseNotes(version: string): string | undefined {
+  return /^\d+\.\d+\.\d+(-[a-z]+\.\d+)?$/.test(version)
+    ? `https://github.com/Kayamii/UniDisk/releases/tag/v${version}`
+    : undefined;
+}

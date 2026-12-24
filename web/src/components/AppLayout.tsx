@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router";
 import { Files, HardDrive, Plug, Users, Shield, KeyRound, KeySquare, Moon, Sun, LogOut, Menu, Share2 } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn, releaseNotes } from "@/lib/utils";
 import { seesPool, useAuth } from "@/lib/auth";
 import { api, type Privilege } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -176,14 +176,15 @@ function SidebarBody({ light, toggle, version, onNavigate }: {
 
 /** Version says which release is running, with a link to its notes. */
 function Version({ version }: { version: string }) {
+  const notes = releaseNotes(version);
   // Keeps its place while loading.
-  if (!/^\d+\.\d+\.\d+/.test(version)) {
+  if (!notes) {
     return <p className="min-h-4 px-1 text-[11px] text-muted-foreground">{version && `UniDisk ${version}`}</p>;
   }
   return (
     <p className="min-h-4 px-1 text-[11px]">
       <a
-        href={`https://github.com/Kayamii/UniDisk/releases/tag/v${version}`}
+        href={notes}
         target="_blank"
         rel="noreferrer"
         title="Release notes"
