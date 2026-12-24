@@ -36,7 +36,7 @@ first.
   returns the most recently modified first, going by the provider's date for
   indexed files. Searching for more than 200 characters is refused.
 - The database moves to schema version 6, after a backup. Earlier versions
-  can't open it afterwards.
+  can't use it afterwards.
 
 ## [1.3.1] — 2026-12-23
 
