@@ -95,14 +95,16 @@ test("sharing a folder: add someone, let them edit, stop", async ({ page }) => {
   await switchUser(page, DEVBOT);
   await page.getByRole("link", { name: "Shared" }).click();
   await expect(page.getByRole("row").filter({ hasText: "Documents" })).toContainText("you can edit");
-  await expect(menu(page, "Documents")).toHaveCount(0); // the shared folder itself isn't theirs
+  await menu(page, "Documents").click(); // the shared folder itself isn't theirs
+  await expect(page.getByRole("menuitem")).toHaveText(["Add to favorites"]);
+  await page.keyboard.press("Escape");
   await item(page, "Documents").click();
   await expect(page.getByText("You can add things here")).toBeVisible();
   // Inside a folder nothing is asked: it follows the folder.
   await page.locator("input[type=file]").setInputFiles([file("from-devbot.txt")]);
   await expect(page.getByText("Uploaded from-devbot.txt")).toBeVisible();
   await menu(page, "from-devbot.txt").click();
-  await expect(page.getByRole("menuitem")).toHaveText(["View", "Download", "Public link", "Rename", "Move to…"]);
+  await expect(page.getByRole("menuitem")).toHaveText(["View", "Download", "Public link", "Add to favorites", "Rename", "Move to…"]);
   await page.keyboard.press("Escape");
 
   await switchUser(page, "admin@unidisk.local");
@@ -124,7 +126,7 @@ test("a view-only folder offers nothing that would fail", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Upload" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "New folder" })).toHaveCount(0);
   await menu(page, "profile.png").click();
-  await expect(page.getByRole("menuitem")).toHaveText(["View", "Download", "Public link"]);
+  await expect(page.getByRole("menuitem")).toHaveText(["View", "Download", "Public link", "Add to favorites"]);
 });
 
 test("the share dialog never looks more private than the item is", async ({ page }) => {

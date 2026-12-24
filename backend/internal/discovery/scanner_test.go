@@ -660,3 +660,31 @@ func TestLastSyncedOnlyAfterACompletedScan(t *testing.T) {
 		t.Fatal("last_synced_at not set by a completed scan")
 	}
 }
+
+func TestFavoritesFollowIndexedFiles(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.fake.AddFile("", "kept.txt", []byte("1"))
+	gone := e.fake.AddFile("", "gone.txt", []byte("2"))
+	e.scan()
+	for _, name := range []string{"/kept.txt", "/gone.txt"} {
+		id := e.index()[name].ID
+		if err := e.store.AddFavorite(ctx, e.account.UserID, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.store.RecordUse(ctx, e.account.UserID, id, store.UsedOpened); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.fake.Remove(gone)
+	e.scan()
+	me := store.Caller{UserID: e.account.UserID, All: true}
+	favorites, err := e.store.Favorites(ctx, me, store.Listing{})
+	if err != nil || len(favorites) != 1 || favorites[0].Name != "kept.txt" {
+		t.Errorf("after a rescan: %d favorites, %v", len(favorites), err)
+	}
+	recent, err := e.store.RecentFiles(ctx, me, 10)
+	if err != nil || len(recent) != 1 || recent[0].Name != "kept.txt" {
+		t.Errorf("after a rescan: %d recent, %v", len(recent), err)
+	}
+}

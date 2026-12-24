@@ -2,7 +2,7 @@
 // to make the public demo look like a real, lived-in UniDisk instance.
 
 import type {
-  Account, APIKey, FileNode, PresignedURL, Privilege, Role, Scan, Settings, User,
+  Account, APIKey, FileNode, PresignedURL, Privilege, RecentItem, Role, Scan, Settings, User,
 } from "../api";
 import type { DemoShare } from "./access";
 import { buildIndex, templateTotals } from "./discovery";
@@ -215,6 +215,24 @@ export function seedShares(): DemoShare[] {
     s(5, "role", 1, "view", "devbot@unidisk.local", 4),
     s(seedIndexedFiles()[0].id, "everyone", 0, "view", admin, 0.04),
   ];
+}
+
+export interface DemoRecent {
+  user_id: number;
+  file_id: number;
+  used: RecentItem["used"];
+  used_at: string;
+}
+
+/** What the demo admin did lately, and their favorites. */
+export function seedRecent(): DemoRecent[] {
+  const r = (file_id: number, used: DemoRecent["used"], ageDays: number): DemoRecent =>
+    ({ user_id: 1, file_id, used, used_at: daysAgo(ageDays) });
+  return [r(31, "opened", 0.1), r(21, "downloaded", 1), r(91, "opened", 2), r(53, "uploaded", 12)];
+}
+
+export function seedFavorites(): { user_id: number; file_id: number }[] {
+  return [60, 21].map((file_id) => ({ user_id: 1, file_id }));
 }
 
 // The "Google Drive · personal" account has been scanned: its pre-existing

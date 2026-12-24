@@ -14,8 +14,8 @@ import type {
 } from "../api";
 import type { DemoShare } from "./access";
 import {
-  seedAccounts, seedApiKeys, seedFiles, seedPresigned, seedRoles,
-  seedScans, seedSettings, seedShares, seedUsers, type SeedFile,
+  seedAccounts, seedApiKeys, seedFiles, seedFavorites, seedPresigned, seedRecent, seedRoles,
+  seedScans, seedSettings, seedShares, seedUsers, type DemoRecent, type SeedFile,
 } from "./seed";
 
 // v3: adds owners and sharing. Bumping the key gives returning visitors the
@@ -28,6 +28,8 @@ export interface DemoState {
   accounts: Account[];
   files: SeedFile[];
   shares: DemoShare[];
+  recent: DemoRecent[];
+  favorites: { user_id: number; file_id: number }[];
   apiKeys: APIKey[];
   presigned: PresignedURL[];
   scans: Scan[];
@@ -45,6 +47,8 @@ function freshState(): DemoState {
     accounts: seedAccounts(),
     files: seedFiles(),
     shares: seedShares(),
+    recent: seedRecent(),
+    favorites: seedFavorites(),
     apiKeys: seedApiKeys(),
     presigned: seedPresigned(),
     scans: seedScans(),

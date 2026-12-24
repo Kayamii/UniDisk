@@ -63,6 +63,7 @@ export function view(user: User, file: SeedFile): FileNode {
     access: LEVELS[level] ?? undefined,
     can_modify: file.origin !== "discovered" && (level === 3 || rank(user, byId(file.parent_id)) >= 2),
     shared: level === 3 && chain(file).some((f) => sharesOn(f.id).length > 0),
+    favorite: db().favorites.some((f) => f.user_id === user.id && f.file_id === file.id),
   };
 }
 

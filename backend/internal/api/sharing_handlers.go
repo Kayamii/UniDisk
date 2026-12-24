@@ -252,6 +252,11 @@ func (s *Server) handleSharedWithMe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not list shared items")
 		return
 	}
+	favorites, err := s.favorites(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not list shared items")
+		return
+	}
 	// Top-most items in someone else's tree: the share is all the caller has
 	// (they can't reach the folder above), except with files.all.
 	all := s.caller(r).All
@@ -261,7 +266,7 @@ func (s *Server) handleSharedWithMe(w http.ResponseWriter, r *http.Request) {
 		if all {
 			access = store.AccessFull.String()
 		}
-		out[i] = sharedView{SharedItem: it, Access: access, CanModify: all && !it.Discovered(), Shared: all}
+		out[i] = sharedView{SharedItem: it, Access: access, CanModify: all && !it.Discovered(), Shared: all, Favorite: favorites[it.ID]}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -276,9 +281,14 @@ func (s *Server) handleSharedByMe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not list shared items")
 		return
 	}
+	favorites, err := s.favorites(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not list shared items")
+		return
+	}
 	out := make([]sharedView, len(items))
 	for i, it := range items {
-		out[i] = sharedView{SharedItem: it, Access: store.AccessFull.String(), CanModify: true, Shared: true}
+		out[i] = sharedView{SharedItem: it, Access: store.AccessFull.String(), CanModify: true, Shared: true, Favorite: favorites[it.ID]}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -290,6 +300,7 @@ type sharedView struct {
 	Access    string `json:"access"`
 	CanModify bool   `json:"can_modify"`
 	Shared    bool   `json:"shared,omitempty"`
+	Favorite  bool   `json:"favorite,omitempty"`
 }
 
 // handleDirectory lets the share picker find users (by email, ?q=) and roles.
@@ -318,10 +329,11 @@ func (s *Server) applyVisibility(r *http.Request, f *store.File, shares []store.
 // offers only actions that will work. Privileges still apply on top.
 type fileView struct {
 	*store.File
-	Access    string `json:"access"`           // view, edit or full
-	CanModify bool   `json:"can_modify"`       // rename and delete
-	Shared    bool   `json:"shared,omitempty"` // itself or through a folder above; only told to who manages it
-	Owner     string `json:"owner,omitempty"`  // email; root items listed for files.all
+	Access    string `json:"access"`             // view, edit or full
+	CanModify bool   `json:"can_modify"`         // rename and delete
+	Shared    bool   `json:"shared,omitempty"`   // itself or through a folder above; only told to who manages it
+	Owner     string `json:"owner,omitempty"`    // email; root items listed for files.all
+	Favorite  bool   `json:"favorite,omitempty"` // of whoever is signed in
 }
 
 func newFileView(f *store.File, level, parent store.AccessLevel, own store.EntrySummary, parentShared bool) fileView {
@@ -350,6 +362,10 @@ func (s *Server) viewFolder(r *http.Request, files []*store.File, parent *int64,
 	if err != nil {
 		return nil, err
 	}
+	favorites, err := s.favorites(r)
+	if err != nil {
+		return nil, err
+	}
 	parentShared := false
 	if parent != nil && folder == store.AccessFull {
 		if parentShared, err = s.store.HasShares(r.Context(), *parent); err != nil {
@@ -371,6 +387,7 @@ func (s *Server) viewFolder(r *http.Request, files []*store.File, parent *int64,
 	out := make([]fileView, len(files))
 	for i, f := range files {
 		out[i] = newFileView(f, folder, folder, own[f.ID], parentShared)
+		out[i].Favorite = favorites[f.ID]
 		if !f.Discovered() {
 			out[i].Owner = emails[f.UserID]
 		}
@@ -378,10 +395,14 @@ func (s *Server) viewFolder(r *http.Request, files []*store.File, parent *int64,
 	return out, nil
 }
 
-// viewScattered describes files from anywhere (a page of search results).
+// viewScattered describes files from anywhere, such as search results.
 func (s *Server) viewScattered(r *http.Request, files []*store.File) ([]fileView, error) {
 	c := s.caller(r)
 	own, err := s.store.EntrySummaries(r.Context(), c, fileIDs(files))
+	if err != nil {
+		return nil, err
+	}
+	favorites, err := s.favorites(r)
 	if err != nil {
 		return nil, err
 	}
@@ -419,7 +440,9 @@ func (s *Server) viewScattered(r *http.Request, files []*store.File) ([]fileView
 			}
 			parentShared = known
 		}
-		out = append(out, newFileView(f, level, parent, own[f.ID], parentShared))
+		view := newFileView(f, level, parent, own[f.ID], parentShared)
+		view.Favorite = favorites[f.ID]
+		out = append(out, view)
 	}
 	return out, nil
 }

@@ -74,7 +74,7 @@ test.describe("indexed content in the file manager", () => {
     const doc = row(page, "Meeting notes");
     await expect(doc).toContainText("no downloadable content");
     await doc.getByRole("button").last().click();
-    await expect(page.getByRole("menuitem")).toHaveText(["Share"]);
+    await expect(page.getByRole("menuitem")).toHaveText(["Share", "Add to favorites"]);
   });
 
   test("shows an empty indexed folder", async ({ page }) => {
@@ -199,7 +199,7 @@ test("a viewer sees indexed files but cannot manage scans", async ({ page }) => 
   await expect(page.getByText("Saved", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Done" }).click();
   await switchUser(page, "maya@unidisk.local");
-  await expect(page.getByRole("button", { name: "Photos" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Photos/ })).toBeVisible();
   await expect(page.getByRole("button", { name: INDEXED })).toHaveCount(0);
   await page.getByPlaceholder("Search files…").fill("trip-plan");
   await expect(page.getByText("No matching files")).toBeVisible();

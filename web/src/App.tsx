@@ -47,9 +47,12 @@ export default function App() {
     <UploadsProvider key={user.id}>
       <AppLayout>
         <Routes>
-          {/* Keyed by navigation: choosing the page again goes back to its top. */}
-          {can("files.view") && <Route path="/" element={<FilesPage key={key} scope="mine" />} />}
-          {can("files.view") && <Route path="/shared" element={<FilesPage key={key} scope="shared" />} />}
+          {/* Keyed by navigation: choosing the page again goes back to its top.
+              Typed addresses all have the same key, so the page is part of it. */}
+          {can("files.view") && <Route path="/" element={<FilesPage key={`mine ${key}`} scope="mine" />} />}
+          {can("files.view") && <Route path="/shared" element={<FilesPage key={`shared ${key}`} scope="shared" />} />}
+          {can("files.view") && <Route path="/recent" element={<FilesPage key={`recent ${key}`} scope="recent" />} />}
+          {can("files.view") && <Route path="/favorites" element={<FilesPage key={`favorites ${key}`} scope="favorites" />} />}
           {can("files.view") && <Route path="/pool" element={seesPool(can) ? <PoolPage /> : <MyStoragePage />} />}
           {can("files.view") && <Route path="/keys" element={<ApiKeysPage />} />}
           {can("providers.manage") && <Route path="/providers" element={<ProvidersPage />} />}

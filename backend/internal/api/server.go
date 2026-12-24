@@ -101,6 +101,11 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	// Sharing (v1.3.0): only an item's owner or files.all manages its shares.
 	handle("GET /api/files/shared-with-me", s.requirePrivilege(store.PrivFilesView, s.handleSharedWithMe))
 	handle("GET /api/files/shared-by-me", s.requirePrivilege(store.PrivFilesView, s.handleSharedByMe))
+	// Personal lists: of whoever is signed in, so not with an API key.
+	handle("GET /api/files/recent", s.requireSessionPrivilege(store.PrivFilesView, s.handleRecent))
+	handle("GET /api/files/favorites", s.requireSessionPrivilege(store.PrivFilesView, s.handleFavorites))
+	handle("PUT /api/files/{id}/favorite", s.requireSessionPrivilege(store.PrivFilesView, s.handleAddFavorite))
+	handle("DELETE /api/files/{id}/favorite", s.requireSessionPrivilege(store.PrivFilesView, s.handleRemoveFavorite))
 	handle("GET /api/files/{id}/access", s.requirePrivilege(store.PrivFilesView, s.handleGetAccess))
 	// Changing who sees something is a change: it needs files.upload, so a
 	// read-only API key (or a Viewer) can't do it.
