@@ -52,6 +52,20 @@ func (e *NameTakenError) Unwrap() error { return ErrNameTaken }
 // the transaction that moves the items. As the database has one connection, a
 // deletion that starts later sees the result.
 func (s *Store) MoveFiles(ctx context.Context, c Caller, ids []int64, parent *int64, deleting func(id int64) bool) error {
+	return s.move(ctx, c, ids, parent, deleting, nil)
+}
+
+// PreviewMove makes the same move, says what it changes for people, and
+// undoes it. A move that would be refused is refused here too.
+func (s *Store) PreviewMove(ctx context.Context, c Caller, ids []int64, parent *int64, deleting func(id int64) bool) (*MoveEffects, error) {
+	p := &movePreview{MoveEffects: MoveEffects{Changes: []AccessChange{}}, seen: map[AccessChange]bool{}}
+	if err := s.move(ctx, c, ids, parent, deleting, p); err != nil {
+		return nil, err
+	}
+	return &p.MoveEffects, nil
+}
+
+func (s *Store) move(ctx context.Context, c Caller, ids []int64, parent *int64, deleting func(id int64) bool, preview *movePreview) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -93,6 +107,12 @@ func (s *Store) MoveFiles(ctx context.Context, c Caller, ids []int64, parent *in
 		}
 		if newOwner, err = treeOwner(ctx, tx, *parent); err != nil {
 			return err
+		}
+		if preview != nil {
+			preview.managesFolder = level == AccessFull
+			if preview.folder, err = entriesAbove(ctx, tx, *parent); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -144,6 +164,15 @@ func (s *Store) MoveFiles(ctx context.Context, c Caller, ids []int64, parent *in
 				return ErrBeingDeleted
 			}
 		}
+		if preview != nil {
+			to := newOwner
+			if parent == nil {
+				to = owner
+			}
+			if err := preview.add(ctx, tx, c, id, level, owner, to, parent == nil); err != nil {
+				return err
+			}
+		}
 		if parent == nil {
 			_, err = tx.ExecContext(ctx, `UPDATE files SET parent_id = NULL, user_id = ? WHERE id = ?`, owner, id)
 		} else {
@@ -155,6 +184,9 @@ func (s *Store) MoveFiles(ctx context.Context, c Caller, ids []int64, parent *in
 			}
 			return err
 		}
+	}
+	if preview != nil {
+		return nil // rolled back
 	}
 	return tx.Commit()
 }

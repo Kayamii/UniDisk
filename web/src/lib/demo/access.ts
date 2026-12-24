@@ -2,7 +2,7 @@
 // sharing.go: the owner of the top-level folder owns everything in it,
 // files.all reaches everything, and shares apply to everything below them.
 
-import { ApiError, type Access, type FileAccess, type FileNode, type FileType, type MyUsage, type PathFolder, type Permission,
+import { ApiError, type Access, type FileAccess, type FileNode, type FileType, type MoveEffects, type MyUsage, type PathFolder, type Permission,
   type Principal, type Privilege, type PrincipalKind, type ShareEntry, type SharedItem, type User, type UserTotal } from "../api";
 import type { SeedFile } from "./seed";
 import { db } from "./store";
@@ -99,9 +99,10 @@ export function requireWritableFolder(user: User, parentId: number | null) {
   if (rank(user, parent) < 2) throw new ApiError(403, "this folder is shared with you to view only");
 }
 
-/** Mirrors store.MoveFiles: all of them, or none. */
-export function moveFiles(user: User, ids: number[], parentId: number | null) {
+/** Mirrors store.MoveFiles: all of them, or none. preview only says what changes. */
+export function moveFiles(user: User, ids: number[], parentId: number | null, preview = false): MoveEffects | undefined {
   requirePrivilege(user, "files.upload");
+  if (ids.length === 0 || ids.length > 1000) throw new ApiError(400, "ids must list 1-1000 items");
   const parent = byId(parentId);
   if (parentId != null) {
     if (!parent || !canSee(user, parent)) throw new ApiError(400, "the folder to move to wasn't found");
@@ -119,12 +120,50 @@ export function moveFiles(user: User, ids: number[], parentId: number | null) {
     if (parent && names.has(item.name)) throw new ApiError(409, `"${item.name}" already exists in that folder`);
     names.add(item.name);
   }
+  if (preview) return effectsOfMove(user, items, parent);
   // At the top level an item stays with the owner it had.
   const owners = items.map(ownerId);
   items.forEach((item, i) => {
     if (!parent) item.owner_id = owners[i] ?? undefined;
     item.parent_id = parentId;
   });
+}
+
+/** Mirrors backend/internal/store/move_preview.go. */
+function effectsOfMove(user: User, items: SeedFile[], parent: SeedFile | undefined): MoveEffects {
+  const hidden = items.some((f) => rank(user, f) < 3) || (parent != null && rank(user, parent) < 3);
+  const all = user.privileges.includes("files.all");
+  const out: MoveEffects = { owner_changes: false, audience_changes: false, changes: [] };
+  const level = (n: number): Access | "none" => LEVELS[n] ?? "none";
+  for (const item of items) {
+    const from = ownerId(item)!;
+    const to = parent ? ownerId(parent)! : from;
+    const reach = (shares: DemoShare[], owner: number) => {
+      const m = new Map<string, number>([[`user:${owner}`, 3]]);
+      for (const s of shares) m.set(`${s.kind}:${s.id}`, Math.max(m.get(`${s.kind}:${s.id}`) ?? 0, RANK[s.permission]));
+      return (k: string) => Math.max(m.get(k) ?? 0, m.get("everyone:0") ?? 0);
+    };
+    const sharesOver = chain(item).flatMap((f) => sharesOn(f.id));
+    const folder = parent ? chain(parent).flatMap((f) => sharesOn(f.id)) : [];
+    const before = reach(sharesOver, from);
+    const after = reach([...folder, ...sharesOn(item.id)], to);
+    if (from !== to) {
+      out.owner_changes = true;
+      if (!hidden) out.new_owner = nameOf("user", to);
+    }
+    const who = new Set([`user:${from}`, ...[...sharesOver, ...folder].map((s) => `${s.kind}:${s.id}`)]);
+    for (const k of who) {
+      const [was, will] = [before(k), after(k)];
+      if (was === will || will === 3 || (all && k === `user:${user.id}`)
+        || (k !== "everyone:0" && was === before("everyone:0") && will === after("everyone:0"))) continue;
+      out.audience_changes = true;
+      const [kind, id] = k.split(":") as [PrincipalKind, string];
+      const change = { principal_kind: kind, principal_id: Number(id), name: nameOf(kind, Number(id)), from: level(was), to: level(will) };
+      if (!hidden && !out.changes.some((c) => JSON.stringify(c) === JSON.stringify(change))) out.changes.push(change);
+    }
+  }
+  out.changes.sort((a, b) => a.principal_kind.localeCompare(b.principal_kind) || a.name.localeCompare(b.name));
+  return out;
 }
 
 export const READ_ONLY = "this item was discovered in a storage provider and is read-only in UniDisk";

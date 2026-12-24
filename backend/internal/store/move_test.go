@@ -163,3 +163,66 @@ func TestMoveBigFolder(t *testing.T) {
 		t.Errorf("%d items inside after the move (%v)", len(kids), err)
 	}
 }
+
+func TestPreviewMove(t *testing.T) {
+	f := newAccessFixture(t)
+	admin := Caller{UserID: f.carol.UserID, All: true}
+	inbox := f.folder(t, f.bob, nil, "Inbox")
+	open := f.folder(t, f.alice, &f.projects, "Open")
+	private := f.folder(t, f.alice, nil, "Private")
+	f.share(t, inbox, PrincipalUser, f.alice.UserID, PermissionEdit)
+	f.share(t, f.projects, PrincipalUser, f.bob.UserID, PermissionEdit)
+	f.share(t, open, PrincipalEveryone, 0, PermissionView)
+	f.share(t, f.aliceRoot, PrincipalRole, f.team, PermissionView)
+
+	cases := []struct {
+		name   string
+		caller Caller
+		parent *int64
+		ids    []int64
+		want   string
+	}{
+		{"nothing changes", f.alice, &private, []int64{f.folder(t, f.alice, nil, "Empty")}, ""},
+		{"into a shared folder", f.alice, &f.projects, []int64{private}, "bob@x none>edit;"},
+		{"out of it", f.alice, nil, []int64{f.plan}, "bob@x edit>none;"},
+		// The role could view it anyway, through the item's own share; Bob gets more.
+		{"what's shared on the item stays", f.alice, &open, []int64{f.aliceRoot}, "Everyone none>view;bob@x none>edit;"},
+		{"open to more people", f.alice, &open, []int64{f.plan}, "Everyone none>view;"},
+		{"an editor learns only that it changes", f.bob, &open, []int64{f.plan}, "audience;"},
+		{"giving it away", f.alice, &inbox, []int64{f.plan}, "owner;audience;"},
+		{"giving away one of two", f.bob, &f.projects, []int64{f.bobRoot, f.plans}, "owner;audience;"},
+		{"admin giving it to someone", admin, &inbox, []int64{f.aliceRoot}, "owner bob@x;alice@x full>edit;"},
+		{"admin taking it", admin, &private, []int64{f.bobRoot}, "owner alice@x;bob@x full>none;"},
+		{"admin, to the top", admin, nil, []int64{f.bobNotes}, "bob@x edit>none;"},
+	}
+	for _, c := range cases {
+		e, err := f.st.PreviewMove(context.Background(), c.caller, c.ids, c.parent, noneDeleting)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		got := ""
+		if e.OwnerChanges {
+			got += "owner"
+			if e.NewOwner != "" {
+				got += " " + e.NewOwner
+			}
+			got += ";"
+		}
+		if e.AudienceChanges && len(e.Changes) == 0 {
+			got += "audience;"
+		}
+		for _, x := range e.Changes {
+			got += x.Name + " " + x.From + ">" + x.To + ";"
+		}
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	if p := f.parentOf(t, f.plan); p != f.plans {
+		t.Errorf("a preview moved something: now in %d", p)
+	}
+	if _, err := f.st.PreviewMove(context.Background(), f.bob, []int64{f.plan}, nil, noneDeleting); !errors.Is(err, ErrNotYoursToMove) {
+		t.Errorf("preview of a refused move: %v", err)
+	}
+}

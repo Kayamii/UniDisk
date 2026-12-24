@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Folder, Loader2, Users } from "lucide-react";
 import { api, ApiError, isDiscovered, type FileNode, type SharedItem } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -43,15 +43,17 @@ export function MoveDialog({ items, from, onMove, onClose }: {
   const [moving, setMoving] = useState(false);
 
   const here = trail[trail.length - 1];
-  const source = from?.at(-1) ?? null;
+  const shownHere = useRef(here);
+  shownHere.current = here;
   const allowed = here !== SHARED && canMoveTo(items, here);
   const alreadyHere = here !== SHARED && items.every((f) => (f.parent_id ?? null) === here.id);
 
-  // Folders others let the user add to. An admin finds them at the top level.
+  // Folders others share: also those to view, which may hold some that the
+  // user can add to. An admin finds them at the top level.
   useEffect(() => {
     if (seesAll) return;
     api.sharedWithMe({ limit: 1000, offset: 0 })
-      .then((all) => setSharedFolders(all.filter((f) => f.is_dir && !isDiscovered(f) && f.permission === "edit")))
+      .then((all) => setSharedFolders(all.filter((f) => f.is_dir && !isDiscovered(f))))
       .catch(() => {});
   }, [seesAll]);
 
@@ -85,14 +87,18 @@ export function MoveDialog({ items, from, onMove, onClose }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fetchFolders only depends on `here`
   }, [here]);
 
-  // Before moving, say who gains or loses access. Null while finding out.
+  const [refused, setRefused] = useState<string | null>(null);
+  // Before moving, say who gains or loses access, or why it can't be done.
+  // Null while finding out.
   useEffect(() => {
+    setRefused(null);
     if (!allowed) { setEffects([]); return; }
     let stale = false;
     setEffects(null);
-    moveEffects(items, source, here, user?.email)
-      .catch(() => [`Couldn’t check who can open “${here.name}”.`])
-      .then((e) => { if (!stale) setEffects(e); });
+    moveEffects(items, here, user?.email).catch((e) => {
+      if (!stale) setRefused(e instanceof ApiError ? e.message : "Couldn’t check this folder");
+      return [];
+    }).then((e) => { if (!stale) setEffects(e); });
     return () => { stale = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the items don't change while the dialog is open
   }, [here, allowed]);
@@ -100,6 +106,7 @@ export function MoveDialog({ items, from, onMove, onClose }: {
   async function loadMore() {
     try {
       const r = await fetchFolders(read);
+      if (shownHere.current !== here) return; // another folder was opened meanwhile
       setFolders((prev) => {
         const seen = new Set(prev?.map((f) => f.id));
         return [...(prev ?? []), ...r.folders.filter((f) => !seen.has(f.id))];
@@ -107,6 +114,7 @@ export function MoveDialog({ items, from, onMove, onClose }: {
       setMore(r.more);
       setRead(read + r.read);
     } catch (e) {
+      if (shownHere.current !== here) return;
       setError(e instanceof ApiError ? e.message : "Couldn’t load more folders");
     }
   }
@@ -181,7 +189,7 @@ export function MoveDialog({ items, from, onMove, onClose }: {
         </div>
 
         <div className="min-h-10 text-sm" role="status">
-          {error ? <p className="text-destructive">{error}</p>
+          {error ?? refused ? <p className="text-destructive">{error ?? refused}</p>
             : alreadyHere ? <p className="text-muted-foreground">{items.length === 1 ? "It’s" : "They’re"} in this folder now.</p>
             : here.access === "view" ? <p className="text-muted-foreground">This folder is shared with you to view only.</p>
             : effects?.map((e) => <p key={e}>{e}</p>)}
@@ -189,7 +197,7 @@ export function MoveDialog({ items, from, onMove, onClose }: {
 
         <DialogFooter className="gap-2 sm:gap-0">
           <Button variant="outline" onClick={onClose} disabled={moving}>Cancel</Button>
-          <Button onClick={move} disabled={!allowed || moving || effects === null}>
+          <Button onClick={move} disabled={!allowed || moving || effects === null || refused !== null}>
             {moving && <Loader2 className="h-4 w-4 animate-spin" />}
             Move here
           </Button>

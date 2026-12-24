@@ -47,6 +47,20 @@ func TestMoveFiles(t *testing.T) {
 		t.Fatalf("refused moves changed the folder: %s", got)
 	}
 
+	// Trying it out changes nothing, and is refused like the move itself.
+	if code, body := e.move("owner", `{"ids":[`+inside+`],"parent_id":null,"dry_run":true}`); code != http.StatusOK || !strings.Contains(body, `"name":"editUser@test.local","from":"edit","to":"none"`) {
+		t.Errorf("dry run: %d %s", code, body)
+	}
+	if code, body := e.move("editUser", `{"ids":[`+inside+`],"parent_id":`+sub+`,"dry_run":true}`); code != http.StatusOK || strings.Contains(body, "@") {
+		t.Errorf("an editor's dry run names people: %d %s", code, body)
+	}
+	if code, _ := e.move("editUser", `{"ids":[`+inside+`],"parent_id":null,"dry_run":true}`); code != http.StatusForbidden {
+		t.Errorf("dry run of a refused move: %d", code)
+	}
+	if got := e.names("owner", e.item["shared"]); got != "Sub,inside.txt,public.txt" {
+		t.Fatalf("a dry run moved something: %s", got)
+	}
+
 	if code, body := e.move("editUser", `{"ids":[`+inside+`,`+inside+`],"parent_id":`+sub+`}`); code != http.StatusNoContent {
 		t.Fatalf("editor within the folder: %d %s", code, body)
 	}

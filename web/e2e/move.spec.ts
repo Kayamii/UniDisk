@@ -49,8 +49,8 @@ test("a folder can't go into itself, and a taken name is explained", async ({ pa
   await expect(item(page, "invoice-0042.pdf")).toBeVisible();
   await openMove(page, "invoice-0042.pdf");
   await dialog(page).getByRole("button", { name: "Documents" }).click();
-  await dialog(page).getByRole("button", { name: "Move here" }).click();
   await expect(dialog(page)).toContainText("\"invoice-0042.pdf\" already exists in that folder");
+  await expect(dialog(page).getByRole("button", { name: "Move here" })).toBeDisabled();
 });
 
 test("dragging several items into a shared folder asks first", async ({ page }) => {
@@ -60,7 +60,7 @@ test("dragging several items into a shared folder asks first", async ({ page }) 
   await expect(page.getByText("2 selected")).toBeVisible();
 
   await row(page, "README.md").dragTo(row(page, "Photos Shared"));
-  await expect(dialog(page)).toContainText("Everyone will be able to open them there.");
+  await expect(dialog(page)).toContainText("Everyone will be able to open them.");
   await dialog(page).getByRole("button", { name: "Cancel" }).click();
   await expect(item(page, "README.md")).toBeVisible();
 
@@ -125,4 +125,64 @@ test("putting your own file in someone else's folder says it becomes theirs", as
   await page.getByRole("button", { name: "Show" }).click();
   await expect(item(page, "mine.txt")).toBeVisible();
   await expect(page.getByText("Shared with you. You can add things here")).toBeVisible();
+});
+
+// What a move changes is said wherever it starts from.
+const results = async (page: Page, q: string) => {
+  await page.getByRole("textbox", { name: "Search files and folders" }).fill(q);
+  await expect(page.getByRole("status").filter({ hasText: /result/ })).toContainText(`“${q}”`);
+};
+
+test("from search: who loses access is said, in the dialog and before a drop", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1600 }); // both rows on screen, for the drag
+  await signIn(page);
+  await results(page, "ro"); // roadmap.md, in Projects, and the folder Projects itself
+  await openMove(page, "roadmap.md");
+  await expect(dialog(page)).toContainText("Anyone with the Uploader role will no longer be able to open it.");
+  await page.keyboard.press("Escape");
+  await results(page, "o"); // also finds Documents
+  await row(page, "roadmap.md Shared").dragTo(row(page, "Documents"));
+  await expect(dialog(page)).toContainText("Anyone with the Uploader role will no longer be able to open it.");
+});
+
+test("an admin is told when something changes hands", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("button", { name: "My files" }).click();
+  await openMove(page, "README.md");
+  await dialog(page).getByRole("button", { name: "Release builds" }).click();
+  await expect(dialog(page)).toContainText("It will belong to devbot@unidisk.local.");
+  await page.keyboard.press("Escape");
+  await results(page, "checksums");
+  await openMove(page, "checksums.txt");
+  await dialog(page).getByRole("button", { name: "Documents" }).click();
+  await expect(dialog(page)).toContainText("It will belong to you.");
+  await expect(dialog(page)).toContainText("devbot@unidisk.local will no longer be able to open it.");
+});
+
+test("of a mixed selection, what's yours is said to change hands", async ({ page }) => {
+  await signIn(page, "devbot@unidisk.local");
+  await results(page, "s");
+  await page.getByLabel("Select checksums.txt").check(); // their own
+  await page.getByLabel("Select notes.txt").check(); // in Projects, which they may edit
+  await page.getByRole("button", { name: "Move to…" }).click();
+  await dialog(page).getByRole("button", { name: "Projects" }).click();
+  await expect(dialog(page)).toContainText("What’s yours among them becomes theirs.");
+});
+
+test("an editor is told when a folder is open to other people", async ({ page }) => {
+  await signIn(page);
+  await item(page, "Projects Shared").click();
+  await page.getByRole("button", { name: "Actions for unidisk" }).click();
+  await page.getByRole("menuitem", { name: "Share" }).click();
+  await page.getByRole("combobox", { name: "What everyone can do" }).click();
+  await page.getByRole("option", { name: "Can view" }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await signIn(page, "devbot@unidisk.local");
+  await page.getByRole("link", { name: "Shared" }).click();
+  await item(page, "Projects").click();
+  await openMove(page, "roadmap.md");
+  await dialog(page).getByRole("button", { name: "unidisk" }).click();
+  await expect(dialog(page)).toContainText("will follow the sharing of “unidisk”");
 });

@@ -17,6 +17,8 @@ type moveBody struct {
 	IDs []int64 `json:"ids"`
 	// Raw, to tell null (the top level) from a forgotten parent_id.
 	ParentID json.RawMessage `json:"parent_id"`
+	// Only say what the move would change.
+	DryRun bool `json:"dry_run"`
 }
 
 // handleMoveFiles moves items to a folder, or to the top level: all or none.
@@ -34,8 +36,16 @@ func (s *Server) handleMoveFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "parent_id must be a folder's id, or null for the top level")
 		return
 	}
-	err := s.pool.Move(r.Context(), s.caller(r), dedupe(body.IDs), parent)
+	var effects *store.MoveEffects
+	var err error
+	if body.DryRun {
+		effects, err = s.pool.PreviewMove(r.Context(), s.caller(r), dedupe(body.IDs), parent)
+	} else {
+		err = s.pool.Move(r.Context(), s.caller(r), dedupe(body.IDs), parent)
+	}
 	switch {
+	case err == nil && body.DryRun:
+		writeJSON(w, http.StatusOK, effects)
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, store.ErrNotFound):

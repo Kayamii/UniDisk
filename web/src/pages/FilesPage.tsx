@@ -15,7 +15,7 @@ import { useUploads } from "@/lib/uploads";
 import { hasFilters, NO_FILTERS, type SearchFilters } from "@/lib/search";
 import { useFileSearch } from "@/lib/useFileSearch";
 import { useSelection } from "@/lib/useSelection";
-import { canMoveTo, itemsLabel, moveEffects, type Crumb } from "@/lib/move";
+import { canMoveTo, itemsLabel, MAX_MOVE, moveEffects, type Crumb } from "@/lib/move";
 import { SearchFilterBar } from "@/components/SearchFilterBar";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { usePrompt } from "@/components/PromptDialog";
@@ -363,21 +363,23 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     latestRefresh.current();
   }
 
-  /** The folder these items are all in, if that's known. */
-  const sourceOf = () => (searching ? null : current);
+  function tooMany(nodes: Item[]): boolean {
+    if (nodes.length <= MAX_MOVE) return false;
+    toast.error(`Up to ${MAX_MOVE.toLocaleString()} items can be moved at once`, { description: `${nodes.length.toLocaleString()} are selected.` });
+    return true;
+  }
 
-  /** A drop moves right away, unless that changes who can open the items. */
+  /** A drop moves right away, unless that changes something for people. */
   async function dropInto(nodes: Item[], to: Crumb[]) {
     const dest = to.at(-1) ?? path[0];
-    const one = nodes.length === 1;
-    const effects = await moveEffects(nodes, sourceOf(), dest, user?.email)
-      .catch(() => [`Couldn’t check who can open “${dest.name}”.`]);
-    if (effects.length > 0 && !(await confirm({
-      title: `Move ${itemsLabel(nodes)} to ${dest.name}?`,
-      description: effects.join(" "),
-      confirmLabel: one ? "Move" : `Move ${itemsLabel(nodes)}`,
-    }))) return;
+    if (tooMany(nodes)) return;
     try {
+      const effects = await moveEffects(nodes, dest, user?.email);
+      if (effects.length > 0 && !(await confirm({
+        title: `Move ${itemsLabel(nodes)} to ${dest.name}?`,
+        description: effects.join(" "),
+        confirmLabel: nodes.length === 1 ? "Move" : `Move ${itemsLabel(nodes)}`,
+      }))) return;
       await move(nodes, to);
     } catch (e) {
       toast.error(`Couldn’t move ${itemsLabel(nodes)}`, { description: e instanceof ApiError ? e.message : undefined });
@@ -494,7 +496,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
       aria-label={`Select ${node.name}`}
       checked={selection.has(node.id)}
       onChange={(e) => selection.toggle(node.id, (e.nativeEvent as MouseEvent).shiftKey)}
-      className={cn(CHECKBOX, !picking && "sm:opacity-0 sm:focus-visible:opacity-100 sm:group-hover:opacity-100", className)}
+      className={cn(CHECKBOX, !picking && REVEAL, className)}
     />
   );
   const today = new Date().toDateString();
@@ -791,7 +793,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
                       checked={selection.selected.length === choosable.length}
                       ref={(el) => { if (el) el.indeterminate = picking && selection.selected.length < choosable.length; }}
                       onChange={selection.toggleAll}
-                      className={cn(CHECKBOX, !picking && "sm:opacity-0 sm:focus-visible:opacity-100 sm:group-hover:opacity-100")}
+                      className={cn(CHECKBOX, !picking && REVEAL)}
                     />
                   </TableHead>
                 )}
@@ -867,7 +869,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         <div className="pointer-events-none sticky bottom-4 z-10 flex justify-center">
           <div className="pointer-events-auto flex items-center gap-2 rounded-lg border bg-popover py-1.5 pl-4 pr-1.5 text-sm shadow-lg animate-in fade-in-0 slide-in-from-bottom-2 duration-150">
             <span role="status" className="mr-1 tabular-nums">{selection.selected.length.toLocaleString()} selected</span>
-            <Button size="sm" onClick={() => setToMove(selection.selected)}>
+            <Button size="sm" onClick={() => { if (!tooMany(selection.selected)) setToMove(selection.selected); }}>
               <FolderInput className="h-4 w-4" />
               Move to…
             </Button>
@@ -922,6 +924,9 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
 /** Marks a drag of items on this page, as opposed to files from outside. */
 const ITEM_DRAG = "application/x-unidisk-items";
 const CHECKBOX = "h-4 w-4 cursor-pointer align-middle accent-[hsl(var(--brand))] transition-opacity duration-150";
+
+// With a mouse, checkboxes appear on hover until something is selected.
+const REVEAL = "[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100";
 
 const EXTRA_COLUMN: Partial<Record<RootView, {
   title: string;

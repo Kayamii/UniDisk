@@ -430,8 +430,9 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   }
 
   if (method === "POST" && path === "/api/files/move") {
-    const { ids, parent_id } = b as unknown as { ids: number[]; parent_id: number | null };
-    moveFiles(currentUser(), ids, parent_id);
+    const { ids, parent_id, dry_run } = b as unknown as { ids: number[]; parent_id: number | null; dry_run?: boolean };
+    const effects = moveFiles(currentUser(), ids, parent_id, dry_run);
+    if (effects) return send(effects);
     persist();
     return send(undefined);
   }

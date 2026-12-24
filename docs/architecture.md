@@ -197,7 +197,8 @@ Three layers guard every request:
 Because both come from the folder an item is in, moving one can change its owner
 and audience. `MoveFiles` in `backend/internal/store/move.go` decides what is
 allowed, in the same transaction as the move: full access to the item, or *edit*
-within the folders of its owner. Moves into or out of a folder that is being
+within the folders of its owner. A dry run makes the same move, works out who
+gains or loses what, and rolls back; the UI shows that before moving. Moves into or out of a folder that is being
 deleted are refused.
 
 Storage use follows the same ownership: a file counts for the owner of its

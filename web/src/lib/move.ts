@@ -1,6 +1,6 @@
 // Moving items between folders: where to, and what that changes for people.
 
-import { api, type Access, type FileNode, type ShareEntry } from "./api";
+import { api, type Access, type FileNode, type MoveEffects } from "./api";
 
 /** A folder on the way to where the user is; id null is the top level. */
 export interface Crumb {
@@ -28,40 +28,40 @@ export function canMoveTo(items: FileNode[], to: Crumb): boolean {
   return to.access === "edit" || to.access === "full";
 }
 
-const key = (e: ShareEntry) => `${e.principal_kind}:${e.principal_id}`;
-const names = (all: ShareEntry[]) => {
-  const n = [...new Set(all.map((e) => (e.principal_kind === "role" ? `anyone with the ${e.name} role` : e.name)))];
-  const text = n.slice(0, 3).join(", ") + (n.length > 3 ? ` and ${n.length - 3} more` : "");
-  return text.replace(/^anyone/, "Anyone");
+/** How many items one move may have. */
+export const MAX_MOVE = 1000;
+
+const WILL: Record<MoveEffects["changes"][number]["to"], string> = {
+  none: "will no longer be able to open", view: "will only be able to view", edit: "will be able to change", full: "will own",
 };
 
-/**
- * What a move changes for people: who the items belong to, and who can open
- * them because of the folder they're in. Empty when nothing changes.
- * `from` is the folder the items are in, when they are all in one.
- */
-export async function moveEffects(items: FileNode[], from: Crumb | null, to: Crumb, me?: string): Promise<string[]> {
-  // Someone who may only edit them can't take them from their owner.
-  if (items.some((f) => f.access !== "full")) return [];
-  const one = items.length === 1;
-  const it = one ? "it" : "them";
-  if (to.id != null && to.access !== "full") {
-    return [`“${to.name}” belongs to someone else. What you move there becomes theirs.`];
+/** What a move changes for people, in sentences. Empty when nothing changes. */
+export async function moveEffects(items: FileNode[], to: Crumb, me?: string): Promise<string[]> {
+  const e = await api.previewMove(items.map((f) => f.id), to.id);
+  const it = items.length === 1 ? "it" : "them";
+  const lines: string[] = [];
+  if (e.owner_changes) {
+    // Not every selected item need be the user's to give away.
+    const what = items.every((f) => f.access === "full") ? "What you move there" : "What’s yours among them";
+    lines.push(e.new_owner
+      ? `${items.length === 1 ? "It" : "They"} will belong to ${e.new_owner === me ? "you" : e.new_owner}.`
+      : `“${to.name}” belongs to someone else. ${what} becomes theirs.`);
+  } else if (e.audience_changes && e.changes.length === 0) {
+    lines.push(`Who can open or change ${it} will follow the sharing of “${to.name}”.`);
   }
-  const [target, source] = await Promise.all([to, from].map((c) => (c?.id != null ? api.fileAccess(c.id) : null)));
-  const after = target ? [...target.entries, ...target.inherited] : [];
-  const before = source ? [...source.entries, ...source.inherited] : [];
-  // Shared with everyone covers every user and role.
-  const missing = (all: ShareEntry[], known: ShareEntry[]) =>
-    known.some((k) => k.principal_kind === "everyone") ? [] : all.filter((e) => !known.some((k) => key(k) === key(e)));
-  const effects: string[] = [];
-  const owner = target?.owner;
-  if (owner && items.some((f) => (source?.owner ?? f.owner ?? owner) !== owner)) {
-    effects.push(`${one ? "It" : "They"} will belong to ${owner === me ? "you" : owner}.`);
+  // One sentence for everyone it changes in the same way.
+  const groups = new Map<string, string[]>();
+  for (const c of e.changes) {
+    if (c.principal_kind === "everyone" && c.to === "none") {
+      lines.push(`${items.length === 1 ? "It" : "They"} will no longer be open to everyone.`);
+      continue;
+    }
+    const will = c.from === "none" ? (c.to === "edit" ? "will be able to open and change" : "will be able to open") : WILL[c.to];
+    groups.set(will, [...(groups.get(will) ?? []), c.principal_kind === "role" ? `anyone with the ${c.name} role` : c.name]);
   }
-  const gain = missing(after, before);
-  if (gain.length) effects.push(`${names(gain)} will be able to open ${it} there.`);
-  const lose = missing(before, after);
-  if (lose.length) effects.push(`${names(lose)} will no longer be able to open ${it} through “${from!.name}”.`);
-  return effects;
+  for (const [will, who] of groups) {
+    const names = who.slice(0, 3).join(", ") + (who.length > 3 ? ` and ${who.length - 3} more` : "");
+    lines.push(`${names.replace(/^anyone/, "Anyone")} ${will} ${it}.`);
+  }
+  return lines;
 }
