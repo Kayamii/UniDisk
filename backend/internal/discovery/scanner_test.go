@@ -101,13 +101,13 @@ func (e *env) index() map[string]*store.File {
 	e.t.Helper()
 	ctx := context.Background()
 	out := map[string]*store.File{}
-	top, err := e.store.ListChildren(ctx, nil, 0, 0)
+	top, err := e.store.ListChildren(ctx, nil, store.Listing{})
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	var walk func(parent int64, prefix string)
 	walk = func(parent int64, prefix string) {
-		kids, err := e.store.ListChildren(ctx, &parent, 0, 0)
+		kids, err := e.store.ListChildren(ctx, &parent, store.Listing{})
 		if err != nil {
 			e.t.Fatal(err)
 		}

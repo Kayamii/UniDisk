@@ -165,6 +165,31 @@ func parseParentID(r *http.Request) (*int64, bool) {
 	return &id, true
 }
 
+// parseListing reads the optional ?type=, ?sort= and ?order= of a folder.
+func parseListing(r *http.Request) (store.Listing, error) {
+	q := r.URL.Query()
+	l := store.Listing{Type: q.Get("type"), Sort: q.Get("sort")}
+	if l.Type == "" {
+		l.Type = store.TypeAny
+	}
+	if l.Sort == "" {
+		l.Sort = store.SortName
+	}
+	if !store.ValidListing(l.Type, l.Sort) {
+		return l, errors.New("type must be any, file, folder, image, video, audio, document, archive or other, and sort name, size, modified or type")
+	}
+	switch q.Get("order") {
+	case "": // the newest and the largest first
+		l.Descending = l.Sort == store.SortModified || l.Sort == store.SortSize
+	case "asc":
+	case "desc":
+		l.Descending = true
+	default:
+		return l, errors.New("order must be asc or desc")
+	}
+	return l, nil
+}
+
 func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	parent, ok := parseParentID(r)
 	if !ok {
@@ -176,24 +201,29 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("limit must be 1-%d and offset >= 0", maxListLimit))
 		return
 	}
+	list, err := parseListing(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	list.Limit, list.Offset = limit, offset
 	// The root is the caller's own items (everything for files.all); inside
 	// a folder the caller can reach, everything in it is reachable too.
 	// ?owner=me narrows a files.all user's root to their own items.
 	var files []*store.File
-	var err error
 	c := s.caller(r)
 	folder := store.AccessFull
 	everyones := parent == nil && c.All && r.URL.Query().Get("owner") != "me"
 	switch {
 	case everyones:
-		files, err = s.store.ListChildren(r.Context(), nil, limit, offset)
+		files, err = s.store.ListChildren(r.Context(), nil, list)
 	case parent == nil:
-		files, err = s.store.ListRootOwnedBy(r.Context(), c.UserID, limit, offset)
+		files, err = s.store.ListRootOwnedBy(r.Context(), c.UserID, list)
 	default:
 		if _, folder, ok = s.loadVisible(w, r, *parent); !ok {
 			return
 		}
-		files, err = s.store.ListChildren(r.Context(), parent, limit, offset)
+		files, err = s.store.ListChildren(r.Context(), parent, list)
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not list files")

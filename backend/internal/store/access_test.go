@@ -247,12 +247,12 @@ func TestSearchAndRootListingOnlyShowReachableItems(t *testing.T) {
 	f.share(t, f.indexed, PrincipalEveryone, 0, PermissionView)
 	eq("carol's search with shares", search(f.carol), "bob-notes.txt", "found.txt", "plan.txt")
 
-	root, err := f.st.ListRootOwnedBy(ctx, f.alice.UserID, 0, 0)
+	root, err := f.st.ListRootOwnedBy(ctx, f.alice.UserID, Listing{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	eq("alice's root", names(root), "Projects", "alice.txt")
-	root, err = f.st.ListRootOwnedBy(ctx, f.carol.UserID, 0, 0)
+	root, err = f.st.ListRootOwnedBy(ctx, f.carol.UserID, Listing{})
 	if err != nil {
 		t.Fatal(err)
 	}

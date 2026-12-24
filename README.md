@@ -312,6 +312,16 @@ whoever deleted them. Note that whoever can manage roles or users can
 give themselves `files.all`, so treat those privileges as full access to
 files.
 
+### Sorting and filtering a folder
+Click **Name**, **Size** or **Modified** above the list to order by it, and again
+to turn the order round. The menu above the list does the same, also in the grid
+and on phones, and can group files by type. Folders always come first. The order
+is kept for every folder, in that browser. The lists of shared items keep
+their own order, newest share first.
+
+The menu next to it shows only one type of file, in the folder you're in. To find
+a type in every folder, use the [search filters](#search).
+
 ### Moving files and folders
 Choose **Move to…** in an item's menu, or drag it onto a folder or onto the path
 above the list. To move several at once, tick their checkboxes, or click them
@@ -440,7 +450,7 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `POST` | `/api/auth/login` | Log in, returns a token |
-| `GET` | `/api/files?parent=<id>` | List a folder (optional `&limit=&offset=` paging, max 5000). Each item says what you can do with it: `access` (`view`, `edit`, `full`) and `can_modify`. At the top level, `?owner=me` keeps a `files.all` user to their own items |
+| `GET` | `/api/files?parent=<id>` | List a folder (optional `&limit=&offset=` paging, max 5000; `&sort=name\|size\|modified\|type&order=asc\|desc`, folders always first; `&type=`, [as for a search](#search), here `any` by default). Each item says what you can do with it: `access` (`view`, `edit`, `full`) and `can_modify`. At the top level, `?owner=me` keeps a `files.all` user to their own items |
 | `POST` | `/api/files/upload` | Upload (filename in `X-Filename`, body = bytes; optional `?visibility=private\|everyone\|custom&roles=1,2&users=5&permission=view\|edit`) |
 | `GET` | `/api/files/{id}/download` | Download (add `?inline=1` to preview) |
 | `GET` | `/api/files/search?q=<words>` | Search by name, [with filters](#search) |

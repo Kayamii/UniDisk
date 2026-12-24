@@ -158,7 +158,7 @@ func TestMoveBigFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("moved a folder of 1000 in %v", time.Since(start))
-	kids, err := f.st.ListChildren(context.Background(), &big, 0, 0)
+	kids, err := f.st.ListChildren(context.Background(), &big, Listing{})
 	if err != nil || len(kids) != 1000 || f.parentOf(t, big) != f.plans {
 		t.Errorf("%d items inside after the move (%v)", len(kids), err)
 	}

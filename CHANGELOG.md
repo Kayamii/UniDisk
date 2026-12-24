@@ -12,6 +12,13 @@ All notable changes to UniDisk are documented here. The format is based on
   or with Ctrl, Cmd or Shift held. When a move changes who owns the items or who
   can open them, UniDisk says so first. Files found by a scan stay where their
   provider has them. API: `POST /api/files/move`.
+- **Sort folders** by name, size, date or type, by clicking a column's title or
+  with the menu above the list, and **show only one type of file** in a folder.
+  Search results can also be sorted by clicking a title. API: `sort`, `order` and
+  `type` on `GET /api/files`.
+
+### Changed
+- On phones, the search box has its own line, and a file's size is under its name.
 
 ## [1.4.0] — 2026-12-24
 
