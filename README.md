@@ -312,6 +312,23 @@ whoever deleted them. Note that whoever can manage roles or users can
 give themselves `files.all`, so treat those privileges as full access to
 files.
 
+### Search
+The search box in **Files** looks through everything you can open, in every
+account, and says which folder each result is in. Every word has to be in the
+name, in any order. Filters narrow it down by type, storage, size and date, also
+without a name: all videos over 100 MB, say.
+
+`GET /api/files/search` takes the same: `q`, `type` (`file`, the default,
+`folder`, `any`, `image`, `video`, `audio`, `document`, `archive`, `other`),
+`account_id` (repeatable), `min_size` and `max_size` in bytes, `modified_after`
+and `modified_before` (RFC 3339), `sort` (`modified`, `name`, `size`), `order`
+(`asc`, `desc`) and `limit` (up to 200). If there may be more results, the
+`X-Next-Cursor` response header has a value to pass as `cursor`, with the other
+parameters unchanged. A page can be short, or empty, and still have more after it.
+
+Names are matched whatever the case, for letters without accents: `É` and `é` are
+different. The content of files isn't searched.
+
 ### Index files already in your accounts
 Accounts usually hold files from before UniDisk. When you connect an account,
 UniDisk indexes its existing content in the background; **Providers → Scan /
@@ -409,7 +426,7 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `GET` | `/api/files?parent=<id>` | List a folder (optional `&limit=&offset=` paging, max 5000). Each item says what you can do with it: `access` (`view`, `edit`, `full`) and `can_modify`. At the top level, `?owner=me` keeps a `files.all` user to their own items |
 | `POST` | `/api/files/upload` | Upload (filename in `X-Filename`, body = bytes; optional `?visibility=private\|everyone\|custom&roles=1,2&users=5&permission=view\|edit`) |
 | `GET` | `/api/files/{id}/download` | Download (add `?inline=1` to preview) |
-| `GET` | `/api/files/search?q=<term>` | Search files by name |
+| `GET` | `/api/files/search?q=<words>` | Search by name, [with filters](#search) |
 | `POST` | `/api/files/folder` | Create a folder |
 | `PUT` / `DELETE` | `/api/files/{id}` | Rename / delete. Deleting a folder deletes the files in it from their providers, and answers when that's done. 502 if a provider kept some: those stay listed, so try again |
 | `GET` / `PUT` | `/api/files/{id}/access` | Who an item is shared with / replace it (`{"entries":[{"principal_kind":"user\|role\|everyone","principal_id":5,"permission":"view\|edit"}]}`, at most 100); owner or `files.all`, and changing needs `files.upload` |

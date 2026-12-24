@@ -13,9 +13,17 @@ All notable changes to UniDisk are documented here. The format is based on
 - A scan in progress can be stopped (**Stop**, or
   `DELETE /api/accounts/{id}/scan`). What it indexed so far stays.
 - A finished scan says how many items were new, changed and removed.
+- **Search filters**: by type, storage, size and date, with or without a name,
+  sorted by date, name or size. `GET /api/files/search` takes the same as
+  parameters, and gives further pages through the `X-Next-Cursor` header.
+- Search finds folders too, and says which folder each result is in, with a link
+  to it. In the API, folders need `type=any` or `type=folder`.
 
 ### Changed
-- The database moves to schema version 5, after a backup. Earlier versions
+- Search looks for every word in any order, instead of the exact phrase, and
+  returns the most recently modified first, going by the provider's date for
+  indexed files. Searching for more than 200 characters is refused.
+- The database moves to schema version 6, after a backup. Earlier versions
   can't open it afterwards.
 
 ## [1.3.1] — 2026-12-23

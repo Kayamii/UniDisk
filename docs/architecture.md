@@ -163,6 +163,19 @@ minute the scanner starts a scan for each one whose last scan ended, however it
 ended, at least that long ago. A provider that keeps failing is therefore tried
 once per interval. Accounts that need to be reconnected are left alone.
 
+## Search
+
+Search filters and sorts on one index over `files` (`idx_files_search`) that
+holds every column it needs, so a search never reads the table except for the
+results themselves. Measured with a million files: about 1 ms for a common word,
+newest first, and 0.1 to 0.2 s for one that has to go through all of them. The
+index takes about 70 MB per million files.
+
+What a caller without `files.all` may see is decided by the same check as
+everywhere else, on up to 2,000 matches per request. The cursor then continues
+from there. It can stand at an item the caller can't see, so it's encrypted.
+A result's folders are listed from the first one the caller can open.
+
 ## Access control
 
 Three layers guard every request:

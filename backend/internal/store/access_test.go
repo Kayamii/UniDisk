@@ -217,7 +217,7 @@ func TestSearchAndRootListingOnlyShowReachableItems(t *testing.T) {
 	}
 	search := func(c Caller) []string {
 		t.Helper()
-		res, err := f.st.SearchVisibleFiles(ctx, c, ".txt", 100)
+		res, _, err := f.st.Search(ctx, c, SearchQuery{Name: ".txt", Limit: 100})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -325,7 +325,7 @@ func TestRevokingAShareRevokesWhatTheGranteeCreatedInside(t *testing.T) {
 	if got := f.level(t, f.bob, g.ID); got != AccessNone {
 		t.Fatalf("after revoking: %d, want none", got)
 	}
-	res, err := f.st.SearchVisibleFiles(ctx, f.bob, "Bobs", 10)
+	res, _, err := f.st.Search(ctx, f.bob, SearchQuery{Name: "Bobs", Limit: 10})
 	if err != nil || len(res) != 0 {
 		t.Fatalf("after revoking, search finds %v (%v)", res, err)
 	}

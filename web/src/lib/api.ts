@@ -4,6 +4,7 @@
 // In the public demo build (VITE_DEMO=1) every call below is served by an
 // in-browser stand-in instead of the network; see lib/demo.
 
+import { searchParams, type SearchFilters } from "./search";
 import { isDemo } from "./demo";
 
 // Privilege strings mirror the backend's store.Privilege constants.
@@ -80,6 +81,19 @@ export interface FileNode {
   shared?: boolean;
   /** Owner's email, where everyone's items are listed. */
   owner?: string;
+}
+
+/** A folder on the way to a search result. */
+export interface PathFolder {
+  id: number;
+  name: string;
+  access: Access;
+  shared?: boolean;
+}
+
+/** A found item, with the folders it's in from the first one the user can open. */
+export interface SearchResult extends FileNode {
+  path: PathFolder[];
 }
 
 /** view: open and download; edit: also change what's inside; full: owner or admin. */
@@ -272,7 +286,8 @@ function demo(): Promise<DemoBackend> {
 async function request<T>(
   method: string,
   path: string,
-  body?: unknown
+  body?: unknown,
+  onResponse?: (res: Response) => void
 ): Promise<T> {
   if (isDemo) return (await demo()).handle<T>(method, path, body);
 
@@ -287,6 +302,7 @@ async function request<T>(
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 
+  onResponse?.(res);
   if (res.status === 204) return undefined as T;
 
   const text = await res.text();
@@ -388,8 +404,13 @@ export const api = {
     const qs = q.toString();
     return request<FileNode[]>("GET", `/api/files${qs ? `?${qs}` : ""}`);
   },
-  searchFiles: (q: string) =>
-    request<FileNode[]>("GET", `/api/files/search?q=${encodeURIComponent(q)}`),
+  /** A page of what matches; next continues after it, if there may be more. */
+  searchFiles: async (query: string, filters: SearchFilters, cursor?: string) => {
+    let next: string | undefined;
+    const items = await request<SearchResult[]>("GET", `/api/files/search?${searchParams(query, filters, cursor)}`, undefined,
+      (res) => { next = res.headers.get("X-Next-Cursor") ?? undefined; });
+    return { items, next };
+  },
   createFolder: (name: string, parentId: number | null, visibility?: Visibility) =>
     request<FileNode>("POST", "/api/files/folder", {
       name, parent_id: parentId,
