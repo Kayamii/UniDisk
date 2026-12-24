@@ -175,6 +175,25 @@ func TestPreviewMove(t *testing.T) {
 	f.share(t, open, PrincipalEveryone, 0, PermissionView)
 	f.share(t, f.aliceRoot, PrincipalRole, f.team, PermissionView)
 
+	// Bob is in the team; Dave has files.all.
+	forBob, forTeam := f.folder(t, f.alice, nil, "For Bob"), f.folder(t, f.alice, nil, "For the team")
+	f.share(t, forBob, PrincipalUser, f.bob.UserID, PermissionView)
+	f.share(t, forTeam, PrincipalRole, f.team, PermissionEdit)
+	inBobs, inTeams := f.folder(t, f.alice, &forBob, "a"), f.folder(t, f.alice, &forTeam, "b")
+	bobsToo := f.folder(t, f.alice, &forTeam, "c")
+	f.share(t, bobsToo, PrincipalUser, f.bob.UserID, PermissionView)
+	adminRole, err := f.st.RoleByName(context.Background(), "Admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dave, err := f.st.CreateUser(context.Background(), "dave@x", "h", adminRole.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forAdmins := f.folder(t, f.alice, nil, "For admins")
+	f.share(t, forAdmins, PrincipalRole, adminRole.ID, PermissionView)
+	f.share(t, forAdmins, PrincipalUser, dave.ID, PermissionEdit)
+
 	cases := []struct {
 		name   string
 		caller Caller
@@ -182,11 +201,16 @@ func TestPreviewMove(t *testing.T) {
 		ids    []int64
 		want   string
 	}{
+		{"from a user to their role: they get more", f.alice, &forTeam, []int64{inBobs}, "Team none>edit;bob@x view>edit;"},
+		{"from a role to one of its users: they keep some", f.alice, &forBob, []int64{inTeams}, "Team edit>none;bob@x edit>view;"},
+		{"a change for one of two", f.alice, nil, []int64{inTeams, bobsToo}, "Team edit>none;bob@x edit>view some;"},
+		{"a former owner whose role can edit", admin, &forTeam, []int64{f.bobRoot}, "owner alice@x;Team none>edit;bob@x full>edit;"},
+		{"nothing changes for files.all", f.alice, &forAdmins, []int64{f.aliceRoot}, ""},
 		{"nothing changes", f.alice, &private, []int64{f.folder(t, f.alice, nil, "Empty")}, ""},
 		{"into a shared folder", f.alice, &f.projects, []int64{private}, "bob@x none>edit;"},
 		{"out of it", f.alice, nil, []int64{f.plan}, "bob@x edit>none;"},
-		// The role could view it anyway, through the item's own share; Bob gets more.
-		{"what's shared on the item stays", f.alice, &open, []int64{f.aliceRoot}, "Everyone none>view;bob@x none>edit;"},
+		// The team, with Bob, could view it anyway through its own share; Bob gets more.
+		{"what's shared on the item stays", f.alice, &open, []int64{f.aliceRoot}, "Everyone none>view;bob@x view>edit;"},
 		{"open to more people", f.alice, &open, []int64{f.plan}, "Everyone none>view;"},
 		{"an editor learns only that it changes", f.bob, &open, []int64{f.plan}, "audience;"},
 		{"giving it away", f.alice, &inbox, []int64{f.plan}, "owner;audience;"},
@@ -202,7 +226,7 @@ func TestPreviewMove(t *testing.T) {
 			continue
 		}
 		got := ""
-		if e.OwnerChanges {
+		if e.OwnerChanges > 0 {
 			got += "owner"
 			if e.NewOwner != "" {
 				got += " " + e.NewOwner
@@ -213,7 +237,11 @@ func TestPreviewMove(t *testing.T) {
 			got += "audience;"
 		}
 		for _, x := range e.Changes {
-			got += x.Name + " " + x.From + ">" + x.To + ";"
+			got += x.Name + " " + x.From + ">" + x.To
+			if x.Items != len(c.ids) {
+				got += " some"
+			}
+			got += ";"
 		}
 		if got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)

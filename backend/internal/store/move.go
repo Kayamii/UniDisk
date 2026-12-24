@@ -58,11 +58,11 @@ func (s *Store) MoveFiles(ctx context.Context, c Caller, ids []int64, parent *in
 // PreviewMove makes the same move, says what it changes for people, and
 // undoes it. A move that would be refused is refused here too.
 func (s *Store) PreviewMove(ctx context.Context, c Caller, ids []int64, parent *int64, deleting func(id int64) bool) (*MoveEffects, error) {
-	p := &movePreview{MoveEffects: MoveEffects{Changes: []AccessChange{}}, seen: map[AccessChange]bool{}}
+	p := &movePreview{counts: map[AccessChange]int{}, standings: map[principal]standing{}}
 	if err := s.move(ctx, c, ids, parent, deleting, p); err != nil {
 		return nil, err
 	}
-	return &p.MoveEffects, nil
+	return p.effects(), nil
 }
 
 func (s *Store) move(ctx context.Context, c Caller, ids []int64, parent *int64, deleting func(id int64) bool, preview *movePreview) error {
@@ -169,7 +169,7 @@ func (s *Store) move(ctx context.Context, c Caller, ids []int64, parent *int64, 
 			if parent == nil {
 				to = owner
 			}
-			if err := preview.add(ctx, tx, c, id, level, owner, to, parent == nil); err != nil {
+			if err := preview.add(ctx, tx, id, level, owner, to, parent == nil); err != nil {
 				return err
 			}
 		}

@@ -138,11 +138,11 @@ test("from search: who loses access is said, in the dialog and before a drop", a
   await signIn(page);
   await results(page, "ro"); // roadmap.md, in Projects, and the folder Projects itself
   await openMove(page, "roadmap.md");
-  await expect(dialog(page)).toContainText("Anyone with the Uploader role will no longer be able to open it.");
+  await expect(dialog(page)).toContainText("The Uploader role will no longer give access to it.");
   await page.keyboard.press("Escape");
   await results(page, "o"); // also finds Documents
   await row(page, "roadmap.md Shared").dragTo(row(page, "Documents"));
-  await expect(dialog(page)).toContainText("Anyone with the Uploader role will no longer be able to open it.");
+  await expect(dialog(page)).toContainText("The Uploader role will no longer give access to it.");
 });
 
 test("an admin is told when something changes hands", async ({ page }) => {
@@ -157,6 +157,7 @@ test("an admin is told when something changes hands", async ({ page }) => {
   await dialog(page).getByRole("button", { name: "Documents" }).click();
   await expect(dialog(page)).toContainText("It will belong to you.");
   await expect(dialog(page)).toContainText("devbot@unidisk.local will no longer be able to open it.");
+  await expect(dialog(page)).not.toContainText("Admin role"); // opens everything anyway
 });
 
 test("of a mixed selection, what's yours is said to change hands", async ({ page }) => {

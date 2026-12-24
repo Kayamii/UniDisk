@@ -131,35 +131,42 @@ export function moveFiles(user: User, ids: number[], parentId: number | null, pr
 
 /** Mirrors backend/internal/store/move_preview.go. */
 function effectsOfMove(user: User, items: SeedFile[], parent: SeedFile | undefined): MoveEffects {
+  const EVERYONE = "everyone:0";
   const hidden = items.some((f) => rank(user, f) < 3) || (parent != null && rank(user, parent) < 3);
-  const all = user.privileges.includes("files.all");
-  const out: MoveEffects = { owner_changes: false, audience_changes: false, changes: [] };
+  const out: MoveEffects = { owner_changes: 0, audience_changes: false, changes: [] };
   const level = (n: number): Access | "none" => LEVELS[n] ?? "none";
+  const keyOf = (s: DemoShare) => `${s.kind}:${s.id}`;
+  const folder = parent ? chain(parent).flatMap((f) => sharesOn(f.id)) : [];
   for (const item of items) {
     const from = ownerId(item)!;
     const to = parent ? ownerId(parent)! : from;
-    const reach = (shares: DemoShare[], owner: number) => {
-      const m = new Map<string, number>([[`user:${owner}`, 3]]);
-      for (const s of shares) m.set(`${s.kind}:${s.id}`, Math.max(m.get(`${s.kind}:${s.id}`) ?? 0, RANK[s.permission]));
-      return (k: string) => Math.max(m.get(k) ?? 0, m.get("everyone:0") ?? 0);
-    };
-    const sharesOver = chain(item).flatMap((f) => sharesOn(f.id));
-    const folder = parent ? chain(parent).flatMap((f) => sharesOn(f.id)) : [];
-    const before = reach(sharesOver, from);
-    const after = reach([...folder, ...sharesOn(item.id)], to);
     if (from !== to) {
-      out.owner_changes = true;
+      out.owner_changes++;
       if (!hidden) out.new_owner = nameOf("user", to);
     }
-    const who = new Set([`user:${from}`, ...[...sharesOver, ...folder].map((s) => `${s.kind}:${s.id}`)]);
-    for (const k of who) {
-      const [was, will] = [before(k), after(k)];
-      if (was === will || will === 3 || (all && k === `user:${user.id}`)
-        || (k !== "everyone:0" && was === before("everyone:0") && will === after("everyone:0"))) continue;
+    const audience = (shares: DemoShare[], owner: number) => {
+      const m = new Map([[`user:${owner}`, 3]]);
+      for (const s of shares) m.set(keyOf(s), Math.max(m.get(keyOf(s)) ?? 0, RANK[s.permission]));
+      return (...who: string[]) => Math.max(...[...who, EVERYONE].map((k) => m.get(k) ?? 0));
+    };
+    const shares = chain(item).flatMap((f) => sharesOn(f.id));
+    const before = audience(shares, from);
+    const after = audience([...folder, ...sharesOn(item.id)], to);
+    const listed = new Set([`user:${from}`, ...[...shares, ...folder].map(keyOf)]);
+    for (const k of listed) {
+      const [kind, idText] = k.split(":") as [PrincipalKind, string];
+      const id = Number(idText);
+      const roleId = kind === "user" ? db().users.find((u) => u.id === id)?.role_id : id;
+      const role = kind === "user" ? `role:${roleId}` : k;
+      const [was, will] = [before(k, role), after(k, role)];
+      const all = kind !== "everyone" && db().roles.find((r) => r.id === roleId)?.privileges.includes("files.all");
+      if (all || was === will || will === 3) continue;
       out.audience_changes = true;
-      const [kind, id] = k.split(":") as [PrincipalKind, string];
-      const change = { principal_kind: kind, principal_id: Number(id), name: nameOf(kind, Number(id)), from: level(was), to: level(will) };
-      if (!hidden && !out.changes.some((c) => JSON.stringify(c) === JSON.stringify(change))) out.changes.push(change);
+      const same = (other: string) => was === before(other) && will === after(other);
+      if (hidden || (k !== EVERYONE && same(EVERYONE)) || (kind === "user" && listed.has(role) && same(role))) continue;
+      const known = out.changes.find((c) => c.principal_kind === kind && c.principal_id === id && c.from === level(was) && c.to === level(will));
+      if (known) known.items++;
+      else out.changes.push({ principal_kind: kind, principal_id: id, name: nameOf(kind, id), from: level(was), to: level(will), items: 1 });
     }
   }
   out.changes.sort((a, b) => a.principal_kind.localeCompare(b.principal_kind) || a.name.localeCompare(b.name));

@@ -124,10 +124,11 @@ export interface FileAccess {
 
 /** What a move changes. Names only come to who manages the items and the folder. */
 export interface MoveEffects {
-  owner_changes: boolean;
+  /** How many of the items will belong to someone else. */
+  owner_changes: number;
   new_owner?: string;
   audience_changes: boolean;
-  changes: (Principal & { from: Access | "none"; to: Access | "none" })[];
+  changes: (Principal & { from: Access | "none"; to: Access | "none"; items: number })[];
 }
 
 /** A row of "Shared with me" (permission, shared_by) or "Shared by me" (entries). */
