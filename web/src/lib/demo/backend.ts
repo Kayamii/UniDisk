@@ -469,6 +469,8 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     state.files = state.files.filter((f) => !doomed.has(f.id));
     state.presigned = state.presigned.filter((p) => !doomed.has(p.file_id));
     state.shares = state.shares.filter((s) => !doomed.has(s.file_id));
+    state.recent = state.recent.filter((r) => !doomed.has(r.file_id));
+    state.favorites = state.favorites.filter((f) => !doomed.has(f.file_id));
     persist();
     return send(undefined);
   }

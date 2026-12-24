@@ -146,8 +146,32 @@ func (s *Store) recentUses(ctx context.Context, userID int64) ([]recentUse, erro
 }
 
 // AddFavorite marks a file or folder as a user's favorite; doing it again
-// changes nothing. The caller checks that the user can reach it.
-func (s *Store) AddFavorite(ctx context.Context, userID, fileID int64) error {
+// changes nothing. The API checks that the user can reach it. At the limit,
+// favorites they can't reach any more, and so can't remove, make room.
+func (s *Store) AddFavorite(ctx context.Context, c Caller, fileID int64) error {
+	err := s.addFavorite(ctx, c.UserID, fileID)
+	if !errors.Is(err, ErrTooManyFavorites) {
+		return err
+	}
+	ids, err := s.FavoriteIDs(ctx, c.UserID)
+	if err != nil {
+		return err
+	}
+	for id := range ids {
+		ok, err := s.canView(ctx, c, id)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			if err := s.RemoveFavorite(ctx, c.UserID, id); err != nil {
+				return err
+			}
+		}
+	}
+	return s.addFavorite(ctx, c.UserID, fileID)
+}
+
+func (s *Store) addFavorite(ctx context.Context, userID, fileID int64) error {
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO favorites (user_id, file_id)
 		 SELECT ?, id FROM files WHERE id = ?

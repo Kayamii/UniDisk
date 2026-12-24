@@ -669,7 +669,7 @@ func TestFavoritesFollowIndexedFiles(t *testing.T) {
 	e.scan()
 	for _, name := range []string{"/kept.txt", "/gone.txt"} {
 		id := e.index()[name].ID
-		if err := e.store.AddFavorite(ctx, e.account.UserID, id); err != nil {
+		if err := e.store.AddFavorite(ctx, store.Caller{UserID: e.account.UserID, All: true}, id); err != nil {
 			t.Fatal(err)
 		}
 		if err := e.store.RecordUse(ctx, e.account.UserID, id, store.UsedOpened); err != nil {

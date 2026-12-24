@@ -100,7 +100,7 @@ func TestFavorites(t *testing.T) {
 	ctx := context.Background()
 	add := func(c Caller, id int64) {
 		t.Helper()
-		if err := f.st.AddFavorite(ctx, c.UserID, id); err != nil {
+		if err := f.st.AddFavorite(ctx, c, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -125,7 +125,7 @@ func TestFavorites(t *testing.T) {
 	if ids, err := f.st.FavoriteIDs(ctx, f.alice.UserID); err != nil || len(ids) != 1 || !ids[f.plan] {
 		t.Errorf("ids = %v, %v", ids, err)
 	}
-	if err := f.st.AddFavorite(ctx, f.alice.UserID, 99999); !errors.Is(err, ErrNotFound) {
+	if err := f.st.AddFavorite(ctx, f.alice, 99999); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a file that doesn't exist: %v", err)
 	}
 
@@ -146,7 +146,13 @@ func TestFavorites(t *testing.T) {
 		}
 		add(f.alice, n.ID)
 	}
-	if err := f.st.AddFavorite(ctx, f.alice.UserID, f.aliceRoot); !errors.Is(err, ErrTooManyFavorites) {
+	if err := f.st.AddFavorite(ctx, f.alice, f.aliceRoot); !errors.Is(err, ErrTooManyFavorites) {
 		t.Errorf("over the limit: %v", err)
+	}
+	// One they can't reach any more doesn't keep a place.
+	mustExec(t, f.st.db, fmt.Sprintf(`UPDATE files SET user_id = %d WHERE name = 'f0'`, f.carol.UserID))
+	add(f.alice, f.aliceRoot)
+	if ids, err := f.st.FavoriteIDs(ctx, f.alice.UserID); err != nil || len(ids) != MaxFavorites || !ids[f.aliceRoot] {
+		t.Errorf("after making room: %d, %v", len(ids), err)
 	}
 }

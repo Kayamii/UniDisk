@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
 import { seesPool, useAuth } from "./lib/auth";
+import { FavoritesProvider } from "./lib/favorites";
 import { UploadsProvider } from "./lib/uploads";
 import { AppLayout } from "./components/AppLayout";
 import { LoginPage } from "./pages/LoginPage";
@@ -45,6 +46,7 @@ export default function App() {
 
   return (
     <UploadsProvider key={user.id}>
+    <FavoritesProvider>
       <AppLayout>
         <Routes>
           {/* Keyed by navigation: choosing the page again goes back to its top.
@@ -62,6 +64,7 @@ export default function App() {
           <Route path="/account" element={<ChangePasswordPage />} />
         </Routes>
       </AppLayout>
+    </FavoritesProvider>
     </UploadsProvider>
   );
 }

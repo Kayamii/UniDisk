@@ -72,6 +72,10 @@ func TestRecentRecordsWhatThePersonDid(t *testing.T) {
 	// The admin sees every file, but not who opened it; and what their API key
 	// does isn't listed.
 	get("adminKey", "public", "", http.StatusOK)
+	e.upload("adminKey", nil, "by-key.txt")
+	if rec := e.as("admin", http.MethodHead, "/api/files/"+itoa(e.item["public"])+"/download", nil, nil); rec.Code != http.StatusOK {
+		t.Errorf("HEAD: %d", rec.Code)
+	}
 	if got := e.recent("admin"); got != "" {
 		t.Errorf("admin's: %q", got)
 	}

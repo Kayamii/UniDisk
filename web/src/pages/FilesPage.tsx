@@ -11,6 +11,7 @@ import {
 } from "@/lib/api";
 import { formatAgo, providerTitle } from "@/lib/providers";
 import { useAuth } from "@/lib/auth";
+import { useFavorites } from "@/lib/favorites";
 import { useUploads } from "@/lib/uploads";
 import {
   COLUMN_SORTS, hasFilters, isAscending, listingParams, NO_FILTERS, savedSort,
@@ -227,6 +228,10 @@ export function FilesPage({ scope }: { scope: Scope }) {
     search.again();
   }
 
+  // An item removed from the favorites stays listed until the next refresh, so
+  // a wrong click can be undone.
+  const { isFavorite, toggle: toggleFavorite } = useFavorites(refresh);
+
   // Uploads run above this page (see UploadsProvider); show what they added.
   const { finished, upload } = useUploads();
   const seenFinished = useRef(finished);
@@ -350,32 +355,7 @@ export function FilesPage({ scope }: { scope: Scope }) {
         delete next[node.id];
         return next;
       });
-    }
-  }
-
-  // Shown at once; a list that doesn't have the item any more after a refresh
-  // keeps it until then, so a wrong click can be undone.
-  const [starred, setStarred] = useState<Record<number, boolean>>({});
-  // What each item being saved should end up as: the last click counts.
-  const starring = useRef(new Map<number, boolean>());
-  const isFavorite = (node: Item) => starred[node.id] ?? !!node.favorite;
-  async function toggleFavorite(node: Item) {
-    let saved = isFavorite(node);
-    const saving = starring.current.has(node.id);
-    starring.current.set(node.id, !saved);
-    setStarred((s) => ({ ...s, [node.id]: !saved }));
-    if (saving) return;
-    try {
-      for (let on = !saved; on !== saved; on = starring.current.get(node.id)!) {
-        await api.setFavorite(node.id, on);
-        saved = on;
-      }
-    } catch (e) {
-      setStarred((s) => ({ ...s, [node.id]: saved }));
-      toast.error(saved ? "Couldn’t remove it from your favorites" : "Couldn’t add it to your favorites",
-        { description: e instanceof ApiError ? e.message : undefined });
-    } finally {
-      starring.current.delete(node.id);
+      if (root === "recent") load(); // it's the latest now
     }
   }
 
@@ -604,7 +584,7 @@ export function FilesPage({ scope }: { scope: Scope }) {
               {shareable ? "Share" : "Public link"}
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem onSelect={() => void toggleFavorite(node)}>
+          <DropdownMenuItem onSelect={() => toggleFavorite(node)}>
             <Star className={cn("h-4 w-4", isFavorite(node) && STARRED)} />
             {isFavorite(node) ? "Remove from favorites" : "Add to favorites"}
           </DropdownMenuItem>
@@ -637,17 +617,18 @@ export function FilesPage({ scope }: { scope: Scope }) {
     );
   };
 
-  // On phones the menu has it, and the star shows on favorites only.
-  const star = (node: Item) => (
+  // On phones the menu has it, and the star shows on favorites only. A tile has
+  // no room for a button there: see FavoriteMark.
+  const star = (node: Item, tile = false) => (
     <button
       type="button"
       aria-pressed={isFavorite(node)}
       aria-label={`Favorite ${node.name}`}
       title={isFavorite(node) ? "Remove from favorites" : "Add to favorites"}
-      onClick={() => void toggleFavorite(node)}
+      onClick={() => toggleFavorite(node)}
       className={cn(
         "h-10 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:h-7 sm:w-7",
-        isFavorite(node) ? "inline-flex" : cn("hidden sm:inline-flex", REVEAL),
+        isFavorite(node) ? (tile ? "hidden sm:inline-flex" : "inline-flex") : cn("hidden sm:inline-flex", REVEAL),
       )}
     >
       <Star className={cn("h-4 w-4", isFavorite(node) && STARRED)} />
@@ -871,6 +852,7 @@ export function FilesPage({ scope }: { scope: Scope }) {
                   <span className="line-clamp-2 break-all text-sm font-medium">
                     {node.name}
                     {markShared && node.shared && <SharedMark />}
+                    {isFavorite(node) && <FavoriteMark />}
                   </span>
                   <span className="text-xs text-muted-foreground">
                     {node.is_dir ? "Folder" : !isDownloadable(node) && node.size_bytes === 0 ? "—" : formatBytes(node.size_bytes)}
@@ -883,7 +865,7 @@ export function FilesPage({ scope }: { scope: Scope }) {
                 </button>
                 {scattered && <Location node={node} onOpen={() => leaveFor(node, crumbsTo(node))} className="justify-center" />}
                 <div className="absolute right-1 top-1 flex items-center">
-                  {star(node)}
+                  {star(node, true)}
                   <div className="opacity-100 sm:opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100">
                     {rowActions(node)}
                   </div>
@@ -1035,7 +1017,11 @@ export function FilesPage({ scope }: { scope: Scope }) {
       <PreviewDialog
         file={previewFile}
         open={previewFile !== null}
-        onOpenChange={(o) => { if (!o) setPreviewFile(null); }}
+        onOpenChange={(o) => {
+          if (o) return;
+          setPreviewFile(null);
+          if (root === "recent") load(); // it's the latest now
+        }}
       />
     </div>
   );
@@ -1048,7 +1034,7 @@ const CHECKBOX = "h-4 w-4 cursor-pointer align-middle accent-[hsl(var(--brand))]
 // With a mouse, checkboxes appear on hover until something is selected.
 const REVEAL = "[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100";
 
-const STARRED = "fill-current text-amber-500";
+const STARRED = "fill-current text-amber-500 [.light_&]:text-amber-600";
 
 const EXTRA_COLUMN: Partial<Record<RootView, {
   title: string;
@@ -1132,6 +1118,16 @@ function SharedMark() {
     <span title="Shared" className="ml-1.5 inline-block align-[-2px] text-muted-foreground">
       <Users className="h-3.5 w-3.5" aria-hidden />
       <span className="sr-only">Shared</span>
+    </span>
+  );
+}
+
+/** FavoriteMark stands for the star button on a phone's tiles. */
+function FavoriteMark() {
+  return (
+    <span title="Favorite" className="ml-1.5 inline-block align-[-2px] sm:hidden">
+      <Star className={cn("h-3.5 w-3.5", STARRED)} aria-hidden />
+      <span className="sr-only">Favorite</span>
     </span>
   );
 }

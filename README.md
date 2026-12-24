@@ -329,7 +329,8 @@ up to 100. Only you see it: UniDisk doesn't show it to anyone else, admins inclu
 Click the star next to a file or folder, or choose **Add to favorites** in its
 menu, to find it under **Favorites**, up to 500. That also works for things
 shared with you and for indexed files. Moving or renaming an item keeps it there.
-If it's no longer shared with you, it disappears from both lists.
+If it's no longer shared with you, it disappears from both lists. It's back when
+it's shared again, unless your favorites were full meanwhile.
 
 ### Moving files and folders
 Choose **Move to…** in an item's menu, or drag it onto a folder or onto the path

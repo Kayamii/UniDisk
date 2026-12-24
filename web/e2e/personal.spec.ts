@@ -41,6 +41,11 @@ test("recent lists what was opened, downloaded and uploaded, the latest first", 
   await expectNames(page, ["budget-2026.csv", "README.md", "meeting-notes.md", "quarterly-report.pdf", "checksums.txt", "profile.png"]);
   await expect(row(page, "budget-2026.csv")).toContainText("Downloaded");
 
+  // It follows what's done there.
+  await menu(page, "meeting-notes.md", "Download");
+  await expectNames(page, ["meeting-notes.md", "budget-2026.csv", "README.md", "quarterly-report.pdf", "checksums.txt", "profile.png"]);
+  await expect(row(page, "meeting-notes.md")).toContainText("Downloaded");
+
   // From there to the folder it's in.
   await row(page, "meeting-notes.md").getByRole("button", { name: "in Documents" }).click();
   await expect(page.getByRole("button", { name: "Documents", exact: true })).toBeVisible();
@@ -119,6 +124,19 @@ test("each person has their own lists, of what they can still open", async ({ pa
   await expect(page.getByText("No favorites yet")).toBeVisible();
 });
 
+test("a change shows in the list opened right after it", async ({ page }) => {
+  await signIn(page);
+  await expect(star(page, "Photos")).toBeAttached();
+  // Both in one go, before anything is saved.
+  await page.evaluate(() => {
+    document.querySelector<HTMLElement>('[aria-label="Favorite Photos"]')!.click();
+    document.querySelector<HTMLElement>('[aria-label="Favorite quarterly-report.pdf"]')!.click();
+    document.querySelector<HTMLElement>('a[href$="/favorites"]')!.click();
+  });
+  await expectNames(page, ["Photos", "unidisk"]);
+  await expect(star(page, "Photos")).toHaveAttribute("aria-pressed", "true");
+});
+
 test("a typed address opens its own list", async ({ page }) => {
   await signIn(page);
   await page.goto("./#/shared");
@@ -138,5 +156,9 @@ test("on a phone, the menu has the star and nothing overflows", async ({ page })
   await page.getByRole("button", { name: /menu/i }).click();
   await nav(page, "Favorites");
   await expectNames(page, ["unidisk", "quarterly-report.pdf", "README.md"]);
+  // Tiles only mark favorites: a button would cover the file's icon.
+  await page.locator("button:has(svg.lucide-layout-grid)").click();
+  await expect(page.getByTitle("Favorite", { exact: true })).toHaveCount(3);
+  await expect(star(page, "README.md")).toBeHidden();
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 });

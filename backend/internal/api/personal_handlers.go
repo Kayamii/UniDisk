@@ -18,9 +18,9 @@ import (
 const recentDefaultLimit = 100
 
 // recordUse puts a file at the top of the user's recent files. What an API key
-// does isn't the person's own activity. A failure must not fail the request.
+// does isn't the person's own activity, and HEAD gives no content. A failure must not fail the request.
 func (s *Server) recordUse(r *http.Request, fileID int64, used string) {
-	if isAPIKeyRequest(r) {
+	if isAPIKeyRequest(r) || r.Method == http.MethodHead {
 		return
 	}
 	if err := s.store.RecordUse(context.WithoutCancel(r.Context()), userID(r), fileID, used); err != nil {
@@ -105,7 +105,7 @@ func (s *Server) handleAddFavorite(w http.ResponseWriter, r *http.Request) {
 	if _, _, ok := s.loadVisible(w, r, id); !ok {
 		return
 	}
-	switch err := s.store.AddFavorite(r.Context(), userID(r), id); {
+	switch err := s.store.AddFavorite(r.Context(), s.caller(r), id); {
 	case errors.Is(err, store.ErrNotFound):
 		fileNotFound(w)
 	case errors.Is(err, store.ErrTooManyFavorites):
