@@ -34,6 +34,7 @@ var fileRoutes = map[string]bool{
 	"GET /api/files/search":        true,
 	"POST /api/files/folder":       true,
 	"POST /api/files/upload":       true,
+	"POST /api/files/move":         true,
 	"GET /api/files/{id}/download": true,
 	"PUT /api/files/{id}":          true,
 	"DELETE /api/files/{id}":       true,
@@ -385,6 +386,17 @@ func TestFileAccessMatrix(t *testing.T) {
 			}
 			if rec := e.as(actor, http.MethodPut, "/api/files/"+itoa(id), body, nil); rec.Code != want {
 				t.Errorf("%s rename: %d, want %d %s", name, rec.Code, want, rec.Body)
+			}
+
+			// Moving, to where it already is: the same rule. Where to, and what
+			// moving away takes, are checked in move_test.go.
+			var parent *int64
+			if item == "inside" && want == http.StatusNoContent {
+				parent = new(e.item["shared"])
+			}
+			body, _ = json.Marshal(map[string]any{"ids": []int64{id}, "parent_id": parent})
+			if rec := e.as(actor, http.MethodPost, "/api/files/move", body, nil); rec.Code != want {
+				t.Errorf("%s move: %d, want %d %s", name, rec.Code, want, rec.Body)
 			}
 
 			// Deleting, except where it would succeed (checked on fresh

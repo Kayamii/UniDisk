@@ -90,9 +90,13 @@ const matchesCaller = `(a.principal_kind = 'everyone'
 // ErrNotFound; an existing file the caller can't reach is AccessNone (the
 // API reports both as 404).
 func (s *Store) Access(ctx context.Context, c Caller, fileID int64) (AccessLevel, error) {
+	return accessTo(ctx, s.db, c, fileID)
+}
+
+func accessTo(ctx context.Context, q queryer, c Caller, fileID int64) (AccessLevel, error) {
 	var exists, owned bool
 	var best sql.NullInt64
-	err := s.db.QueryRowContext(ctx, ancestorsCTE+`
+	err := q.QueryRowContext(ctx, ancestorsCTE+`
 		SELECT
 			EXISTS (SELECT 1 FROM anc WHERE id = ?),
 			EXISTS (SELECT 1 FROM anc WHERE parent_id IS NULL AND origin = 'managed' AND user_id = ?),

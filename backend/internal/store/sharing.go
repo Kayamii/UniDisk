@@ -230,8 +230,12 @@ func (s *Store) ChangeShares(ctx context.Context, fileIDs []int64, add, remove [
 // TreeOwner returns the owner of a file's top-level folder (the file itself
 // at the root): 0 for discovered content, which has no owner.
 func (s *Store) TreeOwner(ctx context.Context, fileID int64) (int64, error) {
+	return treeOwner(ctx, s.db, fileID)
+}
+
+func treeOwner(ctx context.Context, q queryer, fileID int64) (int64, error) {
 	var owner sql.NullInt64
-	err := s.db.QueryRowContext(ctx, ancestorsCTE+`
+	err := q.QueryRowContext(ctx, ancestorsCTE+`
 		SELECT user_id FROM anc WHERE parent_id IS NULL AND origin = 'managed' LIMIT 1`, fileID).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil

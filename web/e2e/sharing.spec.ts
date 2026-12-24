@@ -102,7 +102,7 @@ test("sharing a folder: add someone, let them edit, stop", async ({ page }) => {
   await page.locator("input[type=file]").setInputFiles([file("from-devbot.txt")]);
   await expect(page.getByText("Uploaded from-devbot.txt")).toBeVisible();
   await menu(page, "from-devbot.txt").click();
-  await expect(page.getByRole("menuitem")).toHaveText(["View", "Download", "Public link", "Rename"]);
+  await expect(page.getByRole("menuitem")).toHaveText(["View", "Download", "Public link", "Rename", "Move to…"]);
   await page.keyboard.press("Escape");
 
   await switchUser(page, "admin@unidisk.local");

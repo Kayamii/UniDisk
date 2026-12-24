@@ -423,6 +423,9 @@ export const api = {
     }),
   renameFile: (id: number, name: string) =>
     request<void>("PUT", `/api/files/${id}`, { name }),
+  /** Moves all of them, or none; null is the top level. */
+  moveFiles: (ids: number[], parentId: number | null) =>
+    request<void>("POST", "/api/files/move", { ids, parent_id: parentId }),
   deleteFile: (id: number) => request<void>("DELETE", `/api/files/${id}`),
 
   // Sharing

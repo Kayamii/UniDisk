@@ -99,6 +99,34 @@ export function requireWritableFolder(user: User, parentId: number | null) {
   if (rank(user, parent) < 2) throw new ApiError(403, "this folder is shared with you to view only");
 }
 
+/** Mirrors store.MoveFiles: all of them, or none. */
+export function moveFiles(user: User, ids: number[], parentId: number | null) {
+  requirePrivilege(user, "files.upload");
+  const parent = byId(parentId);
+  if (parentId != null) {
+    if (!parent || !canSee(user, parent)) throw new ApiError(400, "the folder to move to wasn't found");
+    if (!parent.is_dir) throw new ApiError(400, "items can only be moved into a folder");
+    if (parent.origin === "discovered") throw new ApiError(403, READ_ONLY);
+    if (rank(user, parent) < 2) throw new ApiError(403, "the folder to move to is shared with you to view only");
+  }
+  const items = [...new Set(ids)].map((id) => requireModifiable(user, id));
+  const names = new Set(db().files.filter((f) => parentId != null && f.parent_id === parentId && !items.includes(f)).map((f) => f.name));
+  for (const item of items) {
+    if (rank(user, item) < 3 && (!parent || ownerId(item) !== ownerId(parent))) {
+      throw new ApiError(403, "only its owner can move this out of their files");
+    }
+    if (parent && chain(parent).includes(item)) throw new ApiError(400, "a folder can't be moved into itself");
+    if (parent && names.has(item.name)) throw new ApiError(409, `"${item.name}" already exists in that folder`);
+    names.add(item.name);
+  }
+  // At the top level an item stays with the owner it had.
+  const owners = items.map(ownerId);
+  items.forEach((item, i) => {
+    if (!parent) item.owner_id = owners[i] ?? undefined;
+    item.parent_id = parentId;
+  });
+}
+
 export const READ_ONLY = "this item was discovered in a storage provider and is read-only in UniDisk";
 
 /** Mirrors requirePrivilege on the server's routes. */
