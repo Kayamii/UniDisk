@@ -2,7 +2,7 @@
 // sharing.go: the owner of the top-level folder owns everything in it,
 // files.all reaches everything, and shares apply to everything below them.
 
-import { ApiError, type Access, type FileAccess, type FileNode, type FileType, type MyUsage, type Permission,
+import { ApiError, type Access, type FileAccess, type FileNode, type FileType, type MyUsage, type PathFolder, type Permission,
   type Principal, type Privilege, type PrincipalKind, type ShareEntry, type SharedItem, type User, type UserTotal } from "../api";
 import type { SeedFile } from "./seed";
 import { db } from "./store";
@@ -64,6 +64,14 @@ export function view(user: User, file: SeedFile): FileNode {
     can_modify: file.origin !== "discovered" && (level === 3 || rank(user, byId(file.parent_id)) >= 2),
     shared: level === 3 && chain(file).some((f) => sharesOn(f.id).length > 0),
   };
+}
+
+/** The folders above an item, from the first one the user can open. */
+export function pathTo(user: User, file: SeedFile): PathFolder[] {
+  return chain(file).slice(1).reverse().filter((f) => canSee(user, f)).map((f) => {
+    const { id, name, access, shared } = view(user, f);
+    return { id, name, access: access!, shared };
+  });
 }
 
 export function canSee(user: User, file: SeedFile): boolean {
@@ -201,7 +209,7 @@ export function sharedByMe(user: User): SharedItem[] {
 
 const TYPES: FileType[] = ["image", "video", "audio", "document", "archive", "other"];
 
-function fileType(mime: string): FileType {
+export function fileType(mime: string): FileType {
   const [kind, sub = ""] = mime.toLowerCase().split(";")[0].trim().split("/");
   if (kind === "image" || kind === "video" || kind === "audio") return kind;
   if (kind === "text") return "document";

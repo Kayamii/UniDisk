@@ -176,6 +176,28 @@ func (s *Store) UsageByUser(ctx context.Context) ([]UserTotal, error) {
 
 var fileTypes = []string{"image", "video", "audio", "document", "archive", "other"}
 
+// What the part after the slash contains, for archives and then documents.
+var (
+	archiveMarks  = []string{"zip", "x-tar", "x-gtar", "x-7z", "rar", "x-bzip", "x-xz", "zstd"}
+	documentMarks = []string{"pdf", "msword", "ms-excel", "ms-powerpoint", "officedocument", "opendocument", "rtf", "json", "xml"}
+)
+
+// fileTypeSQL is fileType(mime_type) in SQL.
+var fileTypeSQL = func() string {
+	const mime = `substr(mime_type, 1, instr(mime_type || ';', ';') - 1)` // without parameters
+	marks := func(list []string) string {
+		return mime + ` LIKE '%/%` + strings.Join(list, `%' OR `+mime+` LIKE '%/%`) + `%'`
+	}
+	return `CASE
+		WHEN mime_type LIKE 'image/%' THEN 'image'
+		WHEN mime_type LIKE 'video/%' THEN 'video'
+		WHEN mime_type LIKE 'audio/%' THEN 'audio'
+		WHEN mime_type LIKE 'text/%' OR ` + mime + ` LIKE '%/epub%' THEN 'document'
+		WHEN ` + marks(archiveMarks) + ` THEN 'archive'
+		WHEN ` + marks(documentMarks) + ` THEN 'document'
+		ELSE 'other' END`
+}()
+
 // fileType sorts a MIME type into one of fileTypes.
 func fileType(mime string) string {
 	mime, _, _ = strings.Cut(strings.ToLower(mime), ";")
@@ -190,12 +212,12 @@ func fileType(mime string) string {
 	if strings.HasPrefix(sub, "epub") { // application/epub+zip
 		return "document"
 	}
-	for _, part := range []string{"zip", "x-tar", "x-gtar", "x-7z", "rar", "x-bzip", "x-xz", "zstd"} {
+	for _, part := range archiveMarks {
 		if strings.Contains(sub, part) {
 			return "archive"
 		}
 	}
-	for _, part := range []string{"pdf", "msword", "ms-excel", "ms-powerpoint", "officedocument", "opendocument", "rtf", "json", "xml"} {
+	for _, part := range documentMarks {
 		if strings.Contains(sub, part) {
 			return "document"
 		}

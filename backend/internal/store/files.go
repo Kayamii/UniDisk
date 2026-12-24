@@ -93,32 +93,6 @@ func (s *Store) ListChildren(ctx context.Context, parentID *int64, limit, offset
 	return out, rows.Err()
 }
 
-// SearchFiles returns up to limit non-folder nodes whose name matches the
-// query (case-insensitive substring), across the whole pool, newest first.
-func (s *Store) SearchFiles(ctx context.Context, query string, limit int) ([]*File, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 100
-	}
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+fileCols+` FROM files
-		 WHERE is_dir = 0 AND name LIKE ? ESCAPE '\'
-		 ORDER BY updated_at DESC LIMIT ?`,
-		"%"+escapeLike(query)+"%", limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []*File
-	for rows.Next() {
-		f, err := s.scanFileRows(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, f)
-	}
-	return out, rows.Err()
-}
-
 // escapeLike escapes LIKE wildcards so user input is treated literally.
 func escapeLike(s string) string {
 	r := make([]byte, 0, len(s))

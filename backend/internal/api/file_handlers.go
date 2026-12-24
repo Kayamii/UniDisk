@@ -208,26 +208,6 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, views)
 }
 
-// handleSearchFiles finds files across the pool by name (?q=...).
-func (s *Server) handleSearchFiles(w http.ResponseWriter, r *http.Request) {
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	if q == "" {
-		writeJSON(w, http.StatusOK, []*store.File{})
-		return
-	}
-	files, err := s.store.SearchVisibleFiles(r.Context(), s.caller(r), q, 100)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "search failed")
-		return
-	}
-	views, err := s.viewScattered(r, files)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "search failed")
-		return
-	}
-	writeJSON(w, http.StatusOK, views)
-}
-
 type createFolderBody struct {
 	Name     string `json:"name"`
 	ParentID *int64 `json:"parent_id"`

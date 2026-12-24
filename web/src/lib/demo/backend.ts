@@ -14,6 +14,7 @@ import { canSee, changeShares, directory, fileAccess, grant, listRoot, myUsage, 
   requireModifiable, requirePrivilege, requireVisible, requireWritableFolder, sharedByMe, sharedWithMe,
   requirePool, seesPool, usageByUser, view } from "./access";
 import { advanceScans, isDiscoveredNode, latestScans, nextSync, startScan, stopScan } from "./discovery";
+import { search as searchFiles } from "./search";
 import { DEMO_PASSWORD } from "./credentials";
 import { ALL_PRIVILEGES, DEMO_ADMIN, GB } from "./seed";
 import { db, getBlob, nextId, persist, putBlob } from "./store";
@@ -371,13 +372,7 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
 
   // --- Files --------------------------------------------------------------
   if (method === "GET" && path === "/api/files/search") {
-    const q = (params.get("q") ?? "").toLowerCase();
-    const me = currentUser();
-    const hits = state.files
-      .filter((f) => !f.is_dir && f.name.toLowerCase().includes(q) && canSee(me, f))
-      .map((f) => view(me, f))
-      .sort(sortNodes);
-    return send(hits);
+    return send(searchFiles(currentUser(), params));
   }
 
   if (method === "GET" && path === "/api/files/shared-with-me") return send(page(sharedWithMe(currentUser()), params));

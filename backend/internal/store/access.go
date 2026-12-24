@@ -163,59 +163,6 @@ func (s *Store) ListRootOwnedBy(ctx context.Context, userID int64, limit, offset
 	return collectFiles(rows)
 }
 
-// Search limits for callers without files.all: name matches are checked
-// against Access newest first, in batches, until limit results are found or
-// searchScanCap candidates have been checked. A search therefore never
-// walks a whole tree, and its cost is bounded however much is shared.
-const (
-	searchBatch   = 200
-	searchScanCap = 5000
-)
-
-// SearchVisibleFiles is SearchFiles limited to what the caller can reach.
-func (s *Store) SearchVisibleFiles(ctx context.Context, c Caller, query string, limit int) ([]*File, error) {
-	if c.All {
-		return s.SearchFiles(ctx, query, limit)
-	}
-	if limit <= 0 || limit > 200 {
-		limit = 100
-	}
-	var out []*File
-	for offset := 0; offset < searchScanCap && len(out) < limit; offset += searchBatch {
-		rows, err := s.db.QueryContext(ctx,
-			`SELECT `+fileCols+` FROM files
-			 WHERE is_dir = 0 AND name LIKE ? ESCAPE '\'
-			 ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`,
-			"%"+escapeLike(query)+"%", searchBatch, offset)
-		if err != nil {
-			return nil, err
-		}
-		batch, err := collectFiles(rows)
-		if err != nil {
-			return nil, err
-		}
-		for _, f := range batch {
-			level, err := s.Access(ctx, c, f.ID)
-			if err == ErrNotFound {
-				continue // deleted meanwhile
-			}
-			if err != nil {
-				return nil, err
-			}
-			if level >= AccessView {
-				out = append(out, f)
-				if len(out) == limit {
-					break
-				}
-			}
-		}
-		if len(batch) < searchBatch {
-			break
-		}
-	}
-	return out, nil
-}
-
 func collectFiles(rows *sql.Rows) ([]*File, error) {
 	defer func() { _ = rows.Close() }()
 	var out []*File

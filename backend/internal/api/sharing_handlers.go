@@ -378,7 +378,7 @@ func (s *Server) viewFolder(r *http.Request, files []*store.File, parent *int64,
 	return out, nil
 }
 
-// viewScattered describes files from anywhere (search results, at most 100).
+// viewScattered describes files from anywhere (a page of search results).
 func (s *Server) viewScattered(r *http.Request, files []*store.File) ([]fileView, error) {
 	c := s.caller(r)
 	own, err := s.store.EntrySummaries(r.Context(), c, fileIDs(files))

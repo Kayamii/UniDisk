@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useLocation } from "react-router";
+import { Link, useLocation, useNavigate } from "react-router";
 import {
   Upload, FolderPlus, MoreVertical, Download, Pencil, Trash2, ChevronRight,
-  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users, Lock,
+  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users, Lock, SlidersHorizontal,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
   api, ApiError, isDiscovered, isDownloadable,
-  type Access, type AccountRef, type FileAccess, type FileNode, type Page, type SharedItem, type Visibility,
+  type Access, type AccountRef, type FileAccess, type FileNode, type Page, type SearchResult, type SharedItem, type Visibility,
 } from "@/lib/api";
 import { formatAgo, providerTitle } from "@/lib/providers";
 import { useAuth } from "@/lib/auth";
 import { useUploads } from "@/lib/uploads";
+import { hasFilters, NO_FILTERS, type SearchFilters } from "@/lib/search";
+import { useFileSearch } from "@/lib/useFileSearch";
+import { SearchFilterBar } from "@/components/SearchFilterBar";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { usePrompt } from "@/components/PromptDialog";
 import { NewItemDialog, type NewItem } from "@/components/NewItemDialog";
@@ -31,6 +34,10 @@ import {
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
+/** Navigation state that opens a folder on arrival. */
+interface OpenFolder {
+  open: Crumb[];
+}
 interface Crumb {
   id: number | null;
   name: string;
@@ -45,7 +52,7 @@ interface Crumb {
   shared?: boolean;
 }
 /** A listed item; the sharing fields come with the shared lists. */
-type Item = FileNode & Partial<SharedItem>;
+type Item = FileNode & Partial<SharedItem> & Partial<Pick<SearchResult, "path">>;
 /** What the top level shows. */
 type RootView = "mine" | "all" | "with-me" | "by-me";
 type ViewMode = "list" | "grid";
@@ -73,12 +80,18 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   const { can, user } = useAuth();
   const confirm = useConfirm();
   const prompt = usePrompt();
-  const [path, setPath] = useState<Crumb[]>([{ id: null, name: scope === "mine" ? "Home" : "Shared with me" }]);
-  const seesAll = can("files.all");
+  const arrival = useLocation().state as "by-me" | OpenFolder | null;
   // Set by links straight to "Shared by me".
-  const showSharedByMe = useLocation().state === "by-me";
+  const showSharedByMe = arrival === "by-me";
+  // Set when coming from a search result: the folders down to the one to open.
+  const opened = arrival !== null && typeof arrival === "object" ? arrival.open : null;
+  const [path, setPath] = useState<Crumb[]>(
+    [{ id: null, name: scope === "mine" ? "Home" : "Shared with me" }, ...(opened ?? [])]);
+  const seesAll = can("files.all");
+  const navigate = useNavigate();
   const [root, setRoot] = useState<RootView>(() =>
     scope === "shared" ? (showSharedByMe ? "by-me" : "with-me")
+      : seesAll && opened ? "all"
       : seesAll && localStorage.getItem("unidisk_root") !== "mine" ? "all" : "mine");
   const [items, setItems] = useState<Item[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -97,8 +110,10 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     () => (localStorage.getItem("unidisk_view") as ViewMode) || "list"
   );
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<Item[] | null>(null);
-  const [searchRun, setSearchRun] = useState(0);
+  const [filters, setFilters] = useState<SearchFilters>(NO_FILTERS);
+  // null: whenever something is searched for.
+  const [showFilters, setShowFilters] = useState<boolean | null>(null);
+  const search = useFileSearch(query, filters);
   const [dragging, setDragging] = useState(false);
   const [shareFile, setShareFile] = useState<FileNode | null>(null);
   const [previewFile, setPreviewFile] = useState<FileNode | null>(null);
@@ -188,26 +203,10 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
       .catch(() => setAccounts({}));
   }, []);
 
-  // Debounced search across everything the user can open.
-  useEffect(() => {
-    const q = query.trim();
-    if (!q) {
-      setResults(null);
-      return;
-    }
-    let stale = false;
-    const t = setTimeout(() => {
-      api.searchFiles(q)
-        .then((r) => { if (!stale) setResults(r); })
-        .catch(() => { if (!stale) setResults([]); });
-    }, 250);
-    return () => { stale = true; clearTimeout(t); };
-  }, [query, searchRun]);
-
   /** Refreshes what's on screen after a change. */
   function refresh() {
     load();
-    setSearchRun((n) => n + 1);
+    search.again();
   }
 
   // Uploads run above this page (see UploadsProvider); show what they added.
@@ -231,20 +230,27 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     if (scope === "mine") localStorage.setItem("unidisk_root", v);
   }
 
+  /**
+   * Leaves the search for a folder: on Files for what the user owns or manages,
+   * otherwise under Shared with me. Arriving there starts the page afresh.
+   */
+  function leaveFor(node: Item, open: Crumb[]) {
+    navigate(node.access === "full" ? "/" : "/shared", { state: { open } satisfies OpenFolder });
+  }
+
   function openFolder(node: Item) {
     const discovered = isDiscovered(node);
-    setPath([
-      ...path,
-      {
-        id: node.id,
-        name: node.name,
-        access: node.access,
-        shared: node.shared,
-        discovered,
-        accountId: discovered ? node.account_id : undefined,
-        syncedAt: discovered ? (node.last_synced_at ?? current.syncedAt) : undefined,
-      },
-    ]);
+    const crumb: Crumb = {
+      id: node.id,
+      name: node.name,
+      access: node.access,
+      shared: node.shared,
+      discovered,
+      accountId: discovered ? node.account_id : undefined,
+      syncedAt: discovered ? (node.last_synced_at ?? current.syncedAt) : undefined,
+    };
+    if (searching) leaveFor(node, [...crumbsTo(node), crumb]);
+    else setPath([...path, crumb]);
   }
   function goTo(index: number) {
     setPath(path.slice(0, index + 1));
@@ -367,18 +373,19 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     latestRefresh.current(); // also after a failure: part of a folder may be gone
   }
 
+  const filtersOpen = showFilters ?? (query.trim() !== "" || hasFilters(filters));
   const canUpload = can("files.upload");
   const canDownload = can("files.download");
   const canDelete = can("files.delete");
   // Indexed provider content mirrors the provider and can't be changed here.
   const readOnly = !!current.discovered;
-  const searching = results !== null;
+  const searching = search.results !== null;
   const canAddHere = canUpload && !readOnly
     && (atRoot ? scope === "mine" : current.access === "edit" || current.access === "full");
   // Search results come from everywhere: there is no "here" to drop into.
   const canDrop = canAddHere && !searching;
   const sourceAccount = current.accountId != null ? accounts[current.accountId] : undefined;
-  const shown = searching ? results! : items;
+  const shown: Item[] = search.results?.items ?? items;
   // One more column (a line on phones) where the top level needs it.
   const extra = !atRoot || searching ? undefined : EXTRA_COLUMN[root];
   const extraText = (node: Item) => extra?.text(node, (email) => (email === user?.email ? "You" : email), canUpload);
@@ -490,7 +497,11 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
             />
           ) : searching ? (
             <span className="text-muted-foreground">
-              Search results for “{query.trim()}”
+              <span role="status">
+                {search.results?.error && shown.length === 0 ? "Search" : countLabel(shown.length, !!search.results?.next)}
+                {search.results?.query && ` for “${search.results.query}”`}
+              </span>
+              {search.loading && <Loader2 className="ml-2 inline h-3.5 w-3.5 animate-spin" aria-label="Searching" />}
             </span>
           ) : (
             path.map((c, i) => (
@@ -512,10 +523,12 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         </div>
 
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-          <div className="relative w-full sm:w-auto">
+          <div className="relative min-w-0 flex-1 sm:flex-none">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               placeholder="Search files…"
+              aria-label="Search files and folders"
+              maxLength={200}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               className="h-9 w-full pl-8 pr-8 sm:w-44"
@@ -530,6 +543,21 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
               </button>
             )}
           </div>
+          <Button
+            variant={filtersOpen ? "secondary" : "outline"}
+            size="icon"
+            className="h-9 w-9"
+            aria-label="Search filters"
+            title="Search filters"
+            aria-expanded={filtersOpen}
+            onClick={() => {
+              // Closing takes the filters with it: none should apply unseen.
+              if (filtersOpen) setFilters(NO_FILTERS);
+              setShowFilters(!filtersOpen);
+            }}
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+          </Button>
 
           <div className="flex rounded-md border">
             <Button
@@ -564,6 +592,10 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         </div>
       </div>
 
+      {filtersOpen && (
+        <SearchFilterBar filters={filters} onChange={setFilters} accounts={Object.values(accounts)} />
+      )}
+
       {!atRoot && !searching && (
         <FolderAccess key={current.id} folder={current} />
       )}
@@ -577,14 +609,16 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         </p>
       )}
 
-      {error && <p className="text-sm text-destructive">{error}</p>}
+      {(searching ? search.results?.error : error) && (
+        <p role="alert" className="text-sm text-destructive">{searching ? search.results?.error : error}</p>
+      )}
 
       {/* Content */}
       {loadedFolder !== place && !searching ? (
         <LoadingState view={view} />
       ) : shown.length === 0 ? (
         // After a failed load the error says what happened; "empty" would be wrong.
-        error && !searching ? null : (
+        (searching ? search.results?.error || search.results?.next || search.loading : error) ? null : (
           <EmptyState
             place={searching ? "search" : !atRoot ? (readOnly ? "indexed" : "folder") : root}
             canUpload={canAddHere && !searching}
@@ -614,11 +648,12 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
                   <span className="text-xs text-muted-foreground">
                     {node.is_dir ? "Folder" : !isDownloadable(node) && node.size_bytes === 0 ? "—" : formatBytes(node.size_bytes)}
                   </span>
-                  <ItemNote node={node} insideIndex={readOnly && !searching} accounts={accounts} />
+                  <ItemNote node={node} insideIndex={readOnly || searching} accounts={accounts} />
                   {extra && (
                     <span className="line-clamp-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">{extraText(node)}</span>
                   )}
                 </button>
+                {searching && <Location node={node} onOpen={() => leaveFor(node, crumbsTo(node))} className="justify-center" />}
                 <div className="absolute right-1 top-1 opacity-100 sm:opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100">
                   {rowActions(node)}
                 </div>
@@ -652,7 +687,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
                         <span className="[overflow-wrap:anywhere]">
                           {node.name}
                           {markShared && node.shared && <SharedMark />}
-                          <ItemNote node={node} insideIndex={readOnly && !searching} accounts={accounts} block />
+                          <ItemNote node={node} insideIndex={readOnly || searching} accounts={accounts} block />
                           {extra && (
                             <span className="block text-xs font-normal text-muted-foreground md:hidden">{extraText(node)}</span>
                           )}
@@ -662,6 +697,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
                           </span>
                         </span>
                       </button>
+                      {searching && <Location node={node} onOpen={() => leaveFor(node, crumbsTo(node))} className="pl-[26px]" />}
                     </TableCell>
                     {extra && (
                       <TableCell className="hidden text-muted-foreground [overflow-wrap:anywhere] md:table-cell">{extraText(node)}</TableCell>
@@ -681,11 +717,11 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         </div>
       )}
 
-      {hasMore && !searching && loadedFolder === place && (
+      {(searching ? search.results?.next : hasMore && loadedFolder === place) && (
         <div className="flex justify-center">
-          <Button variant="outline" size="sm" onClick={loadMore} disabled={loadingMore}>
-            {loadingMore && <Loader2 className="h-4 w-4 animate-spin" />}
-            Load more
+          <Button variant="outline" size="sm" onClick={searching ? search.more : loadMore} disabled={searching ? search.loading : loadingMore}>
+            {(searching ? search.loading : loadingMore) && <Loader2 className="h-4 w-4 animate-spin" />}
+            {searching && shown.length === 0 ? "Keep looking" : "Load more"}
           </Button>
         </div>
       )}
@@ -736,6 +772,33 @@ const EXTRA_COLUMN: Partial<Record<RootView, {
       + (entries.length > 2 ? ` and ${entries.length - 2} more` : ""),
   },
 };
+
+function countLabel(n: number, more: boolean): string {
+  if (n === 0) return more ? "Nothing found so far" : "No results";
+  return more ? `${n.toLocaleString()}+ results` : n === 1 ? "1 result" : `${n.toLocaleString()} results`;
+}
+
+/** The folders a search result is in, as the path to browse them. */
+function crumbsTo(node: Item): Crumb[] {
+  // Only indexed folders hold indexed items, and nothing else.
+  const discovered = isDiscovered(node);
+  return (node.path ?? []).map((f) => ({ ...f, discovered, accountId: discovered ? node.account_id : undefined }));
+}
+
+/** Location says where a search result is, and opens that folder. */
+function Location({ node, onOpen, className }: { node: Item; onOpen: () => void; className?: string }) {
+  const names = node.path?.length ? node.path.map((f) => f.name) : [node.access === "full" ? "Home" : "Shared with me"];
+  const where = names.join(" / ");
+  return (
+    <button
+      onClick={onOpen}
+      title={`Open ${where}`}
+      className={cn("mt-0.5 flex max-w-full items-start text-left text-xs text-muted-foreground hover:text-foreground hover:underline", className)}
+    >
+      <span className="[overflow-wrap:anywhere]">in {where}</span>
+    </button>
+  );
+}
 
 /** SharedMark sits after the name of an item its owner has shared. */
 function SharedMark() {
@@ -874,7 +937,7 @@ function ItemNote({
 }
 
 const EMPTY: Record<RootView | "search" | "indexed" | "folder", { title: string; text: string }> = {
-  search: { title: "No matching files", text: "Try a different search term." },
+  search: { title: "No matching files", text: "Try fewer words or other filters." },
   indexed: { title: "This folder is empty", text: "This folder is empty in the provider too." },
   folder: { title: "This folder is empty", text: "Nothing here yet." },
   all: { title: "No files yet", text: "Files anyone uploads show up here." },
