@@ -360,6 +360,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.applyVisibility(r, f, shares)
+	s.recordUse(r, f.ID, store.UsedUploaded)
 	writeJSON(w, http.StatusCreated, f)
 }
 
@@ -390,10 +391,11 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 
 	// ?inline=1 serves the file for in-browser preview rather than forcing a
 	// save. The bytes are identical; only Content-Disposition differs.
-	disposition := "attachment"
+	disposition, used := "attachment", store.UsedDownloaded
 	if r.URL.Query().Get("inline") == "1" {
-		disposition = "inline"
+		disposition, used = "inline", store.UsedOpened
 	}
+	s.recordUse(r, id, used)
 	setDownloadHeaders(w)
 	w.Header().Set("Content-Type", f.MimeType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("%s; filename*=UTF-8''%s", disposition, url.PathEscape(f.Name)))

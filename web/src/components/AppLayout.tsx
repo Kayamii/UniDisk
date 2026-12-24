@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router";
-import { Files, HardDrive, Plug, Users, Shield, KeyRound, KeySquare, Moon, Sun, LogOut, Menu, Share2 } from "lucide-react";
+import { Files, HardDrive, Plug, Users, Shield, KeyRound, KeySquare, Moon, Sun, LogOut, Menu, Share2, Clock, Star } from "lucide-react";
 import { cn, releaseNotes } from "@/lib/utils";
 import { seesPool, useAuth } from "@/lib/auth";
 import { api, type Privilege } from "@/lib/api";
@@ -13,6 +13,8 @@ import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/s
 // Each nav item is shown only if the user holds its required privilege.
 const nav: { to: string; label: string; icon: typeof Files; end: boolean; priv: Privilege }[] = [
   { to: "/", label: "Files", icon: Files, end: true, priv: "files.view" },
+  { to: "/recent", label: "Recent", icon: Clock, end: false, priv: "files.view" },
+  { to: "/favorites", label: "Favorites", icon: Star, end: false, priv: "files.view" },
   { to: "/shared", label: "Shared", icon: Share2, end: false, priv: "files.view" },
   { to: "/pool", label: "Storage Pool", icon: HardDrive, end: false, priv: "files.view" },
   { to: "/keys", label: "API Keys", icon: KeySquare, end: false, priv: "files.view" },

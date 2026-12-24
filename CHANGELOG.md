@@ -16,9 +16,15 @@ All notable changes to UniDisk are documented here. The format is based on
   with the menu above the list, and **show only one type of file** in a folder.
   Search results can also be sorted by clicking a title. API: `sort`, `order` and
   `type` on `GET /api/files`.
+- **Recent**: the files you last opened, downloaded or uploaded. Only you see
+  your list. API: `GET /api/files/recent`.
+- **Favorites**: click the star next to a file or folder, also one that is shared
+  with you or indexed, to find it under Favorites. API:
+  `GET /api/files/favorites` and `PUT`/`DELETE /api/files/{id}/favorite`.
 
 ### Changed
 - On phones, the search box has its own line, and a file's size is under its name.
+- The upgrade adds two tables to the database, after a backup.
 
 ## [1.4.0] — 2026-12-24
 

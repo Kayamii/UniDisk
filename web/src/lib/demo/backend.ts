@@ -7,13 +7,14 @@
 //   - OAuth redirects are simulated locally instead of leaving the page
 //   - file bytes live in the tab, not in a cloud account
 
-import { ApiError, type Account, type APIKey, type FileNode, type PresignedURL,
+import { ApiError, type Account, type APIKey, type FileNode, type PresignedURL, type RecentItem,
   type Principal, type Privilege, type ProviderDescriptor, type Role, type Settings,
   type User, type Visibility } from "../api";
 import { canSee, changeShares, directory, fileAccess, grant, listRoot, moveFiles, myUsage, ownsFile,
   requireModifiable, requirePrivilege, requireVisible, requireWritableFolder, sharedByMe, sharedWithMe,
   requirePool, seesPool, usageByUser, view } from "./access";
 import { advanceScans, isDiscoveredNode, latestScans, nextSync, startScan, stopScan } from "./discovery";
+import { favorites, recent, recordUse, setFavorite } from "./personal";
 import { listing, search as searchFiles } from "./search";
 import { DEMO_PASSWORD } from "./credentials";
 import { ALL_PRIVILEGES, DEMO_ADMIN, GB } from "./seed";
@@ -375,6 +376,14 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   if (method === "GET" && path === "/api/files/shared-by-me") return send(page(sharedByMe(currentUser()), params));
   if (method === "GET" && path === "/api/directory") return send(directory(currentUser(), params.get("q") ?? ""));
 
+  if (method === "GET" && path === "/api/files/recent") return send(recent(currentUser(), Number(params.get("limit") ?? 100)));
+  if (method === "GET" && path === "/api/files/favorites") return send(listing(favorites(currentUser()), params));
+  const favoriteId = path.match(/^\/api\/files\/(\d+)\/favorite$/);
+  if (favoriteId && (method === "PUT" || method === "DELETE")) {
+    setFavorite(currentUser(), Number(favoriteId[1]), method === "PUT");
+    return send(undefined);
+  }
+
   const accessId = path.match(/^\/api\/files\/(\d+)\/access$/);
   if (method === "GET" && accessId) return send(fileAccess(currentUser(), Number(accessId[1])));
 
@@ -460,6 +469,8 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     state.files = state.files.filter((f) => !doomed.has(f.id));
     state.presigned = state.presigned.filter((p) => !doomed.has(p.file_id));
     state.shares = state.shares.filter((s) => !doomed.has(s.file_id));
+    state.recent = state.recent.filter((r) => !doomed.has(r.file_id));
+    state.favorites = state.favorites.filter((f) => !doomed.has(f.file_id));
     persist();
     return send(undefined);
   }
@@ -673,7 +684,7 @@ export function demoUpload(
       grant(me, node.id, shares);
       account.used_bytes += total;
       putBlob(node.id, file);
-      persist();
+      recordUse(me, node.id, "uploaded");
       resolve(node);
     };
     requestAnimationFrame(tick);
@@ -686,9 +697,9 @@ export function demoUpload(
  * inlined text, a generated placeholder image, or a short note explaining that
  * the bytes live in a real provider in a real deployment.
  */
-export async function demoBlob(id: number): Promise<{ blob: Blob; type: string }> {
+export async function demoBlob(id: number, used: RecentItem["used"]): Promise<{ blob: Blob; type: string }> {
   requirePrivilege(currentUser(), "files.download");
-  requireVisible(currentUser(), id);
+  if (requireVisible(currentUser(), id).downloadable !== false) recordUse(currentUser(), id, used);
   const uploaded = getBlob(id);
   if (uploaded) return { blob: uploaded, type: uploaded.type || "application/octet-stream" };
 

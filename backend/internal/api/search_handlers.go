@@ -55,10 +55,27 @@ func (s *Server) handleSearchFiles(w http.ResponseWriter, r *http.Request) {
 		failed(err)
 		return
 	}
-	views, err := s.viewScattered(r, files)
+	results, err := s.viewWithPaths(r, files)
 	if err != nil {
 		failed(err)
 		return
+	}
+	if next != nil {
+		cursor, err := s.sealCursor(next)
+		if err != nil {
+			failed(err)
+			return
+		}
+		w.Header().Set(nextCursorHeader, cursor)
+	}
+	writeJSON(w, http.StatusOK, results)
+}
+
+// viewWithPaths describes files from anywhere, and the folders they're in.
+func (s *Server) viewWithPaths(r *http.Request, files []*store.File) ([]searchResult, error) {
+	views, err := s.viewScattered(r, files)
+	if err != nil {
+		return nil, err
 	}
 	results := make([]searchResult, len(views))
 	paths := map[int64][]store.PathFolder{}
@@ -70,22 +87,13 @@ func (s *Server) handleSearchFiles(w http.ResponseWriter, r *http.Request) {
 		path, ok := paths[*v.ParentID]
 		if !ok {
 			if path, err = s.store.FolderPath(r.Context(), s.caller(r), *v.ParentID); err != nil {
-				failed(err)
-				return
+				return nil, err
 			}
 			paths[*v.ParentID] = path
 		}
 		results[i].Path = path
 	}
-	if next != nil {
-		cursor, err := s.sealCursor(next)
-		if err != nil {
-			failed(err)
-			return
-		}
-		w.Header().Set(nextCursorHeader, cursor)
-	}
-	writeJSON(w, http.StatusOK, results)
+	return results, nil
 }
 
 // searchQuery reads the parameters of a search. asked is false when

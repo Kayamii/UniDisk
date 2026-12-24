@@ -39,12 +39,16 @@ var fileRoutes = map[string]bool{
 	"PUT /api/files/{id}":          true,
 	"DELETE /api/files/{id}":       true,
 	"POST /api/presigned":          true,
+	"PUT /api/files/{id}/favorite": true,
 }
 
 // otherRoutes don't reach a file by id or list files; each says why.
 var otherRoutes = map[string]string{
 	"GET /api/files/shared-with-me":      "lists only what is shared with the caller",
 	"GET /api/files/shared-by-me":        "lists only the caller's own trees",
+	"GET /api/files/recent":              "session only; the caller's own list, of what they can still reach",
+	"GET /api/files/favorites":           "session only; the caller's own list, of what they can still reach",
+	"DELETE /api/files/{id}/favorite":    "session only; the caller's own list, whether or not the item exists",
 	"GET /api/directory":                 "share picker: session only, searches of 2+ characters, at most 10 users",
 	"GET /api/health":                    "public, no data",
 	"GET /api/version":                   "any signed-in caller",
@@ -318,6 +322,20 @@ func TestFileAccessMatrix(t *testing.T) {
 				}
 				if rec := e.as(actor, http.MethodPost, "/api/presigned", body, nil); rec.Code != want {
 					t.Errorf("%s public link: %d, want %d", name, rec.Code, want)
+				}
+			}
+
+			// Favorites: session only; whatever is visible.
+			{
+				want := http.StatusNotFound
+				switch {
+				case actor == "adminKey":
+					want = http.StatusForbidden
+				case visible:
+					want = http.StatusNoContent
+				}
+				if rec := e.as(actor, http.MethodPut, "/api/files/"+itoa(id)+"/favorite", nil, nil); rec.Code != want {
+					t.Errorf("%s favorite: %d, want %d", name, rec.Code, want)
 				}
 			}
 

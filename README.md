@@ -58,7 +58,7 @@ without caring where each file physically lives.
 - **Stream-through transfers** — bytes stream user ⇄ server ⇄ provider with no
   disk buffering, with live upload speed and download progress.
 - **File manager** — folders, drag-and-drop upload, search, grid/list views,
-  move, rename, delete, and in-app **preview** (images, PDF, video, audio, text/code).
+  move, rename, delete, recent files, favorites, and in-app **preview** (images, PDF, video, audio, text/code).
 - **Indexes what's already there** — scan a connected account and the files it
   already holds appear in the file manager, read-only, next to your uploads.
   Nothing is downloaded, moved or changed in the provider.
@@ -322,6 +322,16 @@ their own order, newest share first.
 The menu next to it shows only one type of file, in the folder you're in. To find
 a type in every folder, use the [search filters](#search).
 
+### Recent files and favorites
+**Recent** lists the last files you opened, downloaded or uploaded in the browser,
+up to 100. Only you see it: UniDisk doesn't show it to anyone else, admins included.
+
+Click the star next to a file or folder, or choose **Add to favorites** in its
+menu, to find it under **Favorites**, up to 500. That also works for things
+shared with you and for indexed files. Moving or renaming an item keeps it there.
+If it's no longer shared with you, it disappears from both lists. It's back when
+it's shared again, unless your favorites were full meanwhile.
+
 ### Moving files and folders
 Choose **Move to…** in an item's menu, or drag it onto a folder or onto the path
 above the list. To move several at once, tick their checkboxes, or click them
@@ -461,6 +471,9 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `PUT` | `/api/files/access` | Add/remove entries on up to 1000 items: `{"ids":[..],"add":[..],"remove":[..]}` (at most 100 of each) |
 | `GET` | `/api/files/shared-with-me` | Items shared with you, each shared folder once (`?limit=&offset=`, 200 by default) |
 | `GET` | `/api/files/shared-by-me` | Your items that are shared, with their entries (paged the same way) |
+| `GET` | `/api/files/recent` | The files you last opened, downloaded or uploaded (`?limit=`, 100 by default, at most 200), each with `used`, `used_at` and the folders it's in; signed-in sessions only, and what API keys do isn't listed |
+| `GET` | `/api/files/favorites` | Your favorites, with the folders they're in (`&type=&sort=&order=` as for a folder); signed-in sessions only |
+| `PUT` / `DELETE` | `/api/files/{id}/favorite` | Add an item to your favorites / remove it; signed-in sessions only. Listings mark favorites with `favorite` |
 | `GET` | `/api/directory?q=<email>` | Users (searches of 2+ characters, at most 10) and roles to share with; signed-in sessions only, not API keys |
 | `POST` | `/api/presigned` | Create a public share link |
 | `GET` | `/api/presigned?file_id=<id>` | A file's public links: all of them for its owner (`working` is false while whoever made one can't open the file), otherwise your own. Without `file_id`, all links you made |

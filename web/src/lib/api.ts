@@ -81,6 +81,8 @@ export interface FileNode {
   shared?: boolean;
   /** Owner's email, where everyone's items are listed. */
   owner?: string;
+  /** One of the signed-in user's favorites. */
+  favorite?: boolean;
 }
 
 /** A folder on the way to a search result. */
@@ -94,6 +96,12 @@ export interface PathFolder {
 /** A found item, with the folders it's in from the first one the user can open. */
 export interface SearchResult extends FileNode {
   path: PathFolder[];
+}
+
+/** A file the signed-in user used lately, and how. */
+export interface RecentItem extends SearchResult {
+  used: "opened" | "downloaded" | "uploaded";
+  used_at: string;
 }
 
 /** view: open and download; edit: also change what's inside; full: owner or admin. */
@@ -422,6 +430,10 @@ export const api = {
       (res) => { next = res.headers.get("X-Next-Cursor") ?? undefined; });
     return { items, next };
   },
+  recentFiles: () => request<RecentItem[]>("GET", "/api/files/recent"),
+  favorites: (listing: Record<string, string>) =>
+    request<SearchResult[]>("GET", `/api/files/favorites?${new URLSearchParams(listing)}`),
+  setFavorite: (id: number, on: boolean) => request<void>(on ? "PUT" : "DELETE", `/api/files/${id}/favorite`),
   createFolder: (name: string, parentId: number | null, visibility?: Visibility) =>
     request<FileNode>("POST", "/api/files/folder", {
       name, parent_id: parentId,
@@ -550,7 +562,7 @@ export const api = {
    */
   async previewBlob(id: number): Promise<{ url: string; type: string }> {
     if (isDemo) {
-      const { blob, type } = await (await demo()).demoBlob(id);
+      const { blob, type } = await (await demo()).demoBlob(id, "opened");
       return { url: URL.createObjectURL(blob), type };
     }
 
@@ -578,7 +590,7 @@ export const api = {
     onProgress?: (p: { loaded: number; total: number }) => void
   ): Promise<void> {
     if (isDemo) {
-      const { blob } = await (await demo()).demoBlob(id);
+      const { blob } = await (await demo()).demoBlob(id, "downloaded");
       onProgress?.({ loaded: blob.size, total: blob.size });
       saveBlob(blob, name);
       return;

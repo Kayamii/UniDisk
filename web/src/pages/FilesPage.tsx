@@ -2,15 +2,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import {
   Upload, FolderPlus, MoreVertical, Download, Pencil, Trash2, ChevronRight,
-  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users, Lock, SlidersHorizontal, FolderInput, ArrowDown, ArrowUp,
+  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users, Lock, SlidersHorizontal, FolderInput, ArrowDown, ArrowUp, Clock, Star,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
   api, ApiError, isDiscovered, isDownloadable,
-  type AccountRef, type FileAccess, type FileNode, type Page, type SearchResult, type SharedItem, type Visibility,
+  type AccountRef, type FileAccess, type FileNode, type Page, type RecentItem, type SharedItem, type Visibility,
 } from "@/lib/api";
 import { formatAgo, providerTitle } from "@/lib/providers";
 import { useAuth } from "@/lib/auth";
+import { useFavorites } from "@/lib/favorites";
 import { useUploads } from "@/lib/uploads";
 import {
   COLUMN_SORTS, hasFilters, isAscending, listingParams, NO_FILTERS, savedSort,
@@ -44,10 +45,12 @@ import {
 interface OpenFolder {
   open: Crumb[];
 }
-/** A listed item; the sharing fields come with the shared lists. */
-type Item = FileNode & Partial<SharedItem> & Partial<Pick<SearchResult, "path">>;
+/** A listed item; the sharing fields come with the shared lists, the folders it's in with items from everywhere. */
+type Item = FileNode & Partial<SharedItem> & Partial<Pick<RecentItem, "path" | "used" | "used_at">>;
 /** What the top level shows. */
-type RootView = "mine" | "all" | "with-me" | "by-me";
+type RootView = "mine" | "all" | "with-me" | "by-me" | "recent" | "favorites";
+type Scope = "mine" | "shared" | "recent" | "favorites";
+const TITLE: Record<Scope, string> = { mine: "Home", shared: "Shared with me", recent: "Recent", favorites: "Favorites" };
 type ViewMode = "list" | "grid";
 
 // Folders are fetched in pages so an indexed provider folder with tens of
@@ -62,14 +65,16 @@ const isFileDrag = (e: { dataTransfer: DataTransfer | null }) => !!e.dataTransfe
 function fetchItems(folder: number | null, root: RootView, page: Page, listing: Record<string, string>): Promise<Item[]> {
   if (folder == null && root === "with-me") return api.sharedWithMe(page);
   if (folder == null && root === "by-me") return api.sharedByMe(page);
+  if (folder == null && root === "recent") return api.recentFiles();
+  if (folder == null && root === "favorites") return api.favorites(listing);
   return api.files(folder, page, root === "mine", listing);
 }
 
 /**
  * FilesPage browses the user's own files, or (scope "shared") what others
- * share with them and what they share.
+ * share with them and what they share, or their recent files or favorites.
  */
-export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
+export function FilesPage({ scope }: { scope: Scope }) {
   const { can, user } = useAuth();
   const confirm = useConfirm();
   const prompt = usePrompt();
@@ -79,11 +84,12 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   // Set when coming from a search result: the folders down to the one to open.
   const opened = arrival !== null && typeof arrival === "object" ? arrival.open : null;
   const [path, setPath] = useState<Crumb[]>(
-    [{ id: null, name: scope === "mine" ? "Home" : "Shared with me" }, ...(opened ?? [])]);
+    [{ id: null, name: TITLE[scope] }, ...(opened ?? [])]);
   const seesAll = can("files.all");
   const navigate = useNavigate();
   const [root, setRoot] = useState<RootView>(() =>
-    scope === "shared" ? (showSharedByMe ? "by-me" : "with-me")
+    scope === "recent" || scope === "favorites" ? scope
+      : scope === "shared" ? (showSharedByMe ? "by-me" : "with-me")
       : seesAll && opened ? "all"
       : seesAll && localStorage.getItem("unidisk_root") !== "mine" ? "all" : "mine");
   const [items, setItems] = useState<Item[]>([]);
@@ -162,7 +168,8 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         setItems(page);
         setError(null);
         done();
-        setHasMore(page.length === limit);
+        // Recent files and favorites come as a whole.
+        setHasMore(page.length === limit && folder !== "recent" && folder !== "favorites");
       })
       .catch((e) => {
         if (outdated()) return;
@@ -221,6 +228,10 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     search.again();
   }
 
+  // An item removed from the favorites stays listed until the next refresh, so
+  // a wrong click can be undone.
+  const { isFavorite, toggle: toggleFavorite } = useFavorites(refresh);
+
   // Uploads run above this page (see UploadsProvider); show what they added.
   const { finished, upload } = useUploads();
   const seenFinished = useRef(finished);
@@ -248,7 +259,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   }
 
   /**
-   * Leaves the search for a folder: on Files for what the user owns or manages,
+   * Leaves a list of items from everywhere for a folder: on Files for what the user owns or manages,
    * otherwise under Shared with me. Arriving there starts the page afresh.
    */
   function leaveFor(node: Item, open: Crumb[]) {
@@ -268,10 +279,10 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     };
   }
   /** The folders down to a listed one, itself included. */
-  const trailTo = (node: Item) => [...(searching ? crumbsTo(node) : path.slice(1)), crumbFor(node)];
+  const trailTo = (node: Item) => [...(scattered ? crumbsTo(node) : path.slice(1)), crumbFor(node)];
 
   function openFolder(node: Item) {
-    if (searching) leaveFor(node, trailTo(node));
+    if (scattered) leaveFor(node, trailTo(node));
     else setPath([...path, crumbFor(node)]);
   }
   function goTo(index: number) {
@@ -344,6 +355,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         delete next[node.id];
         return next;
       });
+      if (root === "recent") load(); // it's the latest now
     }
   }
 
@@ -475,6 +487,8 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   // Indexed provider content mirrors the provider and can't be changed here.
   const readOnly = !!current.discovered;
   const searching = search.results !== null;
+  // Items from everywhere: each says which folder it's in.
+  const scattered = searching || root === "recent" || root === "favorites";
   const canAddHere = canUpload && !readOnly
     && (atRoot ? scope === "mine" : current.access === "edit" || current.access === "full");
   // Search results come from everywhere: there is no "here" to drop into.
@@ -486,10 +500,11 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   const extraText = (node: Item) => extra?.text(node, (email) => (email === user?.email ? "You" : email), canUpload);
   // In the shared lists and inside a shared folder everything is shared,
   // which the page already says: marking every row would only be noise.
-  const markShared = searching || (atRoot ? scope === "mine" : !current.shared);
+  const markShared = scattered || (atRoot ? scope === "mine" : !current.shared);
   shownCount.current = items.length;
-  // What's shared is listed by when it was shared.
-  const sortable = searching || root === "mine" || root === "all" || !atRoot;
+  // What's shared is listed by when it was shared, recent files by when they were used.
+  const sortable = searching || !atRoot || root === "mine" || root === "all" || root === "favorites";
+  const byUse = root === "recent" && !searching;
   const order: FolderSort = searching ? filters.sort : sort;
   const nothingToSort = !pending && !error && items.length === 0 && type === "any";
   const movable = (node: Item) => canUpload && !!node.can_modify;
@@ -535,9 +550,6 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     const fetchable = canDownload && isDownloadable(node);
     const mutable = !!node.can_modify;
     const shareable = canUpload && node.access === "full";
-    if (!dl && !fetchable && !shareable && !(mutable && (canUpload || canDelete))) {
-      return null; // nothing this user can do with it
-    }
     if (dl) {
       return (
         <div className="flex items-center justify-end gap-1.5 text-xs text-muted-foreground">
@@ -572,6 +584,10 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
               {shareable ? "Share" : "Public link"}
             </DropdownMenuItem>
           )}
+          <DropdownMenuItem onSelect={() => toggleFavorite(node)}>
+            <Star className={cn("h-4 w-4", isFavorite(node) && STARRED)} />
+            {isFavorite(node) ? "Remove from favorites" : "Add to favorites"}
+          </DropdownMenuItem>
           {mutable && canUpload && (
             <DropdownMenuItem onSelect={() => rename(node)}>
               <Pencil className="h-4 w-4" />
@@ -586,7 +602,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
           )}
           {mutable && canDelete && (
             <>
-              {(fetchable || shareable) && <DropdownMenuSeparator />}
+              <DropdownMenuSeparator />
               <DropdownMenuItem
                 className="text-destructive focus:text-destructive"
                 onSelect={() => remove(node)}
@@ -600,6 +616,24 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
       </DropdownMenu>
     );
   };
+
+  // On phones the menu has it, and the star shows on favorites only. A tile has
+  // no room for a button there: see FavoriteMark.
+  const star = (node: Item, tile = false) => (
+    <button
+      type="button"
+      aria-pressed={isFavorite(node)}
+      aria-label={`Favorite ${node.name}`}
+      title={isFavorite(node) ? "Remove from favorites" : "Add to favorites"}
+      onClick={() => toggleFavorite(node)}
+      className={cn(
+        "h-10 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:h-7 sm:w-7",
+        isFavorite(node) ? (tile ? "hidden sm:inline-flex" : "inline-flex") : cn("hidden sm:inline-flex", REVEAL),
+      )}
+    >
+      <Star className={cn("h-4 w-4", isFavorite(node) && STARRED)} />
+    </button>
+  );
 
   return (
     <div
@@ -629,7 +663,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
               onChange={changeRoot}
               options={[{ value: "with-me", label: "Shared with me" }, { value: "by-me", label: "Shared by me" }]}
             />
-          ) : !searching && atRoot && seesAll ? (
+          ) : !searching && atRoot && scope === "mine" && seesAll ? (
             <Segmented
               label="Whose files"
               value={root}
@@ -761,6 +795,13 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         </div>
       )}
 
+      {byUse && items.length > 0 && (
+        <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+          <Lock className="mt-px h-3.5 w-3.5 shrink-0" />
+          The files you last opened, downloaded or uploaded. Only you see this list.
+        </p>
+      )}
+
       {(searching ? search.results?.error : !pending && error) && (
         <p role="alert" className="text-sm text-destructive">{searching ? search.results?.error : error}</p>
       )}
@@ -774,7 +815,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         : !searching && type !== "any" ? (
           <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed px-4 py-16 text-center">
             <div>
-              <p className="text-sm font-medium">No {TYPES.find(([t]) => t === type)?.[1].toLowerCase()} in this folder</p>
+              <p className="text-sm font-medium">No {TYPES.find(([t]) => t === type)?.[1].toLowerCase()} {root === "favorites" ? "among your favorites" : "in this folder"}</p>
               <p className="text-sm text-muted-foreground">To look in every folder, use the search filters.</p>
             </div>
             <Button size="sm" variant="outline" onClick={() => setOnlyType(null)}>Show everything</Button>
@@ -811,18 +852,23 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
                   <span className="line-clamp-2 break-all text-sm font-medium">
                     {node.name}
                     {markShared && node.shared && <SharedMark />}
+                    {isFavorite(node) && <FavoriteMark />}
                   </span>
                   <span className="text-xs text-muted-foreground">
                     {node.is_dir ? "Folder" : !isDownloadable(node) && node.size_bytes === 0 ? "—" : formatBytes(node.size_bytes)}
                   </span>
-                  <ItemNote node={node} insideIndex={readOnly || searching} accounts={accounts} />
+                  {byUse && <span className="text-xs text-muted-foreground"><LastUse node={node} today={today} /></span>}
+                  <ItemNote node={node} insideIndex={readOnly || scattered} accounts={accounts} />
                   {extra && (
                     <span className="line-clamp-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">{extraText(node)}</span>
                   )}
                 </button>
-                {searching && <Location node={node} onOpen={() => leaveFor(node, crumbsTo(node))} className="justify-center" />}
-                <div className="absolute right-1 top-1 opacity-100 sm:opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100">
-                  {rowActions(node)}
+                {scattered && <Location node={node} onOpen={() => leaveFor(node, crumbsTo(node))} className="justify-center" />}
+                <div className="absolute right-1 top-1 flex items-center">
+                  {star(node, true)}
+                  <div className="opacity-100 sm:opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100">
+                    {rowActions(node)}
+                  </div>
                 </div>
               </div>
             );
@@ -848,8 +894,9 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
                 <SortHead column="name" title="Name" order={order} onOrder={sortBy} />
                 {extra && <TableHead className="hidden w-56 md:table-cell">{extra.title}</TableHead>}
                 <SortHead column="size" title="Size" order={order} onOrder={sortBy} className="hidden w-32 sm:table-cell" />
-                <SortHead column="modified" title="Modified" order={order} onOrder={sortBy} className="hidden w-44 sm:table-cell" />
-                <TableHead className="w-12" />
+                {byUse ? <TableHead className="hidden w-60 sm:table-cell">Last used</TableHead>
+                  : <SortHead column="modified" title="Modified" order={order} onOrder={sortBy} className="hidden w-44 sm:table-cell" />}
+                <TableHead className="w-12 sm:w-24" />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -873,18 +920,19 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
                         <span className="[overflow-wrap:anywhere]">
                           {node.name}
                           {markShared && node.shared && <SharedMark />}
-                          <ItemNote node={node} insideIndex={readOnly || searching} accounts={accounts} block />
+                          <ItemNote node={node} insideIndex={readOnly || scattered} accounts={accounts} block />
                           {extra && (
                             <span className="block text-xs font-normal text-muted-foreground md:hidden">{extraText(node)}</span>
                           )}
                           {/* The Size and Modified columns are hidden on phones. */}
                           <span className="block text-xs font-normal text-muted-foreground sm:hidden">
                             {sizeOf(node) && `${sizeOf(node)} · `}
-                            <Modified iso={node.provider_modified_at ?? node.updated_at} today={today} />
+                            {byUse ? <LastUse node={node} today={today} />
+                              : <Modified iso={node.provider_modified_at ?? node.updated_at} today={today} />}
                           </span>
                         </span>
                       </button>
-                      {searching && <Location node={node} onOpen={() => leaveFor(node, crumbsTo(node))} className="pl-[26px]" />}
+                      {scattered && <Location node={node} onOpen={() => leaveFor(node, crumbsTo(node))} className="pl-[26px]" />}
                     </TableCell>
                     {extra && (
                       <TableCell className="hidden text-muted-foreground [overflow-wrap:anywhere] md:table-cell">{extraText(node)}</TableCell>
@@ -893,9 +941,15 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
                       {sizeOf(node) ?? "—"}
                     </TableCell>
                     <TableCell className="hidden tabular-nums text-muted-foreground sm:table-cell">
-                      <Modified iso={node.provider_modified_at ?? node.updated_at} today={today} />
+                      {byUse ? <LastUse node={node} today={today} />
+                        : <Modified iso={node.provider_modified_at ?? node.updated_at} today={today} />}
                     </TableCell>
-                    <TableCell>{rowActions(node)}</TableCell>
+                    <TableCell>
+                      <div className="flex items-center justify-end">
+                        {star(node)}
+                        {rowActions(node)}
+                      </div>
+                    </TableCell>
                   </TableRow>
                 );
               })}
@@ -931,7 +985,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
       {toMove && (
         <MoveDialog
           items={toMove}
-          from={searching ? null : path.slice(1)}
+          from={scattered ? null : path.slice(1)}
           onMove={async (to) => {
             await move(toMove, to);
             setToMove(null);
@@ -963,7 +1017,11 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
       <PreviewDialog
         file={previewFile}
         open={previewFile !== null}
-        onOpenChange={(o) => { if (!o) setPreviewFile(null); }}
+        onOpenChange={(o) => {
+          if (o) return;
+          setPreviewFile(null);
+          if (root === "recent") load(); // it's the latest now
+        }}
       />
     </div>
   );
@@ -975,6 +1033,8 @@ const CHECKBOX = "h-4 w-4 cursor-pointer align-middle accent-[hsl(var(--brand))]
 
 // With a mouse, checkboxes appear on hover until something is selected.
 const REVEAL = "[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100";
+
+const STARRED = "fill-current text-amber-500 [.light_&]:text-amber-600";
 
 const EXTRA_COLUMN: Partial<Record<RootView, {
   title: string;
@@ -1037,7 +1097,7 @@ function crumbsTo(node: Item): Crumb[] {
   return (node.path ?? []).map((f) => ({ ...f, discovered, accountId: discovered ? node.account_id : undefined }));
 }
 
-/** Location says where a search result is, and opens that folder. */
+/** Location says where an item from anywhere is, and opens that folder. */
 function Location({ node, onOpen, className }: { node: Item; onOpen: () => void; className?: string }) {
   const names = node.path?.length ? node.path.map((f) => f.name) : [node.access === "full" ? "Home" : "Shared with me"];
   const where = names.join(" / ");
@@ -1058,6 +1118,16 @@ function SharedMark() {
     <span title="Shared" className="ml-1.5 inline-block align-[-2px] text-muted-foreground">
       <Users className="h-3.5 w-3.5" aria-hidden />
       <span className="sr-only">Shared</span>
+    </span>
+  );
+}
+
+/** FavoriteMark stands for the star button on a phone's tiles. */
+function FavoriteMark() {
+  return (
+    <span title="Favorite" className="ml-1.5 inline-block align-[-2px] sm:hidden">
+      <Star className={cn("h-3.5 w-3.5", STARRED)} aria-hidden />
+      <span className="sr-only">Favorite</span>
     </span>
   );
 }
@@ -1142,6 +1212,14 @@ function Modified({ iso, today }: { iso: string; today: string }) {
   );
 }
 
+const USED = { opened: "Opened", downloaded: "Downloaded", uploaded: "Uploaded" };
+
+/** What the user last did with a recent file, and when. */
+function LastUse({ node, today }: { node: Item; today: string }) {
+  if (!node.used || !node.used_at) return null;
+  return <>{USED[node.used]} · <Modified iso={node.used_at} today={today} /></>;
+}
+
 function LoadingState({ view }: { view: ViewMode }) {
   if (view === "grid") {
     return (
@@ -1196,12 +1274,15 @@ const EMPTY: Record<RootView | "search" | "indexed" | "folder", { title: string;
   mine: { title: "You have no files yet", text: "Files others share with you are in Shared with me." },
   "with-me": { title: "Nothing shared with you yet", text: "When someone shares a file or folder with you, it shows up here." },
   "by-me": { title: "You’re not sharing anything", text: "Open a file’s menu and choose Share to let others see it." },
+  recent: { title: "Nothing here yet", text: "Files you open, download or upload show up here. Only you see this list." },
+  favorites: { title: "No favorites yet", text: "Choose Add to favorites in an item’s menu to find it here." },
 };
 
 function EmptyState({
   place, canUpload, canShare, onUpload,
 }: { place: keyof typeof EMPTY; canUpload: boolean; canShare: boolean; onUpload: () => void }) {
-  const Icon = place === "search" ? Search : place === "with-me" || place === "by-me" ? Users : FolderOpen;
+  const Icon = place === "search" ? Search : place === "with-me" || place === "by-me" ? Users
+    : place === "recent" ? Clock : place === "favorites" ? Star : FolderOpen;
   return (
     <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed px-4 py-16 text-center">
       <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted">
