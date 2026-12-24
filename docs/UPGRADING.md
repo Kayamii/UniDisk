@@ -1,5 +1,42 @@
 # Upgrading UniDisk
 
+## From 1.3.1 to 1.4.0
+
+1.4.0 changes the database schema. Back up `/data` first (the automatic copy
+doesn't include `unidisk.key`) and make sure there's room for one more copy of
+`unidisk.db`. Then replace the image and restart: the first start copies the
+database to `/data/unidisk.db.pre-v6-<timestamp>.bak` and migrates it, which
+takes seconds even with a million files. The database grows by about 70 MB per
+million files. Upgrading straight from an older version works the same way, but
+read its sections below too.
+
+**Nothing is scanned by itself until you turn it on.** Set **Auto-rescan** for
+an account under **Providers**. Each scan lists the whole account, so choose a
+longer interval for very large ones, or for providers that limit requests.
+
+**What a rescan finds is visible to whoever the account's folder is shared
+with**, as before. With Auto-rescan that happens without anyone starting it.
+
+**Search works a little differently.** It looks for every word, in any order,
+where it used to look for the exact phrase, and also finds folders. The newest
+come first, going by the provider's date for indexed files. For API clients of
+`GET /api/files/search`:
+
+- Without the new parameters, only files are returned, at most 100, as before.
+  Further results are available through the `X-Next-Cursor` header.
+- A page can hold fewer results than asked for and still have more after it.
+- More than 200 characters in `q` answers 400.
+
+**If you build the image yourself**, it calls itself `dev`. To have it show the
+version, build with `UNIDISK_VERSION=$(git describe --tags) docker compose up -d
+--build`.
+
+**To go back to 1.3.1**, stop UniDisk, delete `unidisk.db`, `unidisk.db-wal` and
+`unidisk.db-shm` if they exist, rename the `.pre-v6-` copy to `unidisk.db`, and
+start 1.3.1. It refuses to open the migrated database. Whatever changed in
+UniDisk after the upgrade is lost; files uploaded since then are still at the
+provider, and a scan finds them.
+
 ## From 1.3.0 to 1.3.1
 
 No schema change: replace the image and restart. You can roll back to 1.3.0

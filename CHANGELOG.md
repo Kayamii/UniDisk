@@ -6,6 +6,15 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-24
+
+UniDisk keeps its index of your accounts up to date by itself, if you want it
+to, and search finds files and folders across all of them, with filters. The
+upgrade migrates the database, after a backup, and can only be undone by
+restoring that backup. Read
+[Upgrading](https://github.com/Kayamii/UniDisk/blob/v1.4.0/docs/UPGRADING.md#from-131-to-140)
+first.
+
 ### Added
 - **Auto-rescan**: each account can be indexed again by itself every hour, 6
   hours, day or week. It's off until you turn it on under Providers, or with
@@ -323,7 +332,8 @@ First stable release. 🎉
 - Single container (Go API + React SPA + SQLite). Multi-arch images
   (`linux/amd64`, `linux/arm64`) on GHCR and Docker Hub.
 
-[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.4.0
 [1.3.1]: https://github.com/Kayamii/UniDisk/releases/tag/v1.3.1
 [1.3.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.3.0
 [1.2.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.2.0
