@@ -172,8 +172,10 @@ newest first, and 0.1 to 0.2 s for one that has to go through all of them. The
 index takes about 70 MB per million files.
 
 What a caller without `files.all` may see is decided by the same check as
-everywhere else, on up to 2,000 matches per request. The cursor then continues
-from there. It can stand at an item the caller can't see, so it's encrypted.
+everywhere else, on up to 2,000 matches per request. There is a next page only
+if it has something the caller can see, so that it doesn't tell of private items,
+or if those 2,000 were used up before knowing. In that case the cursor stands at
+an item the caller may not see, so cursors are encrypted.
 A result's folders are listed from the first one the caller can open.
 
 ## Access control

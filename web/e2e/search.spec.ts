@@ -67,10 +67,56 @@ test("filters narrow a search, and work without a name", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Everyone’s files" })).toBeVisible();
 });
 
+test("a filter never applies unseen", async ({ page }) => {
+  await signIn(page);
+  await box(page).fill("img"); // the filters show up by themselves
+  await choose(page, "Type", "Images");
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await expect(filters(page).getByRole("combobox", { name: "Type" })).toContainText("Images");
+  await expect(page.getByText(/^\d+ results$/)).toBeVisible();
+  await page.getByRole("button", { name: "Search filters" }).click(); // closing it drops them
+  await expect(filters(page)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Everyone’s files" })).toBeVisible();
+});
+
+test("going to a result's place shows the list it's in", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("button", { name: "My files" }).click();
+  await page.getByRole("link", { name: "Shared" }).click();
+  await box(page).fill("personal");
+  await page.getByRole("button", { name: "in Home", exact: true }).first().click();
+  await expect(page).toHaveURL(/#\/$/);
+  await expect(page.getByRole("button", { name: /^Google Drive · personal/ })).toBeVisible(); // nobody's: not in My files
+});
+
 test("someone else's private folders stay out of it", async ({ page }) => {
   await signIn(page, "maya@unidisk.local");
   await box(page).fill("trip-plan");
   await expect(rows(page)).toHaveCount(1);
+
+  // Only a folder inside a private one is shared with her: she finds what's in
+  // it, under that folder's name, and not what's next to it or above.
+  await page.evaluate(() => {
+    const key = "unidisk_demo_state_v3";
+    const s = JSON.parse(localStorage.getItem(key)!);
+    const at = new Date().toISOString();
+    const item = (id: number, parent_id: number | null, name: string, is_dir: boolean) => ({
+      id, parent_id, name, is_dir, size_bytes: 1, mime_type: is_dir ? "inode/directory" : "text/plain", created_at: at, updated_at: at, owner_id: 1,
+    });
+    s.files.push(item(9001, null, "Secret parent", true), item(9002, 9001, "Open folder", true),
+      item(9003, 9002, "zebra open.txt", false), item(9004, 9001, "zebra hidden.txt", false));
+    s.shares.push({ file_id: 9002, kind: "user", id: 2, permission: "view", by: "admin@unidisk.local", at });
+    localStorage.setItem(key, JSON.stringify(s));
+  });
+  await page.reload();
+  await box(page).fill("zebra");
+  await expect(rows(page)).toHaveCount(1);
+  await expect(page.getByText("Secret parent")).toHaveCount(0);
+  await page.getByRole("button", { name: "in Open folder", exact: true }).click();
+  await expect(page).toHaveURL(/#\/shared$/);
+  await expect(page.getByRole("button", { name: "Shared with me" }).last()).toBeVisible();
+  await expect(page.getByRole("button", { name: "zebra open.txt", exact: true })).toBeVisible();
+  await box(page).fill("trip-plan");
   // She doesn't manage accounts: places are providers, not account names.
   await filters(page).getByRole("combobox", { name: "Where" }).click();
   await expect(page.getByRole("option", { name: "Google Drive", exact: true })).toBeVisible();

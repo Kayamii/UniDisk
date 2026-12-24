@@ -80,14 +80,14 @@ func ValidSearch(kind, sort string) bool {
 type SearchCursor struct {
 	Sort      string `json:"s"`
 	Ascending bool   `json:"a"`
-	Text      string `json:"t,omitempty"` // the name, sorting by name
+	Text      []byte `json:"t,omitempty"` // the name, sorting by name; not always valid UTF-8, so not a string
 	Number    int64  `json:"n,omitempty"` // otherwise the time or size
 	ID        int64  `json:"i"`
 }
 
 func (c *SearchCursor) key() any {
 	if c.Sort == SortName {
-		return c.Text
+		return string(c.Text)
 	}
 	return c.Number
 }
@@ -112,11 +112,18 @@ func (s *Store) Search(ctx context.Context, c Caller, q SearchQuery) ([]*File, *
 	if err != nil {
 		return nil, nil, err
 	}
+	// The caller must not learn of matches they can't see. So there's a next
+	// page only if another item they can see was found for it, or if the limit
+	// on checks was reached before knowing.
 	var ids []int64
-	checked := 0
-	for ; checked < len(found) && len(ids) < q.Limit; checked++ {
+	var next *SearchCursor
+	if len(found) == fetch {
+		next = &found[fetch-1]
+	}
+	last := 0 // of the ids
+	for i := range found {
 		if !c.All {
-			level, err := s.Access(ctx, c, found[checked].ID)
+			level, err := s.Access(ctx, c, found[i].ID)
 			if err != nil && !errors.Is(err, ErrNotFound) { // deleted meanwhile
 				return nil, nil, err
 			}
@@ -124,11 +131,11 @@ func (s *Store) Search(ctx context.Context, c Caller, q SearchQuery) ([]*File, *
 				continue
 			}
 		}
-		ids = append(ids, found[checked].ID)
-	}
-	var next *SearchCursor
-	if checked > 0 && (checked < len(found) || len(found) == fetch) {
-		next = &found[checked-1]
+		if len(ids) == q.Limit {
+			next = &found[last]
+			break
+		}
+		ids, last = append(ids, found[i].ID), i
 	}
 	if len(ids) == 0 {
 		return nil, next, nil

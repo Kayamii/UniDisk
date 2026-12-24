@@ -71,6 +71,10 @@ func TestSearchCursor(t *testing.T) {
 	if first != "Shared/inside.txt private.txt" || next == "" {
 		t.Fatalf("first page %q, cursor %q", first, next)
 	}
+	// Nothing more for the stranger, though others' items match.
+	if got, next := e.search("stranger", "q=i&sort=name&order=desc&limit=1"); got != "public.txt" || next != "" {
+		t.Errorf("stranger: %q, cursor %q; want no next page", got, next)
+	}
 	// It can be at an item the caller can't see: they can't read it.
 	if raw, _ := base64.RawURLEncoding.DecodeString(next); strings.Contains(string(raw), "private") {
 		t.Errorf("the cursor shows a name: %s", raw)
@@ -78,6 +82,27 @@ func TestSearchCursor(t *testing.T) {
 	rest, end := e.search("owner", "q=i&sort=name&limit=2&cursor="+url.QueryEscape(next))
 	if rest != "public.txt" || end != "" {
 		t.Errorf("second page %q, cursor %q", rest, end)
+	}
+	// Names that aren't valid UTF-8 aren't repeated or skipped.
+	for _, name := range []string{"zz%FF.txt", "zz%F0%9F%98%80.txt", "zz1.txt"} {
+		if rec := e.as("owner", http.MethodPost, "/api/files/upload", []byte("x"), map[string]string{"X-Filename": name}); rec.Code != http.StatusCreated {
+			t.Fatalf("upload %s: %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	for _, order := range []string{"asc", "desc"} {
+		n, cursor := 0, ""
+		for {
+			var got string
+			if got, cursor = e.search("owner", "q=zz&sort=name&limit=1&order="+order+"&cursor="+cursor); got != "" {
+				n++
+			}
+			if cursor == "" || n > 3 {
+				break
+			}
+		}
+		if n != 3 {
+			t.Errorf("%s: %d results one by one, want 3", order, n)
+		}
 	}
 	if rec := e.as("owner", http.MethodGet, "/api/files/search?q=i&sort=size&cursor="+next, nil, nil); rec.Code != http.StatusBadRequest {
 		t.Errorf("cursor of another order: %d, want 400", rec.Code)

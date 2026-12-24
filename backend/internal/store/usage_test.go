@@ -20,13 +20,15 @@ func TestFileType(t *testing.T) {
 		"text/plain; charset=utf-8": "document",
 		"application/pdf":           "document",
 		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "document",
-		"application/json":         "document",
-		"application/epub+zip":     "document",
-		"application/zip":          "archive",
-		"application/gzip":         "archive",
-		"application/x-tar":        "archive",
-		"application/octet-stream": "other",
-		"":                         "other",
+		"application/json":                     "document",
+		"application/epub+zip":                 "document",
+		"application/zip":                      "archive",
+		"application/gzip":                     "archive",
+		"application/x-tar":                    "archive",
+		"application/octet-stream":             "other",
+		"application/octet-stream; name=a.zip": "other",
+		"application/pdf; note=x/zip":          "document",
+		"":                                     "other",
 	} {
 		if got := fileType(mime); got != want {
 			t.Errorf("fileType(%q) = %s, want %s", mime, got, want)

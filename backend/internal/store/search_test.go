@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -125,6 +126,7 @@ func TestSearchPages(t *testing.T) {
 			}{{"admin", all, total}, {"bob", f.bob, bobs}} {
 				q := SearchQuery{Name: "txt", Sort: sort, Ascending: asc, Limit: 200}
 				seen, pages := map[int64]bool{}, 0
+				var before *File
 				for {
 					files, next, err := f.st.Search(context.Background(), who.caller, q)
 					if err != nil {
@@ -136,6 +138,10 @@ func TestSearchPages(t *testing.T) {
 							t.Fatalf("%s by %s asc=%v: %d twice", who.name, sort, asc, file.ID)
 						}
 						seen[file.ID] = true
+						if before != nil && !inOrder(before, file, sort, asc) {
+							t.Fatalf("%s by %s asc=%v: %+v before %+v", who.name, sort, asc, before, file)
+						}
+						before = file
 					}
 					if next == nil {
 						break
@@ -145,6 +151,34 @@ func TestSearchPages(t *testing.T) {
 				if len(seen) != who.want || pages > total/200+1 {
 					t.Errorf("%s by %s asc=%v: %d results in %d pages, want %d", who.name, sort, asc, len(seen), pages, who.want)
 				}
+			}
+		}
+	}
+}
+
+func inOrder(a, b *File, sort string, asc bool) bool {
+	if !asc {
+		a, b = b, a
+	}
+	c := a.UpdatedAt.Compare(b.UpdatedAt)
+	switch sort {
+	case SortName:
+		c = strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	case SortSize:
+		c = cmp.Compare(a.SizeBytes, b.SizeBytes)
+	}
+	return c < 0 || c == 0 && a.ID < b.ID
+}
+
+// Whether there's a next page must not tell of items the caller can't see.
+func TestSearchDoesNotRevealHiddenMatches(t *testing.T) {
+	f := newAccessFixture(t)
+	for _, q := range []SearchQuery{{Name: "bob", Limit: 1}, {Name: "txt", Limit: 1}, {Name: "alice", Limit: 1}, {Type: TypeFile, Limit: 1}} {
+		for _, asc := range []bool{false, true} {
+			q.Ascending = asc
+			// Bob sees bob.txt only, not bob-notes.txt, alice.txt or plan.txt.
+			if _, next, err := f.st.Search(context.Background(), f.bob, q); err != nil || next != nil {
+				t.Errorf("%+v: next page %+v, %v", q, next, err)
 			}
 		}
 	}

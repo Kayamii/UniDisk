@@ -184,14 +184,15 @@ var (
 
 // fileTypeSQL is fileType(mime_type) in SQL.
 var fileTypeSQL = func() string {
+	const mime = `substr(mime_type, 1, instr(mime_type || ';', ';') - 1)` // without parameters
 	marks := func(list []string) string {
-		return `mime_type LIKE '%/%` + strings.Join(list, `%' OR mime_type LIKE '%/%`) + `%'`
+		return mime + ` LIKE '%/%` + strings.Join(list, `%' OR `+mime+` LIKE '%/%`) + `%'`
 	}
 	return `CASE
 		WHEN mime_type LIKE 'image/%' THEN 'image'
 		WHEN mime_type LIKE 'video/%' THEN 'video'
 		WHEN mime_type LIKE 'audio/%' THEN 'audio'
-		WHEN mime_type LIKE 'text/%' OR mime_type LIKE '%/epub%' THEN 'document'
+		WHEN mime_type LIKE 'text/%' OR ` + mime + ` LIKE '%/epub%' THEN 'document'
 		WHEN ` + marks(archiveMarks) + ` THEN 'archive'
 		WHEN ` + marks(documentMarks) + ` THEN 'document'
 		ELSE 'other' END`

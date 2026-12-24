@@ -5,8 +5,11 @@ import { canSee, fileType, pathTo, view } from "./access";
 import type { SeedFile } from "./seed";
 import { db } from "./store";
 
+// The server ignores case for A to Z only.
+const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
 export function search(user: User, params: URLSearchParams): SearchResult[] {
-  const words = (params.get("q") ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  const words = fold(params.get("q") ?? "").split(/\s+/).filter(Boolean);
   const type = params.get("type") ?? "file";
   const accounts = params.getAll("account_id").map(Number);
   const minSize = Number(params.get("min_size") ?? 0);
@@ -22,7 +25,7 @@ export function search(user: User, params: URLSearchParams): SearchResult[] {
   const direction = (params.get("order") ?? (sort === "name" ? "asc" : "desc")) === "asc" ? 1 : -1;
 
   return db().files
-    .filter((f) => words.every((w) => f.name.toLowerCase().includes(w))
+    .filter((f) => words.every((w) => fold(f.name).includes(w))
       && (type === "any" || (type === "folder") === f.is_dir)
       && (["any", "file", "folder"].includes(type) || fileType(f.mime_type) === type)
       && (accounts.length === 0 || accounts.includes(f.account_id ?? 0))

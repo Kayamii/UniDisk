@@ -12,7 +12,7 @@ import {
 import { formatAgo, providerTitle } from "@/lib/providers";
 import { useAuth } from "@/lib/auth";
 import { useUploads } from "@/lib/uploads";
-import { NO_FILTERS, type SearchFilters } from "@/lib/search";
+import { hasFilters, NO_FILTERS, type SearchFilters } from "@/lib/search";
 import { useFileSearch } from "@/lib/useFileSearch";
 import { SearchFilterBar } from "@/components/SearchFilterBar";
 import { useConfirm } from "@/components/ConfirmDialog";
@@ -34,6 +34,10 @@ import {
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
+/** Navigation state that opens a folder on arrival. */
+interface OpenFolder {
+  open: Crumb[];
+}
 interface Crumb {
   id: number | null;
   name: string;
@@ -76,13 +80,18 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   const { can, user } = useAuth();
   const confirm = useConfirm();
   const prompt = usePrompt();
-  const [path, setPath] = useState<Crumb[]>([{ id: null, name: scope === "mine" ? "Home" : "Shared with me" }]);
-  const seesAll = can("files.all");
+  const arrival = useLocation().state as "by-me" | OpenFolder | null;
   // Set by links straight to "Shared by me".
-  const showSharedByMe = useLocation().state === "by-me";
+  const showSharedByMe = arrival === "by-me";
+  // Set when coming from a search result: the folders down to the one to open.
+  const opened = arrival !== null && typeof arrival === "object" ? arrival.open : null;
+  const [path, setPath] = useState<Crumb[]>(
+    [{ id: null, name: scope === "mine" ? "Home" : "Shared with me" }, ...(opened ?? [])]);
+  const seesAll = can("files.all");
   const navigate = useNavigate();
   const [root, setRoot] = useState<RootView>(() =>
     scope === "shared" ? (showSharedByMe ? "by-me" : "with-me")
+      : seesAll && opened ? "all"
       : seesAll && localStorage.getItem("unidisk_root") !== "mine" ? "all" : "mine");
   const [items, setItems] = useState<Item[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -221,37 +230,27 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     if (scope === "mine") localStorage.setItem("unidisk_root", v);
   }
 
-  function endSearch() {
-    setQuery("");
-    setFilters(NO_FILTERS);
-    setShowFilters(null);
-  }
-
-  /** Opens the folder a search result is in. */
-  function openLocation(node: Item) {
-    if (!node.path?.length && atWrongTop(node, scope)) {
-      navigate(scope === "mine" ? "/shared" : "/");
-      return;
-    }
-    setPath([path[0], ...crumbsTo(node)]);
-    endSearch();
+  /**
+   * Leaves the search for a folder: on Files for what the user owns or manages,
+   * otherwise under Shared with me. Arriving there starts the page afresh.
+   */
+  function leaveFor(node: Item, open: Crumb[]) {
+    navigate(node.access === "full" ? "/" : "/shared", { state: { open } satisfies OpenFolder });
   }
 
   function openFolder(node: Item) {
     const discovered = isDiscovered(node);
-    if (searching) endSearch();
-    setPath([
-      ...(searching ? [path[0], ...crumbsTo(node)] : path),
-      {
-        id: node.id,
-        name: node.name,
-        access: node.access,
-        shared: node.shared,
-        discovered,
-        accountId: discovered ? node.account_id : undefined,
-        syncedAt: discovered ? (node.last_synced_at ?? current.syncedAt) : undefined,
-      },
-    ]);
+    const crumb: Crumb = {
+      id: node.id,
+      name: node.name,
+      access: node.access,
+      shared: node.shared,
+      discovered,
+      accountId: discovered ? node.account_id : undefined,
+      syncedAt: discovered ? (node.last_synced_at ?? current.syncedAt) : undefined,
+    };
+    if (searching) leaveFor(node, [...crumbsTo(node), crumb]);
+    else setPath([...path, crumb]);
   }
   function goTo(index: number) {
     setPath(path.slice(0, index + 1));
@@ -374,7 +373,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     latestRefresh.current(); // also after a failure: part of a folder may be gone
   }
 
-  const filtersOpen = showFilters ?? query.trim() !== "";
+  const filtersOpen = showFilters ?? (query.trim() !== "" || hasFilters(filters));
   const canUpload = can("files.upload");
   const canDownload = can("files.download");
   const canDelete = can("files.delete");
@@ -500,7 +499,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
             <span className="text-muted-foreground">
               <span role="status">
                 {search.results?.error && shown.length === 0 ? "Search" : countLabel(shown.length, !!search.results?.next)}
-                {query.trim() && ` for “${query.trim()}”`}
+                {search.results?.query && ` for “${search.results.query}”`}
               </span>
               {search.loading && <Loader2 className="ml-2 inline h-3.5 w-3.5 animate-spin" aria-label="Searching" />}
             </span>
@@ -619,7 +618,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         <LoadingState view={view} />
       ) : shown.length === 0 ? (
         // After a failed load the error says what happened; "empty" would be wrong.
-        (searching ? search.results?.error || search.loading : error) ? null : (
+        (searching ? search.results?.error || search.results?.next || search.loading : error) ? null : (
           <EmptyState
             place={searching ? "search" : !atRoot ? (readOnly ? "indexed" : "folder") : root}
             canUpload={canAddHere && !searching}
@@ -654,7 +653,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
                     <span className="line-clamp-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">{extraText(node)}</span>
                   )}
                 </button>
-                {searching && <Location node={node} onOpen={() => openLocation(node)} className="justify-center" />}
+                {searching && <Location node={node} onOpen={() => leaveFor(node, crumbsTo(node))} className="justify-center" />}
                 <div className="absolute right-1 top-1 opacity-100 sm:opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100">
                   {rowActions(node)}
                 </div>
@@ -698,7 +697,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
                           </span>
                         </span>
                       </button>
-                      {searching && <Location node={node} onOpen={() => openLocation(node)} className="pl-[26px]" />}
+                      {searching && <Location node={node} onOpen={() => leaveFor(node, crumbsTo(node))} className="pl-[26px]" />}
                     </TableCell>
                     {extra && (
                       <TableCell className="hidden text-muted-foreground [overflow-wrap:anywhere] md:table-cell">{extraText(node)}</TableCell>
@@ -722,7 +721,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         <div className="flex justify-center">
           <Button variant="outline" size="sm" onClick={searching ? search.more : loadMore} disabled={searching ? search.loading : loadingMore}>
             {(searching ? search.loading : loadingMore) && <Loader2 className="h-4 w-4 animate-spin" />}
-            Load more
+            {searching && shown.length === 0 ? "Keep looking" : "Load more"}
           </Button>
         </div>
       )}
@@ -775,7 +774,7 @@ const EXTRA_COLUMN: Partial<Record<RootView, {
 };
 
 function countLabel(n: number, more: boolean): string {
-  if (n === 0) return more ? "Searching" : "No results";
+  if (n === 0) return more ? "Nothing found so far" : "No results";
   return more ? `${n.toLocaleString()}+ results` : n === 1 ? "1 result" : `${n.toLocaleString()} results`;
 }
 
@@ -784,11 +783,6 @@ function crumbsTo(node: Item): Crumb[] {
   // Only indexed folders hold indexed items, and nothing else.
   const discovered = isDiscovered(node);
   return (node.path ?? []).map((f) => ({ ...f, discovered, accountId: discovered ? node.account_id : undefined }));
-}
-
-/** Whether a result at the top level is listed on the other page, not this one. */
-function atWrongTop(node: Item, scope: "mine" | "shared"): boolean {
-  return (node.access === "full") !== (scope === "mine");
 }
 
 /** Location says where a search result is, and opens that folder. */
