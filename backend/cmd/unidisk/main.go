@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
@@ -30,7 +31,14 @@ import (
 	"github.com/unidisk/unidisk/internal/store"
 )
 
+// version is the release this was built from; the Dockerfile sets it.
+var version = "dev"
+
 func main() {
+	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "version") {
+		fmt.Println("UniDisk", version)
+		return
+	}
 	cfg := config.Load()
 
 	st, err := store.Open(cfg.DBPath)
@@ -85,6 +93,7 @@ func main() {
 	scanner.RunSchedule()
 
 	srv := api.NewServer(st, authSvc, tokens, registry, poolSvc, scanner, cryptoBox, cfg.PublicURL)
+	srv.Version = version
 	trusted, err := api.ParseTrustedProxies(cfg.TrustedProxies)
 	if err != nil {
 		log.Fatalf("config: %v", err)
@@ -100,7 +109,7 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("UniDisk listening on %s", cfg.Addr)
+		log.Printf("UniDisk %s listening on %s", version, cfg.Addr)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("server: %v", err)
 		}

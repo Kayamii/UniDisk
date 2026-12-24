@@ -283,6 +283,8 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     return send(undefined);
   }
 
+  if (method === "GET" && path === "/api/version") return send({ version: "demo" });
+
   // --- Providers & accounts ----------------------------------------------
   if (method === "GET" && path === "/api/providers") return send(PROVIDERS);
   if (method === "GET" && path === "/api/accounts") {

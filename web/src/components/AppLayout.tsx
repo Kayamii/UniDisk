@@ -3,7 +3,7 @@ import { NavLink, useLocation, useNavigate } from "react-router";
 import { Files, HardDrive, Plug, Users, Shield, KeyRound, KeySquare, Moon, Sun, LogOut, Menu, Share2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { seesPool, useAuth } from "@/lib/auth";
-import type { Privilege } from "@/lib/api";
+import { api, type Privilege } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/Logo";
 import { DemoBanner } from "@/components/DemoBanner";
@@ -81,7 +81,9 @@ function Brand() {
  * SidebarBody is the navigation and the account footer, shared by the
  * desktop sidebar and the phone drawer.
  */
-function SidebarBody({ light, toggle, onNavigate }: { light: boolean; toggle: () => void; onNavigate?: () => void }) {
+function SidebarBody({ light, toggle, version, onNavigate }: {
+  light: boolean; toggle: () => void; version: string; onNavigate?: () => void;
+}) {
   const { user, logout, can } = useAuth();
   const navigate = useNavigate();
   const visibleNav = nav.filter((item) => can(item.priv))
@@ -166,8 +168,30 @@ function SidebarBody({ light, toggle, onNavigate }: { light: boolean; toggle: ()
           <LogOut className="h-4 w-4" />
           Sign out
         </Button>
+        <Version version={version} />
       </div>
     </>
+  );
+}
+
+/** Version says which release is running, with a link to its notes. */
+function Version({ version }: { version: string }) {
+  // Keeps its place while loading.
+  if (!/^\d+\.\d+\.\d+/.test(version)) {
+    return <p className="min-h-4 px-1 text-[11px] text-muted-foreground">{version && `UniDisk ${version}`}</p>;
+  }
+  return (
+    <p className="min-h-4 px-1 text-[11px]">
+      <a
+        href={`https://github.com/Kayamii/UniDisk/releases/tag/v${version}`}
+        target="_blank"
+        rel="noreferrer"
+        title="Release notes"
+        className="text-muted-foreground hover:text-foreground hover:underline"
+      >
+        UniDisk {version}
+      </a>
+    </p>
   );
 }
 
@@ -175,6 +199,10 @@ export function AppLayout({ children }: { children: ReactNode }) {
   const { light, toggle } = useTheme();
   const { pathname } = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [version, setVersion] = useState("");
+  useEffect(() => {
+    api.version().then((v) => setVersion(v.version)).catch(() => {}); // only informative
+  }, []);
 
   // Going to another page closes the phone menu.
   useEffect(() => setMenuOpen(false), [pathname]);
@@ -193,7 +221,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
         <div className="flex h-14 items-center border-b px-5">
           <Brand />
         </div>
-        <SidebarBody light={light} toggle={toggle} />
+        <SidebarBody light={light} toggle={toggle} version={version} />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -210,7 +238,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
               <div className="flex h-14 shrink-0 items-center border-b px-5">
                 <Brand />
               </div>
-              <SidebarBody light={light} toggle={toggle} onNavigate={() => setMenuOpen(false)} />
+              <SidebarBody light={light} toggle={toggle} version={version} onNavigate={() => setMenuOpen(false)} />
             </SheetContent>
           </Sheet>
           <Brand />
