@@ -1,5 +1,63 @@
 # Upgrading UniDisk
 
+## From 1.3.1 to 1.4.0
+
+1.4.0 changes the database schema. Back up `/data` first (the automatic copy
+doesn't include `unidisk.key`) and make sure there's room for one more copy of
+`unidisk.db`, plus about 150 MB per million files. Then replace the image and
+restart: the first start copies the database to
+`/data/unidisk.db.pre-v6-<timestamp>.bak` and migrates it, which takes seconds
+even with a million files. Upgrading straight from an older version works the
+same way, but read its sections below too.
+
+**No account is rescanned by itself until you turn it on.** Set **Auto-rescan**
+for an account under **Providers**. Each scan lists the whole account, so choose
+a longer interval for very large ones, or for providers that limit requests.
+Auto-rescan pauses while an account needs to be reconnected.
+
+**What a rescan finds is visible to whoever the account's folder is shared
+with**, as before. With Auto-rescan that happens without anyone starting it.
+
+**Search works a little differently.** It looks for every word, in any order,
+where it used to look for the exact phrase, and also finds folders. The newest
+come first, going by the provider's date for indexed files.
+
+**API clients:**
+
+- `GET /api/files/search` without the new parameters returns only files, at most
+  100, as before. Further results are available through the `X-Next-Cursor`
+  header. A page can hold fewer results than asked for and still have more after
+  it. More than 200 characters in `q` answers 400.
+- A scan in `GET /api/scans` can now have the status `cancelled`.
+
+**If you build the image yourself**, it calls itself `dev` unless you pass the
+version. In a POSIX shell:
+
+```bash
+git fetch --tags && git checkout v1.4.0
+UNIDISK_VERSION=$(git describe --tags) docker compose up -d --build
+```
+
+### Rolling back to 1.3.1
+
+1.3.1 refuses to start on the migrated database. Stop UniDisk, restore the copy,
+then start the 1.3.1 image. If there are several `.pre-v6-` copies, because the
+upgrade needed more than one attempt, use the oldest one from this upgrade:
+
+```bash
+cp /data/unidisk.db.pre-v6-<timestamp>.bak /data/unidisk.db
+rm -f /data/unidisk.db-wal /data/unidisk.db-shm
+```
+
+Changes made after the upgrade are not in the copy:
+
+- Files uploaded since then are still at the provider, and a scan finds them, but
+  as read-only indexed files. **Whoever the account's folder is shared with can
+  see them, even those that were private.**
+- Files deleted since then are listed again, but can't be opened.
+- Box accounts, and possibly OneDrive ones, may have to be reconnected under
+  **Providers**, because the copy holds an older sign-in.
+
 ## From 1.3.0 to 1.3.1
 
 No schema change: replace the image and restart. You can roll back to 1.3.0
