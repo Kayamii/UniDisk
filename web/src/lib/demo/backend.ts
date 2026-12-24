@@ -134,7 +134,6 @@ function newItemShares(user: User, parent: number | null, v?: Visibility): (Prin
   return mode === "custom" ? (v?.people ?? []).map((p) => ({ ...p, permission })) : [];
 }
 
-/** Files sort folders first, then by name — same as the real listing. */
 function keyPrefix(): string {
   return "udk_" + Math.random().toString(36).slice(2, 6);
 }

@@ -94,8 +94,11 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   // (after an upload, rename, delete) keeps its rows on screen instead of
   // flashing a skeleton and replaying every row's entrance; only a new
   // folder (or another view of the top level) shows the skeleton.
-  const [loadedFolder, setLoadedFolder] = useState<number | RootView | undefined>(undefined);
-  const loadedRef = useRef<number | RootView | undefined>(undefined);
+  // The same goes for the order and type they were asked for in: `listing`.
+  const [loaded, setLoaded] = useState<{ place: number | RootView; listing: string } | null>(null);
+  const loadedRef = useRef(loaded);
+  loadedRef.current = loaded;
+  const [loading, setLoading] = useState(false);
   const shownCount = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<Record<number, string>>({});
@@ -130,7 +133,11 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   const shownPlace = useRef(place);
   shownPlace.current = place;
   const lastLoad = useRef(0);
+  if (onlyType && onlyType.place !== place) setOnlyType(null);
   const type = onlyType?.place === place ? onlyType.type : "any";
+  const listing = `${place} ${sort} ${type}`;
+  // What's asked for isn't what `items` holds, yet.
+  const pending = loaded?.listing !== listing;
 
   const load = useCallback(() => {
     const folder = current.id ?? root;
@@ -138,10 +145,14 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     if (shownPlace.current !== folder) return;
     const run = ++lastLoad.current;
     const outdated = () => shownPlace.current !== folder || lastLoad.current !== run;
-    setError(null);
+    const done = () => {
+      setLoaded({ place: folder, listing });
+      setLoading(false);
+    };
+    setLoading(true);
     // A refresh re-reads as many rows as are shown, so rows added with
     // "Load more" don't silently disappear.
-    const limit = loadedRef.current === folder
+    const limit = loadedRef.current?.place === folder
       ? Math.min(folder === "with-me" || folder === "by-me" ? MAX_SHARED_PAGE : MAX_PAGE,
         Math.max(PAGE_SIZE, shownCount.current))
       : PAGE_SIZE;
@@ -149,23 +160,23 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
       .then((page) => {
         if (outdated()) return;
         setItems(page);
-        loadedRef.current = folder;
-        setLoadedFolder(folder);
+        setError(null);
+        done();
         setHasMore(page.length === limit);
       })
       .catch((e) => {
         if (outdated()) return;
         setError(e instanceof ApiError ? e.message : String(e));
         // A failed refresh keeps what's shown; a failed open must not show
-        // the previous folder's rows under this one's name.
-        if (loadedRef.current !== folder) {
+        // the previous folder's rows under this one's name, nor rows of
+        // another order or type under the one chosen now.
+        if (loadedRef.current?.listing !== listing) {
           setItems([]);
           setHasMore(false);
         }
-        loadedRef.current = folder;
-        setLoadedFolder(folder);
+        done();
       });
-  }, [current.id, root, sort, type]);
+  }, [current.id, root, sort, type, listing]);
 
   useEffect(load, [load]);
 
@@ -480,7 +491,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   // What's shared is listed by when it was shared.
   const sortable = searching || root === "mine" || root === "all" || !atRoot;
   const order: FolderSort = searching ? filters.sort : sort;
-  const nothingToSort = loadedFolder === place && items.length === 0 && type === "any";
+  const nothingToSort = !pending && !error && items.length === 0 && type === "any";
   const movable = (node: Item) => canUpload && !!node.can_modify;
   const choosable = shown.filter(movable);
   const selection = useSelection(choosable, searching ? "search" : `${place} ${type}`);
@@ -750,12 +761,12 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         </div>
       )}
 
-      {(searching ? search.results?.error : error) && (
+      {(searching ? search.results?.error : !pending && error) && (
         <p role="alert" className="text-sm text-destructive">{searching ? search.results?.error : error}</p>
       )}
 
       {/* Content */}
-      {loadedFolder !== place && !searching ? (
+      {!searching && (loaded?.place !== place || (pending && items.length === 0)) ? (
         <LoadingState view={view} />
       ) : shown.length === 0 ? (
         // After a failed load the error says what happened; "empty" would be wrong.
@@ -893,9 +904,9 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         </div>
       )}
 
-      {(searching ? search.results?.next : hasMore && loadedFolder === place) && (
+      {(searching ? search.results?.next : hasMore && loaded?.place === place) && (
         <div className="flex justify-center">
-          <Button variant="outline" size="sm" onClick={searching ? search.more : loadMore} disabled={searching ? search.loading : loadingMore}>
+          <Button variant="outline" size="sm" onClick={searching ? search.more : loadMore} disabled={searching ? search.loading : loadingMore || loading}>
             {(searching ? search.loading : loadingMore) && <Loader2 className="h-4 w-4 animate-spin" />}
             {searching && shown.length === 0 ? "Keep looking" : "Load more"}
           </Button>

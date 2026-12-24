@@ -1,6 +1,6 @@
 // GET /api/files/search in the demo. Everything comes on one page.
 
-import type { FileNode, SearchResult, User } from "../api";
+import { ApiError, type FileNode, type SearchResult, type User } from "../api";
 import { canSee, fileType, pathTo, view } from "./access";
 import { db } from "./store";
 
@@ -16,14 +16,20 @@ const COMPARE: Record<string, (a: FileNode, b: FileNode) => number> = {
   type: (a, b) => fileType(a.mime_type).localeCompare(fileType(b.mime_type)) || a.mime_type.localeCompare(b.mime_type),
 };
 
+const TYPES = ["any", "file", "folder", "document", "image", "video", "audio", "archive", "other"];
 const ofType = (f: FileNode, type: string) =>
   (type === "any" || (type === "folder") === f.is_dir) && (["any", "file", "folder"].includes(type) || fileType(f.mime_type) === type);
 
 /** A folder's items as GET /api/files returns them: folders first, then as asked. */
 export function listing(items: FileNode[], params: URLSearchParams): FileNode[] {
-  const sort = params.get("sort") ?? "name";
-  const direction = (params.get("order") ?? (sort === "name" || sort === "type" ? "asc" : "desc")) === "asc" ? 1 : -1;
-  return items.filter((f) => ofType(f, params.get("type") ?? "any")).sort((a, b) => {
+  const sort = params.get("sort") || "name";
+  const order = params.get("order") || (sort === "name" || sort === "type" ? "asc" : "desc");
+  const type = params.get("type") || "any";
+  if (!Object.keys(COMPARE).includes(sort) || !["asc", "desc"].includes(order) || !TYPES.includes(type)) {
+    throw new ApiError(400, "invalid type, sort or order");
+  }
+  const direction = order === "asc" ? 1 : -1;
+  return items.filter((f) => ofType(f, type)).sort((a, b) => {
     if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
     // Folders have no size or type of their own.
     const compared = a.is_dir && (sort === "size" || sort === "type") ? 0 : direction * COMPARE[sort](a, b);

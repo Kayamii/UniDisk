@@ -52,7 +52,10 @@ test("a folder can show one type, until another folder is opened", async ({ page
   await choose(page, "Show", "Folders");
   await expect(listed(page).first()).toBeVisible();
   await expect(page.getByLabel("Select README.md")).toHaveCount(0);
-  await expect(page.getByText("1 selected")).toHaveCount(0); // nothing hidden stays selected
+  await choose(page, "Show", "Any type");
+  await expect(page.getByLabel("Select README.md")).not.toBeChecked(); // nothing hidden stays selected
+  await choose(page, "Show", "Folders");
+  await expect(page.getByLabel("Select README.md")).toHaveCount(0);
   await open(page, "Photos");
   await expect(page.getByRole("combobox", { name: "Show" })).toHaveText("Any type");
   await choose(page, "Show", "Videos");
@@ -61,6 +64,39 @@ test("a folder can show one type, until another folder is opened", async ({ page
   await expect(page.getByText("No archives in this folder")).toBeVisible();
   await page.getByRole("button", { name: "Show everything" }).click();
   await expect(listed(page)).toHaveCount(4);
+  await page.getByRole("button", { name: "Home", exact: true }).click(); // everything again there too
+  await expect(page.getByLabel("Select README.md")).toHaveCount(1);
+});
+
+test("a folder is never called empty before its answer is in", async ({ page }) => {
+  await signIn(page);
+  await open(page, "Photos");
+  await choose(page, "Show", "Archives");
+  await expect(page.getByText("No archives in this folder")).toBeVisible();
+  // Everything that shows up from here on, however briefly.
+  await page.evaluate(() => {
+    const w = window as unknown as { seen: string; menus: number };
+    w.seen = "";
+    w.menus = 9;
+    new MutationObserver(() => {
+      w.seen += document.querySelector("main")!.textContent;
+      w.menus = Math.min(w.menus, document.querySelectorAll('[role="group"][aria-label="This folder"]').length);
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+  await choose(page, "Show", "Images");
+  await expect(listed(page)).toHaveCount(3);
+  await choose(page, "Show", "Archives");
+  await expect(page.getByText("No archives in this folder")).toBeVisible();
+  await page.getByRole("button", { name: "Show everything" }).click();
+  await expect(listed(page)).toHaveCount(4);
+  const { seen, menus } = await page.evaluate(() => {
+    const w = window as unknown as { seen: string; menus: number };
+    return { seen: w.seen, menus: w.menus };
+  });
+  expect(seen).toContain("No archives in this folder");
+  expect(seen).not.toContain("No images in this folder");
+  expect(seen).not.toMatch(/folder is empty|No any type/i);
+  expect(menus).toBe(1);
 });
 
 test("search results sort by their titles too, apart from folders", async ({ page }) => {
