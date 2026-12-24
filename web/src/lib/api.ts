@@ -122,6 +122,15 @@ export interface FileAccess {
   inherited: (ShareEntry & { folder_id: number; folder_name: string })[];
 }
 
+/** What a move changes. Names only come to who manages the items and the folder. */
+export interface MoveEffects {
+  /** How many of the items will belong to someone else. */
+  owner_changes: number;
+  new_owner?: string;
+  audience_changes: boolean;
+  changes: (Principal & { from: Access | "none"; to: Access | "none"; items: number })[];
+}
+
 /** A row of "Shared with me" (permission, shared_by) or "Shared by me" (entries). */
 export interface SharedItem extends FileNode {
   permission?: Permission;
@@ -423,6 +432,12 @@ export const api = {
     }),
   renameFile: (id: number, name: string) =>
     request<void>("PUT", `/api/files/${id}`, { name }),
+  /** Moves all of them, or none; null is the top level. */
+  moveFiles: (ids: number[], parentId: number | null) =>
+    request<void>("POST", "/api/files/move", { ids, parent_id: parentId }),
+  /** What moving them would change for people; rejects if the move would be refused. */
+  previewMove: (ids: number[], parentId: number | null) =>
+    request<MoveEffects>("POST", "/api/files/move", { ids, parent_id: parentId, dry_run: true }),
   deleteFile: (id: number) => request<void>("DELETE", `/api/files/${id}`),
 
   // Sharing

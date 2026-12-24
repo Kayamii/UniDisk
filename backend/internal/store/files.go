@@ -31,7 +31,7 @@ func (s *Store) CreateFile(ctx context.Context, f *File) (*File, error) {
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		f.UserID, f.ParentID, f.Name, f.IsDir, f.SizeBytes, f.MimeType, f.AccountID, f.RemoteID)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE constraint failed: files.parent_id, files.name") {
+		if isNameTaken(err) {
 			return nil, ErrNameTaken
 		}
 		return nil, err
@@ -226,6 +226,10 @@ func (f *File) scanDest() []any {
 
 // ErrNameTaken is returned when a folder already holds an item of that name.
 var ErrNameTaken = errors.New("a file with that name already exists here")
+
+func isNameTaken(err error) bool {
+	return strings.Contains(err.Error(), "UNIQUE constraint failed: files.parent_id, files.name")
+}
 
 // NameTaken reports whether a folder already holds an item of that name.
 // Top-level items may share names.

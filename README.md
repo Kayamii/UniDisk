@@ -58,7 +58,7 @@ without caring where each file physically lives.
 - **Stream-through transfers** — bytes stream user ⇄ server ⇄ provider with no
   disk buffering, with live upload speed and download progress.
 - **File manager** — folders, drag-and-drop upload, search, grid/list views,
-  rename, delete, and in-app **preview** (images, PDF, video, audio, text/code).
+  move, rename, delete, and in-app **preview** (images, PDF, video, audio, text/code).
 - **Indexes what's already there** — scan a connected account and the files it
   already holds appear in the file manager, read-only, next to your uploads.
   Nothing is downloaded, moved or changed in the provider.
@@ -81,7 +81,7 @@ without caring where each file physically lives.
 
 ### One file manager over every account
 
-Folders, drag-and-drop upload, search, grid/list views, rename, delete. Nothing
+Folders, drag-and-drop upload, search, grid/list views, move, rename, delete. Nothing
 here tells you which cloud account a file lives on, because you don't need to
 know.
 
@@ -312,6 +312,23 @@ whoever deleted them. Note that whoever can manage roles or users can
 give themselves `files.all`, so treat those privileges as full access to
 files.
 
+### Moving files and folders
+Choose **Move to…** in an item's menu, or drag it onto a folder or onto the path
+above the list. To move several at once, tick their checkboxes, or click them
+with Ctrl, Cmd or Shift held. Moving needs `files.upload`. It changes nothing at
+the storage provider, so even large folders move at once.
+
+An item belongs to the owner of the top-level folder it's in, and is shared with
+whoever that folder is shared with. So moving it can change both, and UniDisk
+says so before it does:
+
+- In a shared folder, the people it's shared with can open the item. Those of the
+  folder it came from no longer can. What the item itself is shared with stays.
+- In someone else's folder, it becomes theirs.
+- At the top level, it stays with the owner it had, also when an admin moves it.
+- With an *edit* share, you can move things among that owner's folders, but not
+  out of them.
+
 ### Search
 The search box in **Files** looks through everything you can open, in every
 account, and says which folder each result is in. Every word has to be in the
@@ -428,6 +445,7 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `GET` | `/api/files/{id}/download` | Download (add `?inline=1` to preview) |
 | `GET` | `/api/files/search?q=<words>` | Search by name, [with filters](#search) |
 | `POST` | `/api/files/folder` | Create a folder |
+| `POST` | `/api/files/move` | Move up to 1000 items to a folder, or to the top level with `null`: `{"ids":[4,7],"parent_id":12}`. All of them move, or none. With `"dry_run":true` nothing moves and the answer says what would change: `owner_changes` (how many items), `new_owner`, `audience_changes` and `changes`, who could and will be able to do what with how many (names only if you manage both the items and the folder). Needs `files.upload`; [who may move what](#moving-files-and-folders) |
 | `PUT` / `DELETE` | `/api/files/{id}` | Rename / delete. Deleting a folder deletes the files in it from their providers, and answers when that's done. 502 if a provider kept some: those stay listed, so try again |
 | `GET` / `PUT` | `/api/files/{id}/access` | Who an item is shared with / replace it (`{"entries":[{"principal_kind":"user\|role\|everyone","principal_id":5,"permission":"view\|edit"}]}`, at most 100); owner or `files.all`, and changing needs `files.upload` |
 | `PUT` | `/api/files/access` | Add/remove entries on up to 1000 items: `{"ids":[..],"add":[..],"remove":[..]}` (at most 100 of each) |

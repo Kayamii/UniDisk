@@ -6,6 +6,13 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Move files and folders**: with **Move to…** in an item's menu, or by dragging
+  onto a folder or the path above the list. Select several with the checkboxes,
+  or with Ctrl, Cmd or Shift held. When a move changes who owns the items or who
+  can open them, UniDisk says so first. Files found by a scan stay where their
+  provider has them. API: `POST /api/files/move`.
+
 ## [1.4.0] — 2026-12-24
 
 UniDisk keeps its index of your accounts up to date by itself, if you want it

@@ -10,7 +10,7 @@
 import { ApiError, type Account, type APIKey, type FileNode, type PresignedURL,
   type Principal, type Privilege, type ProviderDescriptor, type Role, type Settings,
   type User, type Visibility } from "../api";
-import { canSee, changeShares, directory, fileAccess, grant, listRoot, myUsage, ownsFile,
+import { canSee, changeShares, directory, fileAccess, grant, listRoot, moveFiles, myUsage, ownsFile,
   requireModifiable, requirePrivilege, requireVisible, requireWritableFolder, sharedByMe, sharedWithMe,
   requirePool, seesPool, usageByUser, view } from "./access";
 import { advanceScans, isDiscoveredNode, latestScans, nextSync, startScan, stopScan } from "./discovery";
@@ -427,6 +427,14 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     grant(me, folder.id, shares);
     persist();
     return send(folder);
+  }
+
+  if (method === "POST" && path === "/api/files/move") {
+    const { ids, parent_id, dry_run } = b as unknown as { ids: number[]; parent_id: number | null; dry_run?: boolean };
+    const effects = moveFiles(currentUser(), ids, parent_id, dry_run);
+    if (effects) return send(effects);
+    persist();
+    return send(undefined);
   }
 
   const fileId = path.match(/^\/api\/files\/(\d+)$/);

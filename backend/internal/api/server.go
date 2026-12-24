@@ -111,6 +111,7 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	handle("GET /api/directory", s.requireSessionPrivilege(store.PrivFilesView, s.handleDirectory))
 	handle("POST /api/files/folder", s.requirePrivilege(store.PrivFilesUpload, s.handleCreateFolder))
 	handle("POST /api/files/upload", s.requirePrivilege(store.PrivFilesUpload, s.handleUpload))
+	handle("POST /api/files/move", s.requirePrivilege(store.PrivFilesUpload, s.handleMoveFiles))
 	handle("GET /api/files/{id}/download", s.requirePrivilege(store.PrivFilesDownload, s.handleDownload))
 	handle("PUT /api/files/{id}", s.requirePrivilege(store.PrivFilesUpload, s.handleRenameFile))
 	handle("DELETE /api/files/{id}", s.requirePrivilege(store.PrivFilesDelete, s.handleDeleteFile))

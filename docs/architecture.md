@@ -144,8 +144,8 @@ they can be browsed in the same file manager:
   twice.
 - Entries for objects that disappeared from the provider are removed only when
   a scan **completes**.
-- Discovered nodes are read-only: the API refuses to rename or delete them, or
-  to create anything inside them, and the pool refuses to delete their provider
+- Discovered nodes are read-only: the API refuses to rename, move or delete
+  them, or to put anything inside them, and the pool refuses to delete their provider
   objects even if asked.
 - Provider names and types are untrusted. Names are stripped of control
   characters and bounded in length. Malformed MIME types are discarded. Every
@@ -193,6 +193,13 @@ Three layers guard every request:
    is shared with the user, their role or everyone; otherwise nothing, and the
    answer is 404. One function decides (`Access` in
    `backend/internal/store/access.go`), from the `file_access` table.
+
+Because both come from the folder an item is in, moving one can change its owner
+and audience. `MoveFiles` in `backend/internal/store/move.go` decides what is
+allowed, in the same transaction as the move: full access to the item, or *edit*
+within the folders of its owner. A dry run makes the same move, works out who
+gains or loses what, and rolls back; the UI shows that before moving. Moves into or out of a folder that is being
+deleted are refused.
 
 Storage use follows the same ownership: a file counts for the owner of its
 top-level folder. The accounts and their capacity are only shown to users with

@@ -2,23 +2,26 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import {
   Upload, FolderPlus, MoreVertical, Download, Pencil, Trash2, ChevronRight,
-  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users, Lock, SlidersHorizontal,
+  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users, Lock, SlidersHorizontal, FolderInput,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
   api, ApiError, isDiscovered, isDownloadable,
-  type Access, type AccountRef, type FileAccess, type FileNode, type Page, type SearchResult, type SharedItem, type Visibility,
+  type AccountRef, type FileAccess, type FileNode, type Page, type SearchResult, type SharedItem, type Visibility,
 } from "@/lib/api";
 import { formatAgo, providerTitle } from "@/lib/providers";
 import { useAuth } from "@/lib/auth";
 import { useUploads } from "@/lib/uploads";
 import { hasFilters, NO_FILTERS, type SearchFilters } from "@/lib/search";
 import { useFileSearch } from "@/lib/useFileSearch";
+import { useSelection } from "@/lib/useSelection";
+import { canMoveTo, itemsLabel, MAX_MOVE, moveEffects, type Crumb } from "@/lib/move";
 import { SearchFilterBar } from "@/components/SearchFilterBar";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { usePrompt } from "@/components/PromptDialog";
 import { NewItemDialog, type NewItem } from "@/components/NewItemDialog";
 import { ShareDialog } from "@/components/ShareDialog";
+import { MoveDialog } from "@/components/MoveDialog";
 import { PreviewDialog } from "@/components/PreviewDialog";
 import { fileIcon } from "@/lib/fileIcon";
 import { formatBytes, cn } from "@/lib/utils";
@@ -37,19 +40,6 @@ import {
 /** Navigation state that opens a folder on arrival. */
 interface OpenFolder {
   open: Crumb[];
-}
-interface Crumb {
-  id: number | null;
-  name: string;
-  /** Inside content indexed from a provider (read-only in UniDisk). */
-  discovered?: boolean;
-  accountId?: number;
-  /** When the indexed account was last scanned. */
-  syncedAt?: string;
-  /** What the user can do in this folder. */
-  access?: Access;
-  /** Shared, so everything inside is too (known to who manages it). */
-  shared?: boolean;
 }
 /** A listed item; the sharing fields come with the shared lists. */
 type Item = FileNode & Partial<SharedItem> & Partial<Pick<SearchResult, "path">>;
@@ -117,6 +107,10 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   const [dragging, setDragging] = useState(false);
   const [shareFile, setShareFile] = useState<FileNode | null>(null);
   const [previewFile, setPreviewFile] = useState<FileNode | null>(null);
+  // Items the move dialog is open for, and those being dragged.
+  const [toMove, setToMove] = useState<Item[] | null>(null);
+  const [dragged, setDragged] = useState<Item[]>([]);
+  const [dropOn, setDropOn] = useState<number | null | undefined>(undefined);
   const [newItem, setNewItem] = useState<NewItem | null>(null);
   const [defaultMode, setDefaultMode] = useState<"private" | "everyone">("private");
   const fileInput = useRef<HTMLInputElement>(null);
@@ -238,9 +232,9 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     navigate(node.access === "full" ? "/" : "/shared", { state: { open } satisfies OpenFolder });
   }
 
-  function openFolder(node: Item) {
+  function crumbFor(node: Item): Crumb {
     const discovered = isDiscovered(node);
-    const crumb: Crumb = {
+    return {
       id: node.id,
       name: node.name,
       access: node.access,
@@ -249,8 +243,13 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
       accountId: discovered ? node.account_id : undefined,
       syncedAt: discovered ? (node.last_synced_at ?? current.syncedAt) : undefined,
     };
-    if (searching) leaveFor(node, [...crumbsTo(node), crumb]);
-    else setPath([...path, crumb]);
+  }
+  /** The folders down to a listed one, itself included. */
+  const trailTo = (node: Item) => [...(searching ? crumbsTo(node) : path.slice(1)), crumbFor(node)];
+
+  function openFolder(node: Item) {
+    if (searching) leaveFor(node, trailTo(node));
+    else setPath([...path, crumbFor(node)]);
   }
   function goTo(index: number) {
     setPath(path.slice(0, index + 1));
@@ -352,6 +351,79 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     }
   }
 
+  /** Moves items to the last folder of `to` (empty for the top level). Rejects if refused. */
+  async function move(nodes: Item[], to: Crumb[]) {
+    const dest = to.at(-1);
+    await api.moveFiles(nodes.map((n) => n.id), dest?.id ?? null);
+    const theirs = dest != null && dest.access !== "full";
+    toast.success(`Moved ${itemsLabel(nodes)} to ${dest?.name ?? "Home"}`, {
+      action: { label: "Show", onClick: () => navigate(theirs ? "/shared" : "/", { state: { open: to } satisfies OpenFolder }) },
+    });
+    selection.clear();
+    latestRefresh.current();
+  }
+
+  function tooMany(nodes: Item[]): boolean {
+    if (nodes.length <= MAX_MOVE) return false;
+    toast.error(`Up to ${MAX_MOVE.toLocaleString()} items can be moved at once`, { description: `${nodes.length.toLocaleString()} are selected.` });
+    return true;
+  }
+
+  /** A drop moves right away, unless that changes something for people. */
+  async function dropInto(nodes: Item[], to: Crumb[]) {
+    const dest = to.at(-1) ?? path[0];
+    if (tooMany(nodes)) return;
+    try {
+      const effects = await moveEffects(nodes, dest, user?.email);
+      if (effects.length > 0 && !(await confirm({
+        title: `Move ${itemsLabel(nodes)} to ${dest.name}?`,
+        description: effects.join(" "),
+        confirmLabel: nodes.length === 1 ? "Move" : `Move ${itemsLabel(nodes)}`,
+      }))) return;
+      await move(nodes, to);
+    } catch (e) {
+      toast.error(`Couldn’t move ${itemsLabel(nodes)}`, { description: e instanceof ApiError ? e.message : undefined });
+    }
+  }
+
+  function startDrag(e: React.DragEvent, node: Item) {
+    const nodes = selection.has(node.id) ? selection.selected : [node];
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData(ITEM_DRAG, "");
+    const chip = document.createElement("div");
+    chip.textContent = nodes.length === 1 ? node.name : itemsLabel(nodes);
+    chip.className = "fixed -top-96 left-0 max-w-64 truncate rounded-md border bg-popover px-3 py-1.5 text-sm font-medium text-popover-foreground";
+    document.body.append(chip);
+    e.dataTransfer.setDragImage(chip, -12, -8);
+    setTimeout(() => chip.remove());
+    setDragged(nodes);
+  }
+  function endDrag() {
+    setDragged([]);
+    setDropOn(undefined);
+  }
+
+  /** Makes a row or breadcrumb take dragged items, if they may go there. */
+  function dropTarget(dest: Crumb, to: () => Crumb[]) {
+    if (!canMoveTo(dragged, dest) || (dest.id == null && root !== "all" && root !== "mine")) return {};
+    return {
+      onDragOver: (e: React.DragEvent) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        if (dropOn !== dest.id) setDropOn(dest.id);
+      },
+      onDragLeave: (e: React.DragEvent) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropOn((on) => (on === dest.id ? undefined : on));
+      },
+      onDrop: (e: React.DragEvent) => {
+        e.preventDefault();
+        const nodes = dragged;
+        endDrag();
+        void dropInto(nodes, to());
+      },
+    };
+  }
+
   async function remove(node: FileNode) {
     const ok = await confirm({
       title: `Delete "${node.name}"?`,
@@ -393,6 +465,40 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   // which the page already says: marking every row would only be noise.
   const markShared = searching || (atRoot ? scope === "mine" : !current.shared);
   shownCount.current = items.length;
+  const movable = (node: Item) => canUpload && !!node.can_modify;
+  const choosable = shown.filter(movable);
+  const selection = useSelection(choosable, searching ? "search" : String(place));
+  const picking = selection.selected.length > 0;
+
+  /** Opens an item; with Ctrl, Cmd or Shift held, selects it instead. */
+  function activate(e: React.MouseEvent, node: Item) {
+    if (movable(node) && (e.ctrlKey || e.metaKey || e.shiftKey)) selection.toggle(node.id, e.shiftKey);
+    else if (node.is_dir) openFolder(node);
+    else if (canDownload && isDownloadable(node)) setPreviewFile(node);
+  }
+
+  /** What a row or tile needs to be dragged and dropped on. */
+  const dragProps = (node: Item) => ({
+    ...(movable(node) && {
+      draggable: true,
+      onDragStart: (e: React.DragEvent) => startDrag(e, node),
+      onDragEnd: endDrag,
+    }),
+    ...(node.is_dir && dropTarget(crumbFor(node), () => trailTo(node))),
+  });
+  const dragStyle = (node: Item) => cn(
+    dragged.some((d) => d.id === node.id) && "opacity-50",
+    dropOn === node.id && "bg-brand/10 ring-2 ring-inset ring-brand hover:bg-brand/10",
+  );
+  const tick = (node: Item, className?: string) => movable(node) && (
+    <input
+      type="checkbox"
+      aria-label={`Select ${node.name}`}
+      checked={selection.has(node.id)}
+      onChange={(e) => selection.toggle(node.id, (e.nativeEvent as MouseEvent).shiftKey)}
+      className={cn(CHECKBOX, !picking && REVEAL, className)}
+    />
+  );
   const today = new Date().toDateString();
 
   const rowActions = (node: Item) => {
@@ -441,6 +547,12 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
             <DropdownMenuItem onSelect={() => rename(node)}>
               <Pencil className="h-4 w-4" />
               Rename
+            </DropdownMenuItem>
+          )}
+          {movable(node) && (
+            <DropdownMenuItem onSelect={() => setToMove([node])}>
+              <FolderInput className="h-4 w-4" />
+              Move to…
             </DropdownMenuItem>
           )}
           {mutable && canDelete && (
@@ -509,11 +621,12 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
                 {i > 0 && <ChevronRight className="h-4 w-4 text-muted-foreground" />}
                 <button
                   onClick={() => goTo(i)}
-                  className={
-                    i === path.length - 1
-                      ? "font-medium"
-                      : "text-muted-foreground hover:text-foreground"
-                  }
+                  className={cn(
+                    "-mx-1 rounded px-1",
+                    i === path.length - 1 ? "font-medium" : "text-muted-foreground hover:text-foreground",
+                    dropOn === c.id && "bg-brand/10 text-foreground ring-2 ring-brand",
+                  )}
+                  {...dropTarget(c, () => path.slice(1, i + 1))}
                 >
                   {i === 0 && root === "by-me" ? "Shared by me" : c.name}
                 </button>
@@ -633,12 +746,18 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
             return (
               <div
                 key={node.id}
-                className="animate-row-in group relative flex flex-col items-center gap-2 rounded-lg border p-4 text-center transition-colors duration-150 hover:border-foreground/20 hover:bg-accent/40"
+                className={cn(
+                  "animate-row-in group relative flex flex-col items-center gap-2 rounded-lg border p-4 text-center transition-colors duration-150 hover:border-foreground/20 hover:bg-accent/40",
+                  selection.has(node.id) && "border-brand/60 bg-brand/5 hover:border-brand/60",
+                  dragStyle(node),
+                )}
                 style={rowDelay(i)}
+                {...dragProps(node)}
               >
+                {tick(node, "absolute left-3 top-3")}
                 <button
                   className="flex flex-col items-center gap-2"
-                  onClick={() => (node.is_dir ? openFolder(node) : canDownload && isDownloadable(node) && setPreviewFile(node))}
+                  onClick={(e) => activate(e, node)}
                 >
                   <Icon className={cn("h-10 w-10 transition-transform duration-200 ease-out motion-safe:group-hover:-translate-y-0.5", tint)} />
                   <span className="line-clamp-2 break-all text-sm font-medium">
@@ -665,10 +784,22 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         <div className="rounded-lg border">
           <Table>
             <TableHeader>
-              <TableRow>
+              <TableRow className="group">
+                {choosable.length > 0 && (
+                  <TableHead className="w-10 pr-0">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all"
+                      checked={selection.selected.length === choosable.length}
+                      ref={(el) => { if (el) el.indeterminate = picking && selection.selected.length < choosable.length; }}
+                      onChange={selection.toggleAll}
+                      className={cn(CHECKBOX, !picking && REVEAL)}
+                    />
+                  </TableHead>
+                )}
                 <TableHead>Name</TableHead>
                 {extra && <TableHead className="hidden w-56 md:table-cell">{extra.title}</TableHead>}
-                <TableHead className="w-32">Size</TableHead>
+                <TableHead className="hidden w-32 sm:table-cell">Size</TableHead>
                 <TableHead className="hidden w-44 sm:table-cell">Modified</TableHead>
                 <TableHead className="w-12" />
               </TableRow>
@@ -677,11 +808,18 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
               {shown.map((node, i) => {
                 const { Icon, tint } = fileIcon(node);
                 return (
-                  <TableRow key={node.id} className="animate-row-in" style={rowDelay(i)}>
+                  <TableRow
+                    key={node.id}
+                    data-state={selection.has(node.id) ? "selected" : undefined}
+                    className={cn("animate-row-in group", dragStyle(node))}
+                    style={rowDelay(i)}
+                    {...dragProps(node)}
+                  >
+                    {choosable.length > 0 && <TableCell className="w-10 pr-0">{tick(node)}</TableCell>}
                     <TableCell>
                       <button
                         className="flex items-center gap-2.5 text-left font-medium hover:underline"
-                        onClick={() => (node.is_dir ? openFolder(node) : canDownload && isDownloadable(node) && setPreviewFile(node))}
+                        onClick={(e) => activate(e, node)}
                       >
                         <Icon className={cn("h-4 w-4 shrink-0", tint)} />
                         <span className="[overflow-wrap:anywhere]">
@@ -691,8 +829,9 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
                           {extra && (
                             <span className="block text-xs font-normal text-muted-foreground md:hidden">{extraText(node)}</span>
                           )}
-                          {/* The Modified column is hidden on phones. */}
+                          {/* The Size and Modified columns are hidden on phones. */}
                           <span className="block text-xs font-normal text-muted-foreground sm:hidden">
+                            {sizeOf(node) && `${sizeOf(node)} · `}
                             <Modified iso={node.provider_modified_at ?? node.updated_at} today={today} />
                           </span>
                         </span>
@@ -702,8 +841,8 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
                     {extra && (
                       <TableCell className="hidden text-muted-foreground [overflow-wrap:anywhere] md:table-cell">{extraText(node)}</TableCell>
                     )}
-                    <TableCell className="tabular-nums text-muted-foreground">
-                      {node.is_dir || (!isDownloadable(node) && node.size_bytes === 0) ? "—" : formatBytes(node.size_bytes)}
+                    <TableCell className="hidden tabular-nums text-muted-foreground sm:table-cell">
+                      {sizeOf(node) ?? "—"}
                     </TableCell>
                     <TableCell className="hidden tabular-nums text-muted-foreground sm:table-cell">
                       <Modified iso={node.provider_modified_at ?? node.updated_at} today={today} />
@@ -726,6 +865,32 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         </div>
       )}
 
+      {picking && (
+        <div className="pointer-events-none sticky bottom-4 z-10 flex justify-center">
+          <div className="pointer-events-auto flex items-center gap-2 rounded-lg border bg-popover py-1.5 pl-4 pr-1.5 text-sm shadow-lg animate-in fade-in-0 slide-in-from-bottom-2 duration-150">
+            <span role="status" className="mr-1 tabular-nums">{selection.selected.length.toLocaleString()} selected</span>
+            <Button size="sm" onClick={() => { if (!tooMany(selection.selected)) setToMove(selection.selected); }}>
+              <FolderInput className="h-4 w-4" />
+              Move to…
+            </Button>
+            <Button variant="ghost" size="icon" className="h-9 w-9" aria-label="Clear selection" onClick={selection.clear}>
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {toMove && (
+        <MoveDialog
+          items={toMove}
+          from={searching ? null : path.slice(1)}
+          onMove={async (to) => {
+            await move(toMove, to);
+            setToMove(null);
+          }}
+          onClose={() => setToMove(null)}
+        />
+      )}
       {newItem && (
         <NewItemDialog
           item={newItem}
@@ -756,6 +921,13 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   );
 }
 
+/** Marks a drag of items on this page, as opposed to files from outside. */
+const ITEM_DRAG = "application/x-unidisk-items";
+const CHECKBOX = "h-4 w-4 cursor-pointer align-middle accent-[hsl(var(--brand))] transition-opacity duration-150";
+
+// With a mouse, checkboxes appear on hover until something is selected.
+const REVEAL = "[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100";
+
 const EXTRA_COLUMN: Partial<Record<RootView, {
   title: string;
   /** who() turns the user's own email into "You". */
@@ -772,6 +944,10 @@ const EXTRA_COLUMN: Partial<Record<RootView, {
       + (entries.length > 2 ? ` and ${entries.length - 2} more` : ""),
   },
 };
+
+/** An item's size, unless it's a folder or the provider doesn't tell. */
+const sizeOf = (node: Item) =>
+  node.is_dir || (!isDownloadable(node) && node.size_bytes === 0) ? undefined : formatBytes(node.size_bytes);
 
 function countLabel(n: number, more: boolean): string {
   if (n === 0) return more ? "Nothing found so far" : "No results";

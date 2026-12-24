@@ -31,6 +31,23 @@ const (
 // ErrDeleting is returned for a node that is already being deleted.
 var ErrDeleting = errors.New("this item is already being deleted")
 
+// Move puts nodes into another folder (nil for the top level); see
+// store.MoveFiles. Nothing moves into or out of a folder that is being
+// deleted: it would be deleted too, or the folder would be left half empty.
+func (s *Service) Move(ctx context.Context, c store.Caller, ids []int64, parent *int64) error {
+	return s.store.MoveFiles(ctx, c, ids, parent, s.isDeleting)
+}
+
+// PreviewMove says what Move would change, or why it would be refused.
+func (s *Service) PreviewMove(ctx context.Context, c store.Caller, ids []int64, parent *int64) (*store.MoveEffects, error) {
+	return s.store.PreviewMove(ctx, c, ids, parent, s.isDeleting)
+}
+
+func (s *Service) isDeleting(id int64) bool {
+	_, busy := s.deleting.Load(id)
+	return busy
+}
+
 // DeleteError says that some files couldn't be deleted from their provider.
 // They, and the folders they're in, are still in UniDisk.
 type DeleteError struct {
