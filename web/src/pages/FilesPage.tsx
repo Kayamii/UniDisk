@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import {
   Upload, FolderPlus, MoreVertical, Download, Pencil, Trash2, ChevronRight,
-  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users, Lock, SlidersHorizontal, FolderInput,
+  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users, Lock, SlidersHorizontal, FolderInput, ArrowDown, ArrowUp,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -12,11 +12,14 @@ import {
 import { formatAgo, providerTitle } from "@/lib/providers";
 import { useAuth } from "@/lib/auth";
 import { useUploads } from "@/lib/uploads";
-import { hasFilters, NO_FILTERS, type SearchFilters } from "@/lib/search";
+import {
+  COLUMN_SORTS, hasFilters, isAscending, listingParams, NO_FILTERS, savedSort,
+  type FolderSort, type SearchFilters,
+} from "@/lib/search";
 import { useFileSearch } from "@/lib/useFileSearch";
 import { useSelection } from "@/lib/useSelection";
 import { canMoveTo, itemsLabel, MAX_MOVE, moveEffects, type Crumb } from "@/lib/move";
-import { SearchFilterBar } from "@/components/SearchFilterBar";
+import { FolderControls, SearchFilterBar, TYPES } from "@/components/SearchFilterBar";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { usePrompt } from "@/components/PromptDialog";
 import { NewItemDialog, type NewItem } from "@/components/NewItemDialog";
@@ -56,10 +59,10 @@ const MAX_SHARED_PAGE = 1000;
 
 const isFileDrag = (e: { dataTransfer: DataTransfer | null }) => !!e.dataTransfer?.types.includes("Files");
 
-function fetchItems(folder: number | null, root: RootView, page: Page): Promise<Item[]> {
+function fetchItems(folder: number | null, root: RootView, page: Page, listing: Record<string, string>): Promise<Item[]> {
   if (folder == null && root === "with-me") return api.sharedWithMe(page);
   if (folder == null && root === "by-me") return api.sharedByMe(page);
-  return api.files(folder, page, root === "mine");
+  return api.files(folder, page, root === "mine", listing);
 }
 
 /**
@@ -91,14 +94,20 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   // (after an upload, rename, delete) keeps its rows on screen instead of
   // flashing a skeleton and replaying every row's entrance; only a new
   // folder (or another view of the top level) shows the skeleton.
-  const [loadedFolder, setLoadedFolder] = useState<number | RootView | undefined>(undefined);
-  const loadedRef = useRef<number | RootView | undefined>(undefined);
+  // The same goes for the order and type they were asked for in: `listing`.
+  const [loaded, setLoaded] = useState<{ place: number | RootView; listing: string } | null>(null);
+  const loadedRef = useRef(loaded);
+  loadedRef.current = loaded;
+  const [loading, setLoading] = useState(false);
   const shownCount = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<Record<number, string>>({});
   const [view, setView] = useState<ViewMode>(
     () => (localStorage.getItem("unidisk_view") as ViewMode) || "list"
   );
+  const [sort, setSort] = useState<FolderSort>(savedSort);
+  // What the folder on screen is narrowed down to; another one shows everything.
+  const [onlyType, setOnlyType] = useState<{ place: number | RootView; type: SearchFilters["type"] } | null>(null);
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<SearchFilters>(NO_FILTERS);
   // null: whenever something is searched for.
@@ -124,6 +133,11 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   const shownPlace = useRef(place);
   shownPlace.current = place;
   const lastLoad = useRef(0);
+  if (onlyType && onlyType.place !== place) setOnlyType(null);
+  const type = onlyType?.place === place ? onlyType.type : "any";
+  const listing = `${place} ${sort} ${type}`;
+  // What's asked for isn't what `items` holds, yet.
+  const pending = loaded?.listing !== listing;
 
   const load = useCallback(() => {
     const folder = current.id ?? root;
@@ -131,34 +145,38 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     if (shownPlace.current !== folder) return;
     const run = ++lastLoad.current;
     const outdated = () => shownPlace.current !== folder || lastLoad.current !== run;
-    setError(null);
+    const done = () => {
+      setLoaded({ place: folder, listing });
+      setLoading(false);
+    };
+    setLoading(true);
     // A refresh re-reads as many rows as are shown, so rows added with
     // "Load more" don't silently disappear.
-    const limit = loadedRef.current === folder
+    const limit = loadedRef.current?.place === folder
       ? Math.min(folder === "with-me" || folder === "by-me" ? MAX_SHARED_PAGE : MAX_PAGE,
         Math.max(PAGE_SIZE, shownCount.current))
       : PAGE_SIZE;
-    fetchItems(current.id, root, { limit, offset: 0 })
+    fetchItems(current.id, root, { limit, offset: 0 }, listingParams(sort, type))
       .then((page) => {
         if (outdated()) return;
         setItems(page);
-        loadedRef.current = folder;
-        setLoadedFolder(folder);
+        setError(null);
+        done();
         setHasMore(page.length === limit);
       })
       .catch((e) => {
         if (outdated()) return;
         setError(e instanceof ApiError ? e.message : String(e));
         // A failed refresh keeps what's shown; a failed open must not show
-        // the previous folder's rows under this one's name.
-        if (loadedRef.current !== folder) {
+        // the previous folder's rows under this one's name, nor rows of
+        // another order or type under the one chosen now.
+        if (loadedRef.current?.listing !== listing) {
           setItems([]);
           setHasMore(false);
         }
-        loadedRef.current = folder;
-        setLoadedFolder(folder);
+        done();
       });
-  }, [current.id, root]);
+  }, [current.id, root, sort, type, listing]);
 
   useEffect(load, [load]);
 
@@ -172,7 +190,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
     const run = lastLoad.current;
     setLoadingMore(true);
     try {
-      const page = await fetchItems(current.id, root, { limit: PAGE_SIZE, offset: items.length });
+      const page = await fetchItems(current.id, root, { limit: PAGE_SIZE, offset: items.length }, listingParams(sort, type));
       // Moved on, or the list was re-read meanwhile (so offsets changed).
       if (shownPlace.current !== from || lastLoad.current !== run) return;
       // A scan can add or rename entries between pages, shifting offsets;
@@ -217,6 +235,11 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   function setViewMode(v: ViewMode) {
     setView(v);
     localStorage.setItem("unidisk_view", v);
+  }
+
+  function changeSort(s: FolderSort) {
+    setSort(s);
+    localStorage.setItem("unidisk_sort", s);
   }
 
   function changeRoot(v: RootView) {
@@ -465,9 +488,13 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
   // which the page already says: marking every row would only be noise.
   const markShared = searching || (atRoot ? scope === "mine" : !current.shared);
   shownCount.current = items.length;
+  // What's shared is listed by when it was shared.
+  const sortable = searching || root === "mine" || root === "all" || !atRoot;
+  const order: FolderSort = searching ? filters.sort : sort;
+  const nothingToSort = !pending && !error && items.length === 0 && type === "any";
   const movable = (node: Item) => canUpload && !!node.can_modify;
   const choosable = shown.filter(movable);
-  const selection = useSelection(choosable, searching ? "search" : String(place));
+  const selection = useSelection(choosable, searching ? "search" : `${place} ${type}`);
   const picking = selection.selected.length > 0;
 
   /** Opens an item; with Ctrl, Cmd or Shift held, selects it instead. */
@@ -499,6 +526,8 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
       className={cn(CHECKBOX, !picking && REVEAL, className)}
     />
   );
+  const sortBy = !sortable ? undefined
+    : (s: SearchFilters["sort"]) => (searching ? setFilters({ ...filters, sort: s }) : changeSort(s));
   const today = new Date().toDateString();
 
   const rowActions = (node: Item) => {
@@ -636,7 +665,7 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         </div>
 
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-          <div className="relative min-w-0 flex-1 sm:flex-none">
+          <div className="relative min-w-0 flex-1 basis-full sm:flex-none sm:basis-auto">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               placeholder="Search files…"
@@ -709,29 +738,48 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         <SearchFilterBar filters={filters} onChange={setFilters} accounts={Object.values(accounts)} />
       )}
 
-      {!atRoot && !searching && (
-        <FolderAccess key={current.id} folder={current} />
+      {!searching && (!atRoot || (sortable && !nothingToSort)) && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+          {!atRoot && (
+            <div className="min-w-0 flex-1 basis-64 space-y-2">
+              <FolderAccess key={current.id} folder={current} />
+              {readOnly && (
+                <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+                  <Cloud className="mt-px h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Indexed from {providerTitle(sourceAccount?.provider)}
+                    {sourceAccount?.display_name ? ` (${sourceAccount.display_name})` : ""} · read-only in UniDisk
+                    {current.syncedAt ? ` · last scanned ${formatAgo(current.syncedAt)}` : ""}
+                  </span>
+                </p>
+              )}
+            </div>
+          )}
+          {!nothingToSort && (
+            <FolderControls sort={sort} onSort={changeSort} type={type} onType={(t) => setOnlyType({ place, type: t })} />
+          )}
+        </div>
       )}
 
-      {readOnly && !searching && (
-        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Cloud className="h-3.5 w-3.5" />
-          Indexed from {providerTitle(sourceAccount?.provider)}
-          {sourceAccount?.display_name ? ` (${sourceAccount.display_name})` : ""} · read-only in UniDisk
-          {current.syncedAt ? ` · last scanned ${formatAgo(current.syncedAt)}` : ""}
-        </p>
-      )}
-
-      {(searching ? search.results?.error : error) && (
+      {(searching ? search.results?.error : !pending && error) && (
         <p role="alert" className="text-sm text-destructive">{searching ? search.results?.error : error}</p>
       )}
 
       {/* Content */}
-      {loadedFolder !== place && !searching ? (
+      {!searching && (loaded?.place !== place || (pending && items.length === 0)) ? (
         <LoadingState view={view} />
       ) : shown.length === 0 ? (
         // After a failed load the error says what happened; "empty" would be wrong.
-        (searching ? search.results?.error || search.results?.next || search.loading : error) ? null : (
+        (searching ? search.results?.error || search.results?.next || search.loading : error) ? null
+        : !searching && type !== "any" ? (
+          <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed px-4 py-16 text-center">
+            <div>
+              <p className="text-sm font-medium">No {TYPES.find(([t]) => t === type)?.[1].toLowerCase()} in this folder</p>
+              <p className="text-sm text-muted-foreground">To look in every folder, use the search filters.</p>
+            </div>
+            <Button size="sm" variant="outline" onClick={() => setOnlyType(null)}>Show everything</Button>
+          </div>
+        ) : (
           <EmptyState
             place={searching ? "search" : !atRoot ? (readOnly ? "indexed" : "folder") : root}
             canUpload={canAddHere && !searching}
@@ -797,10 +845,10 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
                     />
                   </TableHead>
                 )}
-                <TableHead>Name</TableHead>
+                <SortHead column="name" title="Name" order={order} onOrder={sortBy} />
                 {extra && <TableHead className="hidden w-56 md:table-cell">{extra.title}</TableHead>}
-                <TableHead className="hidden w-32 sm:table-cell">Size</TableHead>
-                <TableHead className="hidden w-44 sm:table-cell">Modified</TableHead>
+                <SortHead column="size" title="Size" order={order} onOrder={sortBy} className="hidden w-32 sm:table-cell" />
+                <SortHead column="modified" title="Modified" order={order} onOrder={sortBy} className="hidden w-44 sm:table-cell" />
                 <TableHead className="w-12" />
               </TableRow>
             </TableHeader>
@@ -856,9 +904,9 @@ export function FilesPage({ scope }: { scope: "mine" | "shared" }) {
         </div>
       )}
 
-      {(searching ? search.results?.next : hasMore && loadedFolder === place) && (
+      {(searching ? search.results?.next : hasMore && loaded?.place === place) && (
         <div className="flex justify-center">
-          <Button variant="outline" size="sm" onClick={searching ? search.more : loadMore} disabled={searching ? search.loading : loadingMore}>
+          <Button variant="outline" size="sm" onClick={searching ? search.more : loadMore} disabled={searching ? search.loading : loadingMore || loading}>
             {(searching ? search.loading : loadingMore) && <Loader2 className="h-4 w-4 animate-spin" />}
             {searching && shown.length === 0 ? "Keep looking" : "Load more"}
           </Button>
@@ -944,6 +992,34 @@ const EXTRA_COLUMN: Partial<Record<RootView, {
       + (entries.length > 2 ? ` and ${entries.length - 2} more` : ""),
   },
 };
+
+/** SortHead is a column's title; clicking it orders by the column, and again turns that round. */
+function SortHead({ column, title, order, onOrder, className }: {
+  column: keyof typeof COLUMN_SORTS; title: string; order: FolderSort;
+  /** Absent where the order is fixed. */
+  onOrder?: (s: SearchFilters["sort"]) => void;
+  className?: string;
+}) {
+  if (!onOrder) return <TableHead className={className}>{title}</TableHead>;
+  const [first, second] = COLUMN_SORTS[column];
+  const active = order === first || order === second;
+  const Arrow = isAscending(order) ? ArrowUp : ArrowDown;
+  return (
+    <TableHead className={className} aria-sort={active ? (isAscending(order) ? "ascending" : "descending") : undefined}>
+      <button
+        type="button"
+        onClick={() => onOrder(order === first ? second : first)}
+        className={cn(
+          "-mx-1.5 inline-flex items-center gap-1 rounded px-1.5 py-1 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+          active && "text-foreground",
+        )}
+      >
+        {title}
+        {active && <Arrow className="h-3.5 w-3.5" aria-hidden />}
+      </button>
+    </TableHead>
+  );
+}
 
 /** An item's size, unless it's a folder or the provider doesn't tell. */
 const sizeOf = (node: Item) =>

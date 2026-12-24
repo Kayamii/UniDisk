@@ -16,7 +16,7 @@ async function signIn(page: Page, email?: string) {
 
 const box = (page: Page) => page.getByRole("textbox", { name: "Search files and folders" });
 const filters = (page: Page) => page.getByRole("group", { name: "Search filters" });
-const rows = (page: Page) => page.getByRole("row").filter({ has: page.getByRole("button") });
+const rows = (page: Page) => page.getByRole("row").filter({ has: page.getByRole("button", { name: /^Actions for/ }) });
 
 async function choose(page: Page, filter: string, option: string) {
   await filters(page).getByRole("combobox", { name: filter }).click();

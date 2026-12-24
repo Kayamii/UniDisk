@@ -1,13 +1,13 @@
 import type { AccountRef } from "@/lib/api";
 import { providerTitle } from "@/lib/providers";
-import { hasFilters, NO_FILTERS, type SearchFilters } from "@/lib/search";
+import { hasFilters, NO_FILTERS, type FolderSort, type SearchFilters } from "@/lib/search";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 type Option = [value: string, label: string];
 
-const TYPES: Option[] = [
+export const TYPES: Option[] = [
   ["any", "Any type"], ["folder", "Folders"], ["document", "Documents"], ["image", "Images"],
   ["video", "Videos"], ["audio", "Audio"], ["archive", "Archives"], ["other", "Other files"],
 ];
@@ -20,7 +20,8 @@ const DATES: Option[] = [
   ["0", "Any time"], ["1", "Last 24 hours"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["365", "Last year"],
 ];
 const SORTS: Option[] = [
-  ["newest", "Newest first"], ["oldest", "Oldest first"], ["name", "Name"], ["largest", "Largest first"],
+  ["name", "Name, A to Z"], ["name-desc", "Name, Z to A"], ["newest", "Newest first"], ["oldest", "Oldest first"],
+  ["largest", "Largest first"], ["smallest", "Smallest first"],
 ];
 
 /**
@@ -61,6 +62,19 @@ export function SearchFilterBar({
           Clear filters
         </Button>
       )}
+    </div>
+  );
+}
+
+/** FolderControls orders the folder on screen, and narrows it down to a type. */
+export function FolderControls({ sort, onSort, type, onType }: {
+  sort: FolderSort; onSort: (s: FolderSort) => void;
+  type: SearchFilters["type"]; onType: (t: SearchFilters["type"]) => void;
+}) {
+  return (
+    <div role="group" aria-label="This folder" className="ml-auto grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto">
+      <Filter label="Show" options={TYPES} value={type} onChange={(v) => onType(v as SearchFilters["type"])} />
+      <Filter label="Order" options={[...SORTS, ["type", "Type"]]} value={sort} onChange={(v) => onSort(v as FolderSort)} />
     </div>
   );
 }

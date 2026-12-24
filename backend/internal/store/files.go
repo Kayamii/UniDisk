@@ -59,40 +59,6 @@ func (s *Store) FileByID(ctx context.Context, id int64) (*File, error) {
 		`SELECT `+fileCols+` FROM files WHERE id = ?`, id))
 }
 
-// ListChildren returns the direct children of parentID (NULL parent = root),
-// folders first then files, alphabetically. limit <= 0 returns every child
-// (the v1.0.0 behaviour); otherwise at most limit children after offset.
-func (s *Store) ListChildren(ctx context.Context, parentID *int64, limit, offset int) ([]*File, error) {
-	var (
-		rows *sql.Rows
-		err  error
-	)
-	q := `SELECT ` + fileCols + ` FROM files WHERE parent_id `
-	order := ` ORDER BY is_dir DESC, name COLLATE NOCASE ASC, id ASC LIMIT ? OFFSET ?`
-	if limit <= 0 {
-		limit, offset = -1, 0 // SQLite: LIMIT -1 means no limit
-	}
-	if parentID == nil {
-		rows, err = s.db.QueryContext(ctx, q+`IS NULL`+order, limit, offset)
-	} else {
-		rows, err = s.db.QueryContext(ctx, q+`= ?`+order, *parentID, limit, offset)
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []*File
-	for rows.Next() {
-		f, err := s.scanFileRows(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, f)
-	}
-	return out, rows.Err()
-}
-
 // escapeLike escapes LIKE wildcards so user input is treated literally.
 func escapeLike(s string) string {
 	r := make([]byte, 0, len(s))
@@ -201,15 +167,6 @@ func (s *Store) scanFile(row *sql.Row) (*File, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	if err != nil {
-		return nil, err
-	}
-	return &f, nil
-}
-
-func (s *Store) scanFileRows(rows *sql.Rows) (*File, error) {
-	var f File
-	err := rows.Scan(f.scanDest()...)
 	if err != nil {
 		return nil, err
 	}

@@ -403,9 +403,9 @@ export const api = {
     request<void>("PUT", `/api/accounts/${accountId}`, { sync_interval_minutes: minutes }),
 
   // Files. Pass a page to fetch a window of a large folder. mineOnly keeps
-  // an admin's top level to their own items.
-  files: (parent?: number | null, page?: Page, mineOnly = false) => {
-    const q = new URLSearchParams();
+  // an admin's top level to their own items; listing: see listingParams.
+  files: (parent?: number | null, page?: Page, mineOnly = false, listing?: Record<string, string>) => {
+    const q = new URLSearchParams(listing);
     if (parent != null) q.set("parent", String(parent));
     else if (mineOnly) q.set("owner", "me");
     if (page) {

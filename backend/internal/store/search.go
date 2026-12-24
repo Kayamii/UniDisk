@@ -190,16 +190,8 @@ func (s *Store) searchMatches(ctx context.Context, c Caller, q SearchQuery, limi
 			OR id IN (SELECT i.id`+shared+`))`, c.UserID, c.RoleID, c.UserID, c.RoleID)
 	}
 	// Last, because it's the slowest to check.
-	switch q.Type {
-	case "", TypeAny:
-	case TypeFile:
-		and(`is_dir = 0`)
-	case TypeFolder:
-		and(`is_dir = 1`)
-	case "image", "video", "audio":
-		and(`is_dir = 0 AND mime_type LIKE ?`, q.Type+"/%")
-	default:
-		and(`is_dir = 0 AND `+fileTypeSQL+` = ?`, q.Type)
+	if cond, a := typeCondition(q.Type); cond != "" {
+		and(cond, a...)
 	}
 	key, dir, after := sortKeys[q.Sort], `DESC`, `<`
 	if q.Ascending {

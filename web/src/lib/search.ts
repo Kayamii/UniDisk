@@ -12,7 +12,9 @@ export interface SearchFilters {
   sort: SearchSort;
 }
 
-export type SearchSort = "newest" | "oldest" | "name" | "largest";
+export type SearchSort = "name" | "name-desc" | "newest" | "oldest" | "largest" | "smallest";
+/** A folder can also be ordered by type. */
+export type FolderSort = SearchSort | "type";
 
 export const NO_FILTERS: SearchFilters = { type: "any", accounts: [], minSize: 0, days: 0, sort: "newest" };
 
@@ -21,12 +23,35 @@ export function hasFilters(f: SearchFilters): boolean {
   return f.type !== "any" || f.accounts.length > 0 || f.minSize > 0 || f.days > 0;
 }
 
-const SORTS: Record<SearchSort, [sort: string, order: string]> = {
+const SORTS: Record<FolderSort, [sort: string, order: string]> = {
   newest: ["modified", "desc"],
   oldest: ["modified", "asc"],
   name: ["name", "asc"],
+  "name-desc": ["name", "desc"],
   largest: ["size", "desc"],
+  smallest: ["size", "asc"],
+  type: ["type", "asc"],
 };
+
+/** What clicking a column's title orders by: first this, then the other way round. */
+export const COLUMN_SORTS = {
+  name: ["name", "name-desc"], size: ["largest", "smallest"], modified: ["newest", "oldest"],
+} satisfies Record<string, [SearchSort, SearchSort]>;
+
+/** The order last chosen for folders, in this browser. */
+export function savedSort(): FolderSort {
+  const s = localStorage.getItem("unidisk_sort");
+  return s && Object.keys(SORTS).includes(s) ? (s as FolderSort) : "name";
+}
+
+/** The query parameters that order a folder and limit it to a type. */
+export function listingParams(sort: FolderSort, type: SearchFilters["type"]): Record<string, string> {
+  const [by, order] = SORTS[sort];
+  return { sort: by, order, ...(type !== "any" && { type }) };
+}
+
+/** Whether an order goes up: A to Z, oldest or smallest first. */
+export const isAscending = (sort: FolderSort) => SORTS[sort][1] === "asc";
 
 /** searchParams is the query string of GET /api/files/search. */
 export function searchParams(query: string, f: SearchFilters, cursor?: string): URLSearchParams {

@@ -150,23 +150,6 @@ func (s *Store) Unshare(ctx context.Context, fileID int64, kind string, principa
 	return err
 }
 
-// ListRootOwnedBy returns the root items a user owns: a non-files.all user's
-// home. Paging as in ListChildren.
-func (s *Store) ListRootOwnedBy(ctx context.Context, userID int64, limit, offset int) ([]*File, error) {
-	if limit <= 0 {
-		limit, offset = -1, 0
-	}
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+fileCols+` FROM files
-		 WHERE parent_id IS NULL AND origin = 'managed' AND user_id = ?
-		 ORDER BY is_dir DESC, name COLLATE NOCASE ASC, id ASC LIMIT ? OFFSET ?`,
-		userID, limit, offset)
-	if err != nil {
-		return nil, err
-	}
-	return collectFiles(rows)
-}
-
 func collectFiles(rows *sql.Rows) ([]*File, error) {
 	defer func() { _ = rows.Close() }()
 	var out []*File

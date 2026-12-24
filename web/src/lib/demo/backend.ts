@@ -14,7 +14,7 @@ import { canSee, changeShares, directory, fileAccess, grant, listRoot, moveFiles
   requireModifiable, requirePrivilege, requireVisible, requireWritableFolder, sharedByMe, sharedWithMe,
   requirePool, seesPool, usageByUser, view } from "./access";
 import { advanceScans, isDiscoveredNode, latestScans, nextSync, startScan, stopScan } from "./discovery";
-import { search as searchFiles } from "./search";
+import { listing, search as searchFiles } from "./search";
 import { DEMO_PASSWORD } from "./credentials";
 import { ALL_PRIVILEGES, DEMO_ADMIN, GB } from "./seed";
 import { db, getBlob, nextId, persist, putBlob } from "./store";
@@ -132,12 +132,6 @@ function newItemShares(user: User, parent: number | null, v?: Visibility): (Prin
   const permission = v?.permission ?? "view";
   if (mode === "everyone") return [{ principal_kind: "everyone", principal_id: 0, name: "Everyone", permission }];
   return mode === "custom" ? (v?.people ?? []).map((p) => ({ ...p, permission })) : [];
-}
-
-/** Files sort folders first, then by name — same as the real listing. */
-function sortNodes(a: FileNode, b: FileNode): number {
-  if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
-  return a.name.localeCompare(b.name);
 }
 
 function keyPrefix(): string {
@@ -395,10 +389,10 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   if (method === "GET" && path === "/api/files") {
     const parent = params.has("parent") ? Number(params.get("parent")) : null;
     const me = currentUser();
-    if (parent == null) return send(page(listRoot(me, params.get("owner") === "me").sort(sortNodes), params));
+    if (parent == null) return send(page(listing(listRoot(me, params.get("owner") === "me"), params), params));
     requireVisible(me, parent);
-    const listing = state.files.filter((f) => f.parent_id === parent).map((f) => view(me, f)).sort(sortNodes);
-    return send(page(listing, params));
+    const inside = state.files.filter((f) => f.parent_id === parent).map((f) => view(me, f));
+    return send(page(listing(inside, params), params));
   }
 
   if (method === "POST" && path === "/api/files/folder") {
