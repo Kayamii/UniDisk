@@ -180,6 +180,21 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: false
+          build-args: VERSION=9.9.9
           tags: unidisk:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Load the amd64 image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          build-args: VERSION=9.9.9
+          tags: unidisk:ci
+          cache-from: type=gha
+      - name: The image knows its version
+        run: |
+          got=$(docker run --rm unidisk:ci --version)
+          echo "$got"
+          [ "$got" = "UniDisk 9.9.9" ]

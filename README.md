@@ -444,6 +444,7 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `POST` | `/api/accounts/{id}/scan` | Index an account's existing content (`202`; `200` if one is already running) |
 | `DELETE` | `/api/accounts/{id}/scan` | Stop the scan in progress, keeping what it indexed (`404` if there is none) |
 | `PUT` | `/api/accounts/{id}` | Scan the account again every `sync_interval_minutes`: 60 to 43200, or 0 for off |
+| `GET` | `/api/version` | The running version, for signed-in users and API keys |
 | `GET` | `/api/scans` | Latest scan per account: status, progress, items added, updated and removed, error |
 | `GET` | `/s/{token}` | Public download (no auth) |
 

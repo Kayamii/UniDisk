@@ -73,6 +73,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	registry := provider.NewRegistry()
 	ps := pool.NewService(st, registry, box)
 	srv := NewServer(st, authSvc, tokens, registry, ps, discovery.New(st, ps, registry), box, "")
+	srv.Version = "1.2.3-test"
 	return &testEnv{t: t, store: st, tokens: tokens, handler: srv.Handler(nil), adminID: admin.ID, token: token}
 }
 

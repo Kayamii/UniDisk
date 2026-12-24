@@ -18,6 +18,9 @@ All notable changes to UniDisk are documented here. The format is based on
   parameters, and gives further pages through the `X-Next-Cursor` header.
 - Search finds folders too, and says which folder each result is in, with a link
   to it. In the API, folders need `type=any` or `type=folder`.
+- The running version shows at the bottom of the sidebar, with a link to its
+  release notes, in `GET /api/version` for signed-in users, in the log at
+  startup and with `unidisk --version`.
 
 ### Changed
 - Search looks for every word in any order, instead of the exact phrase, and

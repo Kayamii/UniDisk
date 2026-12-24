@@ -46,6 +46,7 @@ var otherRoutes = map[string]string{
 	"GET /api/files/shared-by-me":        "lists only the caller's own trees",
 	"GET /api/directory":                 "share picker: session only, searches of 2+ characters, at most 10 users",
 	"GET /api/health":                    "public, no data",
+	"GET /api/version":                   "any signed-in caller",
 	"POST /api/auth/login":               "public; rate limited",
 	"GET /api/auth/me":                   "the caller's own profile",
 	"POST /api/auth/change-password":     "the caller's own password",

@@ -1,6 +1,10 @@
 services:
   unidisk:
-    build: .
+    build:
+      context: .
+      args:
+        # Shown in the app. UNIDISK_VERSION=$(git describe --tags) when building.
+        VERSION: "${UNIDISK_VERSION:-dev}"
     image: unidisk:latest
     ports:
       # Host port is configurable; defaults to 8080. Override with UNIDISK_PORT

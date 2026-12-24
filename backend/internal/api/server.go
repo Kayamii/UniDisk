@@ -25,6 +25,8 @@ type Server struct {
 	scanner   *discovery.Scanner
 	crypto    *crypto.Box
 	publicURL string
+	// Version is the running release, for signed-in users.
+	Version string
 
 	// Brute-force protection for password checks (ratelimit.go).
 	limiter            *failLimiter
@@ -59,6 +61,11 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	handle("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+
+	// Not part of the health check: outsiders needn't know what's running.
+	handle("GET /api/version", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"version": s.Version})
+	}))
 
 	// Auth. The first admin is seeded from env on boot; there is no
 	// self-registration endpoint.

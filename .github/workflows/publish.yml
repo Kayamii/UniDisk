@@ -193,6 +193,12 @@ jobs:
           flavor: |
             latest=false
 
+      - name: Name the version
+        id: name
+        env:
+          RELEASE: ${{ needs.version.outputs.version }}
+        run: echo "version=${RELEASE:-main-${GITHUB_SHA::7}}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push
         id: build
         uses: docker/build-push-action@v7
@@ -200,6 +206,7 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
+          build-args: VERSION=${{ steps.name.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha

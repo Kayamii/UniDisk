@@ -32,6 +32,8 @@ WORKDIR /src
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
+# Shown in the app and by `unidisk --version`. Releases pass theirs.
+ARG VERSION=dev
 # Falls back to the native gcc when not actually cross-compiling.
 RUN set -eux; \
     case "$TARGETARCH" in \
@@ -41,7 +43,7 @@ RUN set -eux; \
     esac; \
     if ! command -v "$cc" >/dev/null 2>&1; then cc=gcc; fi; \
     CGO_ENABLED=1 CC="$cc" GOOS="${TARGETOS:-linux}" GOARCH="$TARGETARCH" \
-        go build -trimpath -ldflags="-s -w" -o /out/unidisk ./cmd/unidisk
+        go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o /out/unidisk ./cmd/unidisk
 
 # --- Stage 3: minimal runtime ---
 FROM debian:bookworm-slim

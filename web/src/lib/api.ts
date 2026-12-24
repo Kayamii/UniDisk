@@ -383,6 +383,8 @@ export const api = {
       `/api/oauth/${provider}/start${accountId ? `?account=${accountId}` : ""}`,
     ),
 
+  version: () => request<{ version: string }>("GET", "/api/version"),
+
   // Discovery: index content that already exists in an account.
   scans: () => request<Scan[]>("GET", "/api/scans"),
   startScan: (accountId: number) => request<Scan>("POST", `/api/accounts/${accountId}/scan`),
