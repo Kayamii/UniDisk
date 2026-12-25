@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,7 +36,7 @@ func TestStatsContent(t *testing.T) {
 	e.tok["storage"], _ = e.tokens.Issue(u.ID)
 
 	// Whoever manages accounts but not files gets the totals and no names,
-	// also when an admin's request filled the cache or theirs did.
+	// whoever's request the cache was filled by.
 	for _, actor := range []string{"storage", "admin", "storage"} {
 		rec := e.as(actor, http.MethodGet, "/api/stats", nil, nil)
 		body := rec.Body.String()
@@ -56,13 +57,13 @@ func TestStatsContent(t *testing.T) {
 		}
 	}
 
-	// A deleted file leaves the list at once, though the totals are kept a while.
+	// A deleted file leaves the list at once.
 	if rec := e.as("admin", http.MethodDelete, "/api/files/"+itoa(e.item["private"]), nil, nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
 	}
 	s := decode[statsJSON](t, e.as("admin", http.MethodGet, "/api/stats", nil, nil))
-	if len(s.Content.Largest) != 3 || s.Content.Files != 4 {
-		t.Errorf("after a delete: %d largest and %d files, want 3 and the kept 4", len(s.Content.Largest), s.Content.Files)
+	if len(s.Content.Largest) != 3 {
+		t.Errorf("after a delete: %d largest, want 3", len(s.Content.Largest))
 	}
 
 	// Disconnecting an account shows at once.
@@ -109,17 +110,35 @@ func TestContentCache(t *testing.T) {
 	if n := files(); n != 0 {
 		t.Fatalf("%d files, want none", n)
 	}
+	if c.until.After(time.Now().Add(contentMaxAge)) {
+		t.Errorf("kept until %v, want a minute at most", c.until)
+	}
+	c.until = time.Now().Add(time.Hour)
 	add("one")
 	if n := files(); n != 0 {
-		t.Errorf("%d files within a minute, want the kept 0", n)
+		t.Errorf("%d files meanwhile, want the kept 0", n)
 	}
-	c.at = time.Now().Add(-contentMaxAge)
+	c.until = time.Now()
 	if n := files(); n != 1 {
-		t.Errorf("%d files a minute later, want 1", n)
+		t.Errorf("%d files later, want 1", n)
 	}
 	add("two")
 	c.clear()
 	if n := files(); n != 2 {
 		t.Errorf("%d files once cleared, want 2", n)
 	}
+
+	// Many at once, some of them clearing it.
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Go(func() {
+			if i%5 == 0 {
+				c.clear()
+			}
+			if got, err := c.get(context.Background(), e.store); err != nil || got.Files != 2 {
+				t.Errorf("concurrent get = %+v (%v), want 2 files", got, err)
+			}
+		})
+	}
+	wg.Wait()
 }

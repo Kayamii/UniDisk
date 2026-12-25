@@ -243,7 +243,8 @@ export interface PoolStats {
   available_bytes: number;
   account_count: number;
   accounts: AccountSummary[];
-  content: PoolContent;
+  /** Missing if the server couldn't read it. */
+  content?: PoolContent;
 }
 
 export interface Totals {

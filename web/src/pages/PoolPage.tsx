@@ -162,7 +162,7 @@ export function PoolPage() {
               <AccountCard
                 key={a.id}
                 account={a}
-                files={stats.content.by_account.find((c) => c.account_id === a.id)?.files ?? 0}
+                files={stats.content?.by_account.find((c) => c.account_id === a.id)?.files ?? 0}
                 threshold={threshold}
                 highlighted={hovered === a.id}
                 onHover={setHovered}
@@ -172,8 +172,9 @@ export function PoolPage() {
         )}
       </div>
 
-      {stats.content.files > 0 && <Stored content={stats.content} />}
-      <LargestFiles files={stats.content.largest ?? []} accounts={new Map(stats.accounts.map((a) => [a.id, a.display_name]))} />
+      {!stats.content ? <p className="text-sm text-destructive">Couldn’t load what’s stored.</p>
+        : stats.content.files > 0 && <Stored content={stats.content} />}
+      <LargestFiles files={stats.content?.largest ?? []} accounts={new Map(stats.accounts.map((a) => [a.id, a.display_name]))} />
 
       <UsageByUser />
     </div>
@@ -189,8 +190,7 @@ function Stored({ content }: { content: PoolContent }) {
       <div>
         <h2 className="text-sm font-medium text-muted-foreground">What’s stored</h2>
         <p className="text-xs text-muted-foreground">
-          Files uploaded to UniDisk or indexed from a provider, as of the last minute. Anything else on the accounts
-          isn’t included.
+          Files uploaded to UniDisk or indexed from a provider. Anything else on the accounts isn’t included.
         </p>
       </div>
       <Card>
@@ -399,7 +399,11 @@ function AccountCard({
           </div>
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-medium">{a.display_name}</p>
-            <p className="text-xs text-muted-foreground">{providerTitle(a.provider)} · {count(files, "file", "files")}</p>
+            <p className="text-xs text-muted-foreground">
+              {providerTitle(a.provider)}
+              {/* Not "0 files": the account may hold some that aren't indexed. */}
+              {files > 0 && <> · {count(files, "file", "files")} in UniDisk</>}
+            </p>
           </div>
           {limited && <StateBadge state={state} />}
         </div>

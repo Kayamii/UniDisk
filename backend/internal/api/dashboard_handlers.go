@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"slices"
 	"sync"
@@ -17,7 +18,7 @@ type poolStats struct {
 	AvailableBytes int64            `json:"available_bytes"`
 	AccountCount   int              `json:"account_count"`
 	Accounts       []accountSummary `json:"accounts"`
-	Content        poolContent      `json:"content"`
+	Content        *poolContent     `json:"content,omitempty"` // missing if it couldn't be read
 }
 
 // poolContent is what the pool holds. Largest names other people's files, so
@@ -27,29 +28,35 @@ type poolContent struct {
 	Largest []store.LargeFile `json:"largest,omitzero"`
 }
 
-// contentMaxAge is how long the pool's content isn't added up again.
-const contentMaxAge = time.Minute
+// The pool's content isn't added up again for contentWait times as long as
+// it took, a minute at most: a small pool is always up to date, and a huge
+// one doesn't keep the database busy.
+const (
+	contentWait   = 50
+	contentMaxAge = time.Minute
+)
 
 // contentCache keeps the last store.PoolContent. The lock is held while it's
 // read, so requests that arrive together wait for one result.
 type contentCache struct {
 	mu      sync.Mutex
 	content *store.Content
-	at      time.Time
+	until   time.Time // when to read it again
 }
 
 func (c *contentCache) get(ctx context.Context, s *store.Store) (*store.Content, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.content != nil && time.Since(c.at) < contentMaxAge {
+	if c.content != nil && time.Now().Before(c.until) {
 		return c.content, nil
 	}
 	// Finished even if the client leaves, or reloading would start it over.
+	start := time.Now()
 	content, err := s.PoolContent(context.WithoutCancel(ctx))
 	if err != nil {
 		return nil, err
 	}
-	c.content, c.at = content, time.Now()
+	c.content, c.until = content, time.Now().Add(min(contentWait*time.Since(start), contentMaxAge))
 	return content, nil
 }
 
@@ -158,16 +165,23 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	stats.AvailableBytes = availableBytes(accounts)
-	if stats.Content.Content, err = s.content.get(r.Context(), s.store); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not load stats")
-		return
-	}
-	// Not kept: a file that was just deleted shouldn't be listed.
-	if effectiveHas(r, store.PrivFilesAll) {
-		if stats.Content.Largest, err = s.store.LargestFiles(r.Context()); err != nil {
-			writeError(w, http.StatusInternalServerError, "could not load stats")
-			return
-		}
+	if stats.Content, err = s.poolContent(r); err != nil {
+		log.Printf("read the pool's content: %v", err) // the capacity still helps
 	}
 	writeJSON(w, http.StatusOK, stats)
+}
+
+func (s *Server) poolContent(r *http.Request) (*poolContent, error) {
+	content, err := s.content.get(r.Context(), s.store)
+	if err != nil {
+		return nil, err
+	}
+	c := &poolContent{Content: content}
+	// Not kept: a file that was just deleted shouldn't be listed.
+	if effectiveHas(r, store.PrivFilesAll) {
+		if c.Largest, err = s.store.LargestFiles(r.Context()); err != nil {
+			return nil, err
+		}
+	}
+	return c, nil
 }

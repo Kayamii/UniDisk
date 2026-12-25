@@ -97,6 +97,19 @@ test("an admin sees what the pool holds", async ({ page }) => {
   await expect(page.getByRole("dialog")).toContainText("db-2026-08-14.sql.gz");
 });
 
+test("uploads on a disconnected account are still counted, and said to be lost", async ({ page }) => {
+  await signIn(page, "admin@unidisk.local");
+  await page.getByRole("link", { name: "Providers" }).click();
+  await page.getByRole("button", { name: "Disconnect Backblaze B2 · cold" }).click();
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await expect(page.getByText("Account disconnected")).toBeVisible();
+  await page.getByRole("link", { name: "Storage Pool" }).click();
+  await expect(page.getByText(/^5 files \(.* MB\) can’t be opened/)).toBeVisible();
+  const largest = page.getByRole("list", { name: "Largest files" }).getByRole("listitem").first();
+  await expect(largest).toContainText("in Backups");
+  await expect(largest).not.toContainText("Backblaze");
+});
+
 test("whoever manages accounts but not files sees no file names", async ({ page }) => {
   // The demo has no such role, so take files.all away from the admin's.
   await signIn(page, "admin@unidisk.local");
