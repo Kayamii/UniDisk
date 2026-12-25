@@ -288,7 +288,9 @@ can switch to just their own; they set what new files start as under
 **Storage Pool → New files**.
 
 **Storage.** Admins (`files.all` or `providers.manage`) see the pool: every
-account, how full it is, and **Usage by user**. Everyone else sees **My
+account, how full it is, **What's stored** by type, uploaded or indexed, and
+**Usage by user**. With `files.all`, they also see the largest files. The totals
+are counted at most once a minute. Everyone else sees **My
 storage**: how much they store, by type, their largest files, and how much room
 is left. Files count for the owner of the top-level folder they're in, so what
 others add to your folder counts for you. Content indexed from a provider
@@ -479,7 +481,7 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `GET` | `/api/presigned?file_id=<id>` | A file's public links: all of them for its owner (`working` is false while whoever made one can't open the file), otherwise your own. Without `file_id`, all links you made |
 | `DELETE` | `/api/presigned/{id}` | Remove a link you made, or any link to a file you own |
 | `GET` | `/api/me/usage` | What you store: total, by type, 10 largest files, items shared, and the free space for everyone |
-| `GET` | `/api/stats` | Pool capacity and accounts; needs `files.all` or `providers.manage` as well as `files.view` |
+| `GET` | `/api/stats` | Pool capacity, accounts, and under `content` what's stored: files and bytes in total, `by_origin`, `by_account` and `by_type` (up to a minute old), and with `files.all` the 10 `largest` files. Needs `files.all` or `providers.manage` as well as `files.view` |
 | `GET` | `/api/stats/users` | Files and bytes per user; same access as `/api/stats` |
 | `GET` | `/api/accounts` | Connected accounts; without `files.all` or `providers.manage`, only each one's `id` and `provider`. `next_sync_at` is when an account is scanned again by itself |
 | `POST` | `/api/accounts/{id}/scan` | Index an account's existing content (`202`; `200` if one is already running) |

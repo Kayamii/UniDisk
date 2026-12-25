@@ -1,8 +1,11 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"slices"
+	"sync"
+	"time"
 
 	"github.com/unidisk/unidisk/internal/store"
 )
@@ -14,6 +17,47 @@ type poolStats struct {
 	AvailableBytes int64            `json:"available_bytes"`
 	AccountCount   int              `json:"account_count"`
 	Accounts       []accountSummary `json:"accounts"`
+	Content        poolContent      `json:"content"`
+}
+
+// poolContent is what the pool holds. Largest names other people's files, so
+// it's left out for callers without files.all.
+type poolContent struct {
+	*store.Content
+	Largest []store.LargeFile `json:"largest,omitzero"`
+}
+
+// contentMaxAge is how long the pool's content isn't added up again.
+const contentMaxAge = time.Minute
+
+// contentCache keeps the last store.PoolContent. The lock is held while it's
+// read, so requests that arrive together wait for one result.
+type contentCache struct {
+	mu      sync.Mutex
+	content *store.Content
+	at      time.Time
+}
+
+func (c *contentCache) get(ctx context.Context, s *store.Store) (*store.Content, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.content != nil && time.Since(c.at) < contentMaxAge {
+		return c.content, nil
+	}
+	// Finished even if the client leaves, or reloading would start it over.
+	content, err := s.PoolContent(context.WithoutCancel(ctx))
+	if err != nil {
+		return nil, err
+	}
+	c.content, c.at = content, time.Now()
+	return content, nil
+}
+
+// clear is for changes too big to show up to a minute late.
+func (c *contentCache) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.content = nil
 }
 
 type accountSummary struct {
@@ -114,5 +158,16 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	stats.AvailableBytes = availableBytes(accounts)
+	if stats.Content.Content, err = s.content.get(r.Context(), s.store); err != nil {
+		writeError(w, http.StatusInternalServerError, "could not load stats")
+		return
+	}
+	// Not kept: a file that was just deleted shouldn't be listed.
+	if effectiveHas(r, store.PrivFilesAll) {
+		if stats.Content.Largest, err = s.store.LargestFiles(r.Context()); err != nil {
+			writeError(w, http.StatusInternalServerError, "could not load stats")
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, stats)
 }

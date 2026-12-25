@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, HardDrive, OctagonAlert } from "lucide-react";
 import { toast } from "sonner";
-import { api, ApiError, type AccountSummary, type PoolStats, type Settings, type UserTotal } from "@/lib/api";
+import { api, ApiError, type AccountSummary, type PoolContent, type PoolStats, type Settings, type UserTotal } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { providerTitle } from "@/lib/providers";
 import { cn, formatBytes } from "@/lib/utils";
+import { LargestFiles, OriginList, TypeList, count } from "@/components/StorageBreakdown";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -161,6 +162,7 @@ export function PoolPage() {
               <AccountCard
                 key={a.id}
                 account={a}
+                files={stats.content.by_account.find((c) => c.account_id === a.id)?.files ?? 0}
                 threshold={threshold}
                 highlighted={hovered === a.id}
                 onHover={setHovered}
@@ -170,8 +172,47 @@ export function PoolPage() {
         )}
       </div>
 
+      {stats.content.files > 0 && <Stored content={stats.content} />}
+      <LargestFiles files={stats.content.largest ?? []} accounts={new Map(stats.accounts.map((a) => [a.id, a.display_name]))} />
+
       <UsageByUser />
     </div>
+  );
+}
+
+/** Stored says what the pool's space is used for. */
+function Stored({ content }: { content: PoolContent }) {
+  const total = content.logical_bytes;
+  const orphans = content.by_account.find((a) => a.account_id === null);
+  return (
+    <section className="space-y-3">
+      <div>
+        <h2 className="text-sm font-medium text-muted-foreground">What’s stored</h2>
+        <p className="text-xs text-muted-foreground">
+          Files uploaded to UniDisk or indexed from a provider, as of the last minute. Anything else on the accounts
+          isn’t included.
+        </p>
+      </div>
+      <Card>
+        <CardContent className="space-y-6 p-6">
+          <p className="text-sm text-muted-foreground">
+            <span className="text-3xl font-semibold tracking-tight text-foreground">{formatBytes(total)}</span>{" "}
+            in {count(content.files, "file", "files")}
+            {content.folders > 0 && <> and {count(content.folders, "folder", "folders")}</>}
+          </p>
+          <TypeList types={content.by_type} total={total} />
+          {content.by_origin.discovered.files > 0 && (
+            <div className="border-t pt-6"><OriginList origins={content.by_origin} total={total} /></div>
+          )}
+          {orphans && (
+            <p className="text-xs text-muted-foreground">
+              {count(orphans.files, "file", "files")} ({formatBytes(orphans.bytes)}) can’t be opened: the account{" "}
+              {orphans.files === 1 ? "it was" : "they were"} on is no longer connected.
+            </p>
+          )}
+        </CardContent>
+      </Card>
+    </section>
   );
 }
 
@@ -217,7 +258,7 @@ function UsageByUser() {
                       {u.email}{" "}
                       {u.user_id === user?.id && <span className="ml-1 text-xs font-normal text-muted-foreground">(you)</span>}
                     </TableCell>
-                    <TableCell className="hidden text-right tabular-nums text-muted-foreground sm:table-cell">{u.files}</TableCell>
+                    <TableCell className="hidden text-right tabular-nums text-muted-foreground sm:table-cell">{u.files.toLocaleString()}</TableCell>
                     <TableCell className="text-right tabular-nums">{formatBytes(u.bytes)}</TableCell>
                     <TableCell className="hidden sm:table-cell">
                       <span className="flex items-center gap-2.5">
@@ -333,9 +374,10 @@ function Key({ className, label }: { className: string; label: string }) {
 }
 
 function AccountCard({
-  account: a, threshold, highlighted, onHover,
+  account: a, files, threshold, highlighted, onHover,
 }: {
   account: AccountSummary;
+  files: number;
   threshold: number | null;
   highlighted: boolean;
   onHover: (id: number | null) => void;
@@ -357,7 +399,7 @@ function AccountCard({
           </div>
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-medium">{a.display_name}</p>
-            <p className="text-xs text-muted-foreground">{providerTitle(a.provider)}</p>
+            <p className="text-xs text-muted-foreground">{providerTitle(a.provider)} · {count(files, "file", "files")}</p>
           </div>
           {limited && <StateBadge state={state} />}
         </div>
