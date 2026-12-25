@@ -65,9 +65,22 @@ async function waitForServer() {
  */
 async function shot(page, name, { fullPage = false } = {}) {
   await dismissToasts(page);
-  await page.waitForTimeout(450); // let animations and skeletons settle
+  await settled(page);
   await page.screenshot({ path: path.join(outDir, `${name}.png`), fullPage });
   console.log(`  ✓ ${name}.png`);
+}
+
+/**
+ * settled waits for the content to load, then for it to finish moving into
+ * place. Animations that never end (a spinner) aren't waited for.
+ */
+async function settled(page) {
+  await page.waitForTimeout(450);
+  await page.evaluate(() => Promise.all(
+    document.getAnimations()
+      .filter((a) => a.effect?.getComputedTiming().endTime !== Infinity)
+      .map((a) => a.finished.catch(() => {}))
+  ));
 }
 
 /**
@@ -104,6 +117,7 @@ async function main() {
   const browser = await chromium.launch();
   const page = await browser.newPage({
     viewport: VIEWPORT,
+    locale: "en-US", // dates in English, whoever runs this
     deviceScaleFactor: 2, // crisp on high-DPI screens / GitHub's rendering
   });
 
@@ -156,12 +170,15 @@ async function main() {
     await page.getByRole("button", { name: "Taxes", exact: true }).waitFor();
     await shot(page, "discovery-indexed");
 
-    // 6. Storage pool — the aggregation story in one screen. Captured tall so
-    // every connected account is visible.
+    // 6. Storage pool — the aggregation story in one screen. Captured tall:
+    // the accounts, what's stored, and down to the third largest file.
     await page.getByRole("link", { name: "Storage Pool" }).click();
-    await page.getByText(/used of/).waitFor();
-    await page.setViewportSize({ width: VIEWPORT.width, height: 1250 });
-    await page.waitForTimeout(1200); // let the capacity bars finish filling
+    await page.setViewportSize({ width: VIEWPORT.width, height: 2600 });
+    const third = page.getByRole("list", { name: "Largest files" }).getByRole("listitem").nth(2);
+    await third.waitFor();
+    await settled(page);
+    const { y, height } = await third.boundingBox();
+    await page.setViewportSize({ width: VIEWPORT.width, height: Math.round(y + height) });
     await shot(page, "pool");
     await page.setViewportSize(VIEWPORT);
 
@@ -211,7 +228,6 @@ async function main() {
     await page.getByText("Uploaded 3 files").waitFor();
     await page.getByRole("link", { name: "My storage" }).click();
     await page.getByRole("list", { name: "By type" }).waitFor();
-    await page.waitForTimeout(1200);
     await shot(page, "my-storage");
   } finally {
     await browser.close();

@@ -241,8 +241,8 @@ function People({ file, onChanged }: { file: FileNode; onChanged: () => void }) 
         )}
         {canGiveEdit && (
           <p>
-            Sharing a folder shares everything inside it. “Can edit” lets people add, rename and
-            delete what’s inside, if their role allows it.
+            Sharing a folder shares everything inside it. “Can edit” lets people add, rename,
+            move and delete what’s inside, if their role allows it.
           </p>
         )}
       </div>

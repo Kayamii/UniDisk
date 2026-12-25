@@ -88,7 +88,7 @@ export function AudiencePicker({
             onChange={(e) => onChange({ ...value, permission: e.target.checked ? "edit" : "view" })}
             className="mt-0.5 h-4 w-4 accent-[hsl(var(--brand))]"
           />
-          They can also add, rename and delete things inside, if their role allows it
+          They can also add, rename, move and delete things inside, if their role allows it
         </label>
       )}
     </fieldset>
