@@ -1,5 +1,57 @@
 # Upgrading UniDisk
 
+## From 1.4.0 to 1.5.0
+
+1.5.0 changes the database schema. Back up `/data` first (the automatic copy
+doesn't include `unidisk.key`) and make sure there's room for one more copy of
+`unidisk.db`. Then replace the image and restart: the first start copies the
+database to `/data/unidisk.db.pre-v7-<timestamp>.bak` and adds two empty tables,
+for recent files and favorites. Upgrading straight from an older version works
+the same way, but read its sections below too.
+
+**Whoever can rename a file or folder can now also move it**, to any folder they
+can add to. With only *Can edit* on someone's folder, people can rearrange what's
+in it, but not take it away from its owner. What's in a folder belongs to the
+folder's owner and is open to whoever the folder is shared with, so a move can
+change both. The app says so before it happens. Nothing moves at the storage
+provider.
+
+**UniDisk now remembers the last 200 files each person opened, downloaded or
+uploaded**, starting with the upgrade. Only they can see their list, in the app
+and in the API. It is stored in the database, so it's also in your backups.
+
+**API clients:**
+
+- `GET /api/files` answers 400 to a `sort`, `order` or `type` it doesn't know.
+  Before, it ignored them. Without them it answers as before.
+- API keys with `files.upload` can now move files too, with
+  `POST /api/files/move`.
+- `GET /api/stats` also adds up every file, under `content`. With a million
+  files that takes about a second, during which other requests wait. The totals
+  are then kept for up to a minute.
+
+### Rolling back to 1.4.0
+
+1.4.0 refuses to start on the migrated database. Stop UniDisk, restore the copy,
+then start the 1.4.0 image. If there are several `.pre-v7-` copies, because the
+upgrade needed more than one attempt, use the oldest one from this upgrade:
+
+```bash
+cp /data/unidisk.db.pre-v7-<timestamp>.bak /data/unidisk.db
+rm -f /data/unidisk.db-wal /data/unidisk.db-shm
+```
+
+Changes made after the upgrade are not in the copy:
+
+- Files and folders moved since then are back where they were. **Whoever could
+  open them there can open them again.** The same goes for sharing you changed.
+- Files uploaded since then are still at the provider, and a scan finds them, but
+  as read-only indexed files. **Whoever the account's folder is shared with can
+  see them, even those that were private.**
+- Files deleted since then are listed again, but can't be opened.
+- Box accounts, and possibly OneDrive ones, may have to be reconnected under
+  **Providers**, because the copy holds an older sign-in.
+
 ## From 1.3.1 to 1.4.0
 
 1.4.0 changes the database schema. Back up `/data` first (the automatic copy

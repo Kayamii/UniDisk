@@ -6,6 +6,15 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.5.0] — 2026-12-25
+
+Everyday file work gets easier: move files and folders, sort and filter them,
+and get back to recent files and favorites. Admins see what takes the space. The
+upgrade migrates the database, after a backup, and can only be undone by
+restoring that backup. Read
+[Upgrading](https://github.com/Kayamii/UniDisk/blob/v1.5.0/docs/UPGRADING.md#from-140-to-150)
+first.
+
 ### Added
 - **Move files and folders**: with **Move to…** in an item's menu, or by dragging
   onto a folder or the path above the list. Select several with the checkboxes,
@@ -27,7 +36,10 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ### Changed
 - On phones, the search box has its own line, and a file's size is under its name.
-- The upgrade adds two tables to the database, after a backup.
+- `GET /api/files` answers 400 to a `sort`, `order` or `type` it doesn't know.
+  Before, it ignored them.
+- The database moves to schema version 7, after a backup. Earlier versions
+  can't use it afterwards.
 
 ## [1.4.0] — 2026-12-24
 
