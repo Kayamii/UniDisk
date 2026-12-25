@@ -75,7 +75,7 @@ export interface FileNode {
   last_synced_at?: string;
   /** What the signed-in user can do with it (listings and search). */
   access?: Access;
-  /** Whether they can rename and delete it (privileges still apply). */
+  /** Whether they can rename, move and delete it (privileges still apply). */
   can_modify?: boolean;
   /** Shared, itself or through a folder above (only told to who manages it). */
   shared?: boolean;

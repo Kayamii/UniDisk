@@ -330,7 +330,7 @@ func (s *Server) applyVisibility(r *http.Request, f *store.File, shares []store.
 type fileView struct {
 	*store.File
 	Access    string `json:"access"`             // view, edit or full
-	CanModify bool   `json:"can_modify"`         // rename and delete
+	CanModify bool   `json:"can_modify"`         // rename, move and delete
 	Shared    bool   `json:"shared,omitempty"`   // itself or through a folder above; only told to who manages it
 	Owner     string `json:"owner,omitempty"`    // email; root items listed for files.all
 	Favorite  bool   `json:"favorite,omitempty"` // of whoever is signed in

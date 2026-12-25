@@ -15,7 +15,7 @@ import {
 // Human labels for each privilege key.
 const PRIV_LABELS: Record<Privilege, string> = {
   "files.view": "View files",
-  "files.upload": "Upload files & create folders",
+  "files.upload": "Upload, rename, move and share files, create folders",
   "files.download": "Download files",
   "files.delete": "Delete files",
   "files.all": "See and manage all files",
