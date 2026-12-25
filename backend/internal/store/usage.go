@@ -18,7 +18,7 @@ type TypeUsage struct {
 	Bytes int64  `json:"bytes"`
 }
 
-// LargeFile is one of someone's largest files, with the folder it's in.
+// LargeFile is one of the largest files, with the folder it's in.
 type LargeFile struct {
 	*File
 	Folder string `json:"folder,omitempty"` // empty at the top level
@@ -44,7 +44,7 @@ const ownTreeCTE = `WITH RECURSIVE mine(id) AS (
 	SELECT f.id FROM files f JOIN mine ON f.parent_id = mine.id
 )`
 
-// largestFiles is how many of someone's largest files are listed.
+// largestFiles is how many of the largest files are listed.
 const largestFiles = 10
 
 // UserUsage returns what the caller stores and shares.
@@ -77,49 +77,70 @@ func (s *Store) usageByType(ctx context.Context, userID int64, u *Usage) error {
 		return err
 	}
 	defer func() { _ = rows.Close() }()
-	byType := map[string]*TypeUsage{}
+	types := typeTotals{}
 	for rows.Next() {
 		var mime string
 		var files, bytes int64
 		if err := rows.Scan(&mime, &files, &bytes); err != nil {
 			return err
 		}
-		t := fileType(mime)
-		if byType[t] == nil {
-			byType[t] = &TypeUsage{Type: t}
-		}
-		byType[t].Files += files
-		byType[t].Bytes += bytes
+		types.add(mime, files, bytes)
 		u.Files += files
 		u.Bytes += bytes
 	}
-	for _, t := range fileTypes {
-		if byType[t] != nil {
-			u.Types = append(u.Types, *byType[t])
-		}
-	}
-	slices.SortStableFunc(u.Types, func(a, b TypeUsage) int { return cmp.Compare(b.Bytes, a.Bytes) })
+	u.Types = types.list()
 	return rows.Err()
 }
 
-func (s *Store) largest(ctx context.Context, userID int64, u *Usage) error {
-	rows, err := s.db.QueryContext(ctx, ownTreeCTE+`
+// typeTotals adds files up by type.
+type typeTotals map[string]*TypeUsage
+
+func (t typeTotals) add(mime string, files, bytes int64) {
+	kind := fileType(mime)
+	if t[kind] == nil {
+		t[kind] = &TypeUsage{Type: kind}
+	}
+	t[kind].Files += files
+	t[kind].Bytes += bytes
+}
+
+// list returns the types there are files of, most bytes first.
+func (t typeTotals) list() []TypeUsage {
+	out := []TypeUsage{}
+	for _, kind := range fileTypes {
+		if t[kind] != nil {
+			out = append(out, *t[kind])
+		}
+	}
+	slices.SortStableFunc(out, func(a, b TypeUsage) int { return cmp.Compare(b.Bytes, a.Bytes) })
+	return out
+}
+
+func (s *Store) largest(ctx context.Context, userID int64, u *Usage) (err error) {
+	u.Largest, err = s.largeFiles(ctx, ownTreeCTE+`
 		SELECT `+prefixed("f", fileCols)+`, COALESCE(p.name, '')
 		  FROM files f JOIN mine ON mine.id = f.id LEFT JOIN files p ON p.id = f.parent_id
 		 WHERE f.is_dir = 0 AND f.size_bytes > 0
 		 ORDER BY f.size_bytes DESC, f.id LIMIT ?`, userID, largestFiles)
+	return err
+}
+
+// largeFiles runs a query for fileCols and the folder's name.
+func (s *Store) largeFiles(ctx context.Context, query string, args ...any) ([]LargeFile, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
+	out := []LargeFile{}
 	for rows.Next() {
 		l := LargeFile{File: &File{}}
 		if err := rows.Scan(append(l.scanDest(), &l.Folder)...); err != nil {
-			return err
+			return nil, err
 		}
-		u.Largest = append(u.Largest, l)
+		out = append(out, l)
 	}
-	return rows.Err()
+	return out, rows.Err()
 }
 
 // prefixed qualifies a column list with a table alias.

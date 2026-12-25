@@ -12,7 +12,7 @@ import { ApiError, type Account, type APIKey, type FileNode, type PresignedURL, 
   type User, type Visibility } from "../api";
 import { canSee, changeShares, directory, fileAccess, grant, listRoot, moveFiles, myUsage, ownsFile,
   requireModifiable, requirePrivilege, requireVisible, requireWritableFolder, sharedByMe, sharedWithMe,
-  requirePool, seesPool, usageByUser, view } from "./access";
+  poolContent, requirePool, seesPool, usageByUser, view } from "./access";
 import { advanceScans, isDiscoveredNode, latestScans, nextSync, startScan, stopScan } from "./discovery";
 import { favorites, recent, recordUse, setFavorite } from "./personal";
 import { listing, search as searchFiles } from "./search";
@@ -323,7 +323,9 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     const id = Number(accountId[1]);
     state.accounts = state.accounts.filter((a) => a.id !== id);
     // The account's index goes with it; nothing is deleted in the provider.
-    state.files = state.files.filter((f) => !(isDiscoveredNode(f) && f.account_id === id));
+    // Uploads stay listed, on no account.
+    state.files = state.files.filter((f) => !(isDiscoveredNode(f) && f.account_id === id))
+      .map((f) => (f.account_id === id ? { ...f, account_id: undefined } : f));
     state.scans = state.scans.filter((s) => s.account_id !== id);
     persist();
     return send(undefined);
@@ -502,6 +504,7 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
         id: a.id, provider: a.provider, display_name: a.display_name,
         status: a.status, quota_bytes: a.quota_bytes, used_bytes: a.used_bytes,
       })),
+      content: poolContent(currentUser()),
     });
   }
 

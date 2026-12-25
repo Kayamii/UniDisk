@@ -74,3 +74,53 @@ test("an admin sees the pool and who uses it", async ({ page }) => {
   await expect(rows.filter({ hasText: DEVBOT })).toBeVisible();
   await expect(rows.filter({ hasText: "maya@unidisk.local" })).toContainText("0%");
 });
+
+test("an admin sees what the pool holds", async ({ page }) => {
+  await signIn(page, "admin@unidisk.local");
+  await page.getByRole("link", { name: "Storage Pool" }).click();
+  const types = page.getByRole("list", { name: "By type" }).getByRole("listitem");
+  await expect(types.first()).toContainText("Archives"); // most bytes first
+  const origins = page.getByRole("list", { name: "Uploaded or indexed" }).getByRole("listitem");
+  await expect(origins).toHaveCount(2);
+  // Both lists add up to the same number of files, which the summary gives.
+  const files = async (rows: typeof types) =>
+    (await rows.allInnerTexts()).reduce((n, text) => n + Number(/([\d,]+) files?/.exec(text)![1].replace(",", "")), 0);
+  const total = await files(types);
+  expect(await files(origins)).toBe(total);
+  await expect(page.getByText(new RegExp(`in ${total} files and \\d+ folders`))).toBeVisible();
+
+  const largest = page.getByRole("list", { name: "Largest files" }).getByRole("listitem");
+  await expect(largest).toHaveCount(10);
+  await expect(largest.first()).toContainText("db-2026-08-14.sql.gz");
+  await expect(largest.first()).toContainText("in Backups · on ");
+  await largest.first().getByRole("button").click();
+  await expect(page.getByRole("dialog")).toContainText("db-2026-08-14.sql.gz");
+});
+
+test("uploads on a disconnected account are still counted, and said to be lost", async ({ page }) => {
+  await signIn(page, "admin@unidisk.local");
+  await page.getByRole("link", { name: "Providers" }).click();
+  await page.getByRole("button", { name: "Disconnect Backblaze B2 · cold" }).click();
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await expect(page.getByText("Account disconnected")).toBeVisible();
+  await page.getByRole("link", { name: "Storage Pool" }).click();
+  await expect(page.getByText(/^5 files \(.* MB\) can’t be opened/)).toBeVisible();
+  const largest = page.getByRole("list", { name: "Largest files" }).getByRole("listitem").first();
+  await expect(largest).toContainText("in Backups");
+  await expect(largest).not.toContainText("Backblaze");
+});
+
+test("whoever manages accounts but not files sees no file names", async ({ page }) => {
+  // The demo has no such role, so take files.all away from the admin's.
+  await signIn(page, "admin@unidisk.local");
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage)) {
+      const value = localStorage.getItem(key)!;
+      if (value.includes("files.all")) localStorage.setItem(key, value.replaceAll(/"files\.all",|,"files\.all"/g, ""));
+    }
+  });
+  await page.reload();
+  await page.getByRole("link", { name: "Storage Pool" }).click();
+  await expect(page.getByRole("list", { name: "By type" })).toBeVisible();
+  await expect(page.getByText("Largest files")).toHaveCount(0);
+});

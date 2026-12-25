@@ -243,18 +243,46 @@ export interface PoolStats {
   available_bytes: number;
   account_count: number;
   accounts: AccountSummary[];
+  /** Missing if the server couldn't read it. */
+  content?: PoolContent;
+}
+
+export interface Totals {
+  files: number;
+  bytes: number;
+}
+
+/** Everything UniDisk knows of; up to a minute old, except `largest`. */
+export interface PoolContent {
+  files: number;
+  folders: number;
+  logical_bytes: number;
+  by_origin: { managed: Totals; discovered: Totals };
+  /** Only accounts with files; null for uploads whose account was disconnected. */
+  by_account: ({ account_id: number | null } & Totals)[];
+  /** Most bytes first. */
+  by_type: TypeUsage[];
+  /** The 10 largest files; only for those who may see all files. */
+  largest?: LargeFile[];
 }
 
 export type FileType = "image" | "video" | "audio" | "document" | "archive" | "other";
+
+export interface TypeUsage extends Totals {
+  type: FileType;
+}
+
+/** A file with the name of the folder it's in (none at the top). */
+export type LargeFile = FileNode & { folder?: string };
 
 /** What the signed-in user stores: everything in their own folders. */
 export interface MyUsage {
   files: number;
   bytes: number;
   /** Most bytes first. */
-  types: { type: FileType; files: number; bytes: number }[];
-  /** Their 10 largest files, with the folder each is in (none at the top). */
-  largest: (FileNode & { folder?: string })[];
+  types: TypeUsage[];
+  /** Their 10 largest files. */
+  largest: LargeFile[];
   shared_by_me: number;
   shared_with_me: number;
   /** Free space for everyone together. */

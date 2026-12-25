@@ -2,8 +2,8 @@
 // sharing.go: the owner of the top-level folder owns everything in it,
 // files.all reaches everything, and shares apply to everything below them.
 
-import { ApiError, type Access, type FileAccess, type FileNode, type FileType, type MoveEffects, type MyUsage, type PathFolder, type Permission,
-  type Principal, type Privilege, type PrincipalKind, type ShareEntry, type SharedItem, type User, type UserTotal } from "../api";
+import { ApiError, type Access, type FileAccess, type FileNode, type FileType, type LargeFile, type MoveEffects, type MyUsage, type PathFolder, type PoolContent, type Permission,
+  type Principal, type Privilege, type PrincipalKind, type ShareEntry, type SharedItem, type TypeUsage, type User, type UserTotal } from "../api";
 import type { SeedFile } from "./seed";
 import { db } from "./store";
 
@@ -298,17 +298,42 @@ const ownFiles = (userId: number) =>
   db().files.filter((f) => !f.is_dir && f.origin !== "discovered" && ownerId(f) === userId);
 const bytesOf = (files: SeedFile[]) => files.reduce((n, f) => n + f.size_bytes, 0);
 
+const totals = (files: SeedFile[]) => ({ files: files.length, bytes: bytesOf(files) });
+
+const byType = (files: SeedFile[]): TypeUsage[] =>
+  TYPES.map((type) => ({ type, ...totals(files.filter((f) => fileType(f.mime_type) === type)) }))
+    .filter((t) => t.files > 0).sort((a, b) => b.bytes - a.bytes);
+
+const largest = (files: SeedFile[]): LargeFile[] =>
+  files.filter((f) => f.size_bytes > 0).sort((a, b) => b.size_bytes - a.size_bytes || a.id - b.id)
+    .slice(0, 10).map((f) => ({ ...plain(f), folder: byId(f.parent_id)?.name }));
+
+/** What the whole pool holds; file names only for those who see all files. */
+export function poolContent(user: User): PoolContent {
+  const all = db().files;
+  const files = all.filter((f) => !f.is_dir);
+  const accounts = [...new Set(files.map((f) => f.account_id ?? null))].sort((a, b) => (a ?? 0) - (b ?? 0));
+  return {
+    files: files.length,
+    folders: all.length - files.length,
+    logical_bytes: bytesOf(files),
+    by_origin: {
+      managed: totals(files.filter((f) => f.origin !== "discovered")),
+      discovered: totals(files.filter((f) => f.origin === "discovered")),
+    },
+    by_account: accounts.map((id) => ({ account_id: id, ...totals(files.filter((f) => (f.account_id ?? null) === id)) })),
+    by_type: byType(files),
+    ...(user.privileges.includes("files.all") && { largest: largest(files) }),
+  };
+}
+
 export function myUsage(user: User): Omit<MyUsage, "available_bytes" | "unlimited"> {
   const files = ownFiles(user.id);
   return {
     files: files.length,
     bytes: bytesOf(files),
-    types: TYPES.map((type) => {
-      const some = files.filter((f) => fileType(f.mime_type) === type);
-      return { type, files: some.length, bytes: bytesOf(some) };
-    }).filter((t) => t.files > 0).sort((a, b) => b.bytes - a.bytes),
-    largest: files.filter((f) => f.size_bytes > 0).sort((a, b) => b.size_bytes - a.size_bytes || a.id - b.id)
-      .slice(0, 10).map((f) => ({ ...plain(f), folder: byId(f.parent_id)?.name })),
+    types: byType(files),
+    largest: largest(files),
     shared_by_me: sharedByMe(user).length,
     shared_with_me: sharedWithMe(user).length,
   };

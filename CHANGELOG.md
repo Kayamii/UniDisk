@@ -21,6 +21,9 @@ All notable changes to UniDisk are documented here. The format is based on
 - **Favorites**: click the star next to a file or folder, also one that is shared
   with you or indexed, to find it under Favorites. API:
   `GET /api/files/favorites` and `PUT`/`DELETE /api/files/{id}/favorite`.
+- **What's stored**: Storage Pool shows what takes the space, by type and by how
+  it got there (uploaded or indexed), how many files each account has, and the
+  largest files. API: `content` in `GET /api/stats`.
 
 ### Changed
 - On phones, the search box has its own line, and a file's size is under its name.

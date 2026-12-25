@@ -191,5 +191,6 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not delete account")
 		return
 	}
+	s.content.clear()
 	w.WriteHeader(http.StatusNoContent)
 }
