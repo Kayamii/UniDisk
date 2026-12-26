@@ -39,10 +39,16 @@ func (b *chunkBody) Read(p []byte) (int, error) {
 	_ = b.conn.SetReadDeadline(time.Now().Add(receiveStalled)) // not possible in some tests
 	b.mu.Unlock()
 	n, err := b.Reader.Read(p)
-	if err != nil {
-		// At the end the server waits for the client to leave, for as long as
-		// storing the file takes: not a stall.
-		b.stop(err, false)
+	if errors.Is(err, io.EOF) {
+		// From here on the server waits for the client to leave, for as long as
+		// storing the file takes: not a stall. In any other case the limit stays,
+		// as the server reads what's left before it answers.
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.over == nil {
+			b.over = io.EOF
+			_ = b.conn.SetReadDeadline(time.Time{})
+		}
 	}
 	return n, err
 }
@@ -56,11 +62,9 @@ func (b *chunkBody) stop(why error, interrupt bool) {
 		return
 	}
 	b.over = why
-	at := time.Time{} // none
 	if interrupt {
-		at = time.Now()
+		_ = b.conn.SetReadDeadline(time.Now())
 	}
-	_ = b.conn.SetReadDeadline(at)
 }
 
 // watched is the body of an upload in one request, which is given up once it
