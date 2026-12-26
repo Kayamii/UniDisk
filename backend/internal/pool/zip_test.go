@@ -11,13 +11,23 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/unidisk/unidisk/internal/store"
 )
 
+// zipNow makes zipping try again without waiting.
+func zipNow(t *testing.T) {
+	old := zipBackoff
+	zipBackoff = func(int) time.Duration { return 0 }
+	t.Cleanup(func() { zipBackoff = old })
+}
+
 func TestWriteZip(t *testing.T) {
+	zipNow(t)
 	svc, st, fake, _, c := trashFixture(t, 0)
 	ctx := context.Background()
 	accounts, err := st.ListAccounts(ctx)
@@ -45,6 +55,7 @@ func TestWriteZip(t *testing.T) {
 	for name, path := range map[string]string{
 		"../../etc/passwd": ".._.._etc_passwd", `C:\x`: "C__x", "..": "_", "empty": "empty",
 		"résumé 📄.txt": "résumé 📄.txt", "new\nline": "new_line", "SKIPPED.txt": "SKIPPED.txt",
+		"Acme Inc.": "Acme Inc_", "spaces  ": "spaces_", "aux.txt": "_aux.txt", "Com1": "_Com1", "auxiliary.txt": "auxiliary.txt",
 	} {
 		content := []byte("content of " + name)
 		if name == "empty" {
@@ -65,6 +76,18 @@ func TestWriteZip(t *testing.T) {
 	_, gone := add(&top, "gone", []byte("gone"))
 	_, half := add(&top, "half", big)
 	fake.Remove(gone)
+	// Found by a scan, and changed since.
+	grown := func(name string, was, is int) (remote string) {
+		id, remote := add(&top, name, make([]byte, was))
+		fake.Edit(remote, bytes.Repeat([]byte("g"), is))
+		if _, err := st.DB().Exec(`UPDATE files SET origin = 'discovered' WHERE id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+		return remote
+	}
+	grown("grown", 10, 3*zipSmall) // more than is held in memory
+	want["a_ folder/grown"] = strings.Repeat("g", 3*zipSmall)
+	grownCut := grown("grown and cut", 10, 3*zipSmall)
 	doc, _ := add(&top, "doc", []byte{})
 	if _, err := st.DB().Exec(`UPDATE files SET downloadable = 0 WHERE id = ?`, doc); err != nil {
 		t.Fatal(err)
@@ -79,6 +102,8 @@ func TestWriteZip(t *testing.T) {
 			if cuts++; cuts < 3 {
 				return io.MultiReader(io.LimitReader(body, 100_000), iotest.ErrReader(errors.New("broke off")))
 			}
+		case grownCut:
+			return io.MultiReader(io.LimitReader(body, 2*zipSmall+5), iotest.ErrReader(errors.New("broke off")))
 		case half:
 			return io.MultiReader(io.LimitReader(body, 10), iotest.ErrReader(errors.New("broke off")))
 		}
@@ -90,7 +115,7 @@ func TestWriteZip(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := svc.WriteZip(ctx, &out, "a: folder", items); err != nil {
+	if err := svc.WriteZip(ctx, &out, "a: folder", items, nil); err != nil {
 		t.Fatal(err)
 	}
 	z, err := zip.NewReader(bytes.NewReader(out.Bytes()), int64(out.Len()))
@@ -121,7 +146,7 @@ func TestWriteZip(t *testing.T) {
 	if s := got["a_ folder/SKIPPED.txt"]; !strings.Contains(s, "a_ folder/doc\r\n") {
 		t.Errorf("skipped: %q", s)
 	}
-	if s := got["a_ folder/ERRORS (2).txt"]; !strings.Contains(s, "a_ folder/gone\r\n") || !strings.Contains(s, "a_ folder/half\r\n") || strings.Contains(s, "cut") {
+	if s := got["a_ folder/ERRORS (2).txt"]; !strings.Contains(s, "a_ folder/gone\r\n") || !strings.Contains(s, "a_ folder/half\r\n") || !strings.Contains(s, "a_ folder/grown and cut\r\n") || strings.Contains(s, "/cut") {
 		t.Errorf("errors: %q", s)
 	}
 	for path, content := range want {
@@ -129,19 +154,26 @@ func TestWriteZip(t *testing.T) {
 			t.Errorf("%q: there %v, %d bytes, want %d", path, ok, len(have), len(content))
 		}
 	}
-	if n := len(want) + 3 + 2 + 1; len(got) != n { // the same names, the lists, and half
+	if n := len(want) + 3 + 2 + 2; len(got) != n { // the same names, the lists, and the broken two
 		t.Errorf("%d entries, want %d: %q", len(got), n, slices.Sorted(maps.Keys(got)))
 	}
 
 	// A client that leaves ends it.
 	left := errors.New("left")
-	if err := svc.WriteZip(ctx, writerFunc(func([]byte) (int, error) { return 0, left }), "x", items); !errors.Is(err, left) {
+	if err := svc.WriteZip(ctx, writerFunc(func([]byte) (int, error) { return 0, left }), "x", items, nil); !errors.Is(err, left) {
 		t.Errorf("a broken connection: %v", err)
 	}
 	gonectx, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := svc.WriteZip(gonectx, io.Discard, "x", items); !errors.Is(err, context.Canceled) {
+	if err := svc.WriteZip(gonectx, io.Discard, "x", items, nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled: %v", err)
+	}
+
+	oldAsk := askAgain
+	askAgain = 0
+	t.Cleanup(func() { askAgain = oldAsk })
+	if err := svc.WriteZip(ctx, io.Discard, "x", items, func() error { return left }); !errors.Is(err, left) {
+		t.Errorf("no longer allowed: %v", err)
 	}
 
 	// Too many items, at any depth. What's in the bin doesn't count.
@@ -154,7 +186,7 @@ func TestWriteZip(t *testing.T) {
 	if err := svc.Trash(ctx, sub, c.UserID); err != nil {
 		t.Fatal(err)
 	}
-	if rest, err := st.Tree(ctx, top, 100); err != nil || len(rest) != len(items)-8 {
+	if rest, err := st.Tree(ctx, top, 100); err != nil || len(rest) != len(items)-13 {
 		t.Errorf("without what's in the bin: %d of %d (%v)", len(rest), len(items), err)
 	}
 }
@@ -184,7 +216,7 @@ func TestZipOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := svc.WriteZip(ctx, &out, "f", items); err != nil {
+	if err := svc.WriteZip(ctx, &out, "f", items, nil); err != nil {
 		t.Fatal(err)
 	}
 	z, err := zip.NewReader(bytes.NewReader(out.Bytes()), int64(out.Len()))
@@ -197,5 +229,88 @@ func TestZipOrder(t *testing.T) {
 		if want := fmt.Sprintf("%02d", i); err != nil || f.Name != "f/"+want || string(b) != want {
 			t.Errorf("entry %d is %s with %q (%v)", i, f.Name, b, err)
 		}
+	}
+}
+
+// A storage that's down isn't waited for with every file.
+func TestZipGivesUpWaiting(t *testing.T) {
+	svc, st, _, _, c := trashFixture(t, 0)
+	ctx := context.Background()
+	accounts, _ := st.ListAccounts(ctx)
+	top, err := st.CreateFile(ctx, &store.File{UserID: c.UserID, Name: "f", IsDir: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 200 {
+		remote := fmt.Sprintf("missing-%d", i)
+		if _, err := st.CreateFile(ctx, &store.File{UserID: c.UserID, ParentID: &top.ID, Name: remote, SizeBytes: 2, AccountID: &accounts[0].ID, RemoteID: &remote}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, waits := zipBackoff, atomic.Int32{}
+	zipBackoff = func(int) time.Duration { waits.Add(1); return time.Millisecond }
+	t.Cleanup(func() { zipBackoff = old })
+	items, err := st.Tree(ctx, top.ID, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.WriteZip(ctx, io.Discard, "f", items, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := waits.Load(); n < fileTries || n > 3*zipFailing {
+		t.Errorf("waited %d times for 200 files", n)
+	}
+}
+
+func TestTreeOfALoop(t *testing.T) {
+	_, st, _, _, c := trashFixture(t, 0)
+	ctx := context.Background()
+	folder := func(parent *int64, name string) int64 {
+		t.Helper()
+		f, err := st.CreateFile(ctx, &store.File{UserID: c.UserID, ParentID: parent, Name: name, IsDir: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.ID
+	}
+	a := folder(nil, "a")
+	b := folder(&a, "b")
+	if _, err := st.DB().Exec(`UPDATE files SET parent_id = ? WHERE id = ?`, b, a); err != nil {
+		t.Fatal(err)
+	}
+	if items, err := st.Tree(ctx, a, 1000); err != nil || len(items) != 1 {
+		t.Errorf("%d items (%v), want b only", len(items), err)
+	}
+	deep := folder(nil, "deep")
+	for at, i := deep, 0; i < 201; i++ {
+		at = folder(&at, "x")
+	}
+	if _, err := st.Tree(ctx, deep, 1000); !errors.Is(err, store.ErrTooDeep) {
+		t.Errorf("very deep: %v", err)
+	}
+}
+
+func TestNames(t *testing.T) {
+	names := store.Names{}
+	start := time.Now()
+	for i := range 50_000 {
+		want := "a.txt"
+		if i > 0 {
+			want = fmt.Sprintf("a (%d).txt", i+1)
+		}
+		if got := names.Take("a.txt", false); got != want {
+			t.Fatalf("number %d is %q, want %q", i, got, want)
+		}
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v", d)
+	}
+	names = store.Names{}
+	names.Take("a (2)", true)
+	if a, b := names.Take("a", true), names.Take("A", true); a != "a" || b != "A (3)" {
+		t.Errorf("%q and %q", a, b)
+	}
+	if long := names.Take(strings.Repeat("ü", 300)+".jpeg", false); len(long) > 255 || !strings.HasSuffix(long, "ü.jpeg") {
+		t.Errorf("%d bytes: %q", len(long), long)
 	}
 }

@@ -9,7 +9,10 @@ import (
 	"io"
 	"log"
 	"strings"
+	"sync/atomic"
+	"time"
 
+	"github.com/unidisk/unidisk/internal/provider"
 	"github.com/unidisk/unidisk/internal/store"
 )
 
@@ -23,6 +26,9 @@ const (
 	zipAhead = 8
 )
 
+// askAgain is how often WriteZip asks whether it may go on.
+var askAgain = time.Minute
+
 // WriteZip sends the items of a folder as a ZIP archive, with all of them in one
 // folder. Files aren't compressed, as most kinds are already.
 //
@@ -30,33 +36,43 @@ const (
 // what's missing is listed in the archive: in SKIPPED.txt what can't be
 // downloaded at all, in ERRORS.txt what failed. An error is only returned if
 // the archive can't be finished; it's broken then, and must not look complete.
-func (s *Service) WriteZip(ctx context.Context, w io.Writer, folder string, items []*store.TreeItem) error {
+//
+// mayGoOn, if not nil, is asked now and then as this can take hours: an error
+// ends it.
+func (s *Service) WriteZip(ctx context.Context, w io.Writer, folder string, items []*store.TreeItem, mayGoOn func() error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel() // what's fetched ahead
 	z := &zipper{pool: s, ctx: ctx, w: zip.NewWriter(w), items: items, ahead: make([]chan small, len(items))}
-	top := store.PlainName(folder)
+	top := store.PlainName(folder, true)
 	if _, err := z.w.Create(top + "/"); err != nil {
 		return err
 	}
-	// The path in the archive of the folder at each depth, and the names it has,
-	// in lower case: "a" and "A" are the same file on many systems.
+	// The path in the archive of the folder at each depth, and the names it has.
 	type dir struct {
 		path  string
-		names map[string]bool
+		names store.Names
 	}
-	at := []*dir{{top + "/", map[string]bool{}}}
+	at := []*dir{{top + "/", store.Names{}}}
 	place := func(depth int, name string, isDir bool) string {
 		d := at[depth-1]
-		name = store.FreeNameIn(store.PlainName(name), isDir, func(n string) bool { return d.names[strings.ToLower(n)] })
-		d.names[strings.ToLower(name)] = true
-		return d.path + name
+		return d.path + d.names.Take(name, isDir)
 	}
 	var skipped, failed []string
+	asked := time.Now()
 	for i, item := range items {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if mayGoOn != nil && time.Since(asked) > askAgain {
+			if err := mayGoOn(); err != nil {
+				return err
+			}
+			asked = time.Now()
+		}
 		at = at[:item.Depth]
 		path := place(item.Depth, item.Name, item.IsDir)
 		if item.IsDir {
-			at = append(at, &dir{path + "/", map[string]bool{}})
+			at = append(at, &dir{path + "/", store.Names{}})
 			if _, err := z.w.CreateHeader(&zip.FileHeader{Name: path + "/", Modified: item.UpdatedAt}); err != nil {
 				return err
 			}
@@ -101,6 +117,8 @@ type zipper struct {
 	items []*store.TreeItem
 	ahead []chan small // for each item; nil if it isn't fetched ahead
 	next  int          // the first item not looked at for that
+
+	failing atomic.Int32 // how many files in a row couldn't be read
 }
 
 // small is a file fetched as a whole.
@@ -137,7 +155,7 @@ func (z *zipper) fetchAhead(from int) {
 		z.ahead[z.next] = got
 		go func() {
 			var b bytes.Buffer
-			read, err := z.pool.copyFile(z.ctx, &capWriter{&b, 2 * zipSmall}, &item.File)
+			read, err := z.copyFile(&capWriter{&b, 2 * zipSmall}, &item.File)
 			got <- small{b.Bytes(), read, err}
 		}()
 	}
@@ -171,7 +189,7 @@ func (z *zipper) add(i int, path string) (read, err error) {
 	}
 	// The entry is only made once there's something to write.
 	f := &lateWriter{create: func() (io.Writer, error) { return z.w.CreateHeader(h) }}
-	if read, err = z.pool.copyFile(z.ctx, f, &item.File); read == nil && err == nil && f.w == nil {
+	if read, err = z.copyFile(f, &item.File); read == nil && err == nil && f.w == nil {
 		_, err = f.create() // it's empty by now
 	}
 	return read, err
@@ -191,26 +209,54 @@ func (l *lateWriter) Write(p []byte) (_ int, err error) {
 	return l.w.Write(p)
 }
 
-// fileTries is how often reading a file is tried.
-const fileTries = 3
+const (
+	// fileTries is how often reading a file is tried.
+	fileTries = 3
+	// After so many files in a row that couldn't be read, each one is tried only
+	// once: their storage isn't coming back, and waiting would take hours.
+	zipFailing = 24
+)
+
+// zipBackoff is how long to wait before trying again.
+var zipBackoff = provider.ChunkBackoff
 
 // copyFile writes a file's content to w. If the provider fails on the way, it
 // goes on from there. read is why the content isn't all there; err is w's, or
 // that ctx ended.
-func (s *Service) copyFile(ctx context.Context, w io.Writer, f *store.File) (read, err error) {
-	c, read := s.FileContent(f)
+func (z *zipper) copyFile(w io.Writer, f *store.File) (read, err error) {
+	ctx := z.ctx
+	c, read := z.pool.FileContent(f)
 	if read != nil {
-		return read, nil
+		return read, nil // it can't be downloaded at all
 	}
+	defer func() {
+		if read == nil {
+			z.failing.Store(0)
+		} else {
+			z.failing.Add(1)
+		}
+	}()
 	out := &errWriter{w: w}
 	var done int64
-	for range fileTries {
+	for try := 1; try <= fileTries; try++ {
+		if try > 1 {
+			if z.failing.Load() >= zipFailing {
+				break
+			}
+			select {
+			case <-time.After(zipBackoff(try - 1)):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
 		var body io.ReadCloser
 		switch {
 		case done == 0:
 			body, read = c.Open(ctx)
-		case done >= c.Size:
+		case done == c.Size:
 			return nil, nil // it only failed to end
+		case done > c.Size:
+			return read, nil // it has grown since the last scan, by who knows how much
 		default:
 			body, read = c.OpenRange(ctx, done, c.Size-done)
 		}
@@ -228,6 +274,9 @@ func (s *Service) copyFile(ctx context.Context, w io.Writer, f *store.File) (rea
 		}
 		if read == nil {
 			return nil, nil
+		}
+		if errors.Is(read, provider.ErrContentChanged) || errors.Is(read, provider.ErrReauthRequired) {
+			break // trying again won't help
 		}
 	}
 	return read, nil

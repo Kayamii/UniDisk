@@ -48,6 +48,10 @@ func (s *Server) zipOf(w http.ResponseWriter, r *http.Request, f *store.File) (*
 		writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("this folder holds more than %d files and folders; download its folders one by one", set.ZipMaxFiles))
 		return nil, false
 	}
+	if errors.Is(err, store.ErrTooDeep) {
+		writeError(w, http.StatusRequestEntityTooLarge, "this folder has too many folders in each other; download its folders one by one")
+		return nil, false
+	}
 	if err != nil {
 		log.Printf("zip: list folder %d: %v", f.ID, err)
 		writeError(w, http.StatusInternalServerError, "could not list the folder")
@@ -75,6 +79,11 @@ func (s *Server) handleCreateZip(w http.ResponseWriter, r *http.Request) {
 	}
 	z, ok := s.loadZip(w, r, id)
 	if !ok {
+		return
+	}
+	// So that the page can say it, instead of a download that fails.
+	if s.transfers.zipping(userID(r)) >= zipsAtOnce {
+		tooManyZips(w)
 		return
 	}
 	token, expires, err := s.tokens.IssueZip(userID(r), id)
@@ -120,6 +129,14 @@ func (s *Server) handleZip(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// zipsAtOnce is how many archives each user can download at a time.
+const zipsAtOnce = 3
+
+func tooManyZips(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "60")
+	writeError(w, http.StatusTooManyRequests, "you’re downloading several folders already; wait until one is done")
+}
+
 func (s *Server) sendZip(w http.ResponseWriter, r *http.Request, z *zipContent) {
 	name := z.folder.Name + ".zip"
 	setDownloadHeaders(w)
@@ -130,11 +147,32 @@ func (s *Server) sendZip(w http.ResponseWriter, r *http.Request, z *zipContent) 
 	if r.Method == http.MethodHead {
 		return
 	}
+	user := userID(r)
+	release, ok := s.transfers.startZip(user)
+	if !ok {
+		h.Del("Content-Disposition")
+		tooManyZips(w)
+		return
+	}
+	defer release()
+	// Access may end while it's running.
+	mayGoOn := func() error {
+		u, err := s.store.UserByID(r.Context(), user)
+		if err != nil {
+			return err
+		}
+		now := r.WithContext(context.WithValue(r.Context(), userKey, u))
+		level, err := s.store.Access(r.Context(), s.caller(now), z.folder.ID)
+		if err == nil && (level == store.AccessNone || !effectiveHas(now, store.PrivFilesDownload)) {
+			err = errors.New("the user can't open the folder any more")
+		}
+		return err
+	}
 	zip := *z.folder
 	zip.Name = name
 	w, done := s.trackDownload(w, r, &zip, z.bytes)
 	defer done()
-	if err := s.pool.WriteZip(r.Context(), w, z.folder.Name, z.items); err != nil {
+	if err := s.pool.WriteZip(r.Context(), w, z.folder.Name, z.items, mayGoOn); err != nil {
 		if r.Context().Err() == nil {
 			log.Printf("zip of %q broke off: %v", z.folder.Name, err)
 		}

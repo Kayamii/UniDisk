@@ -174,3 +174,110 @@ func TestZipIsListed(t *testing.T) {
 		t.Errorf("listed %v", names)
 	}
 }
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// An archive that can't be finished doesn't look complete, and each user has a
+// few at a time only. The address is only good for who asked for it.
+func TestZipConnections(t *testing.T) {
+	e := newMatrixEnv(t)
+	ts := httptest.NewServer(e.handler)
+	defer ts.Close()
+	path := "/api/files/" + itoa(e.item["shared"]) + "/zip"
+	get := func(target string) (int, error) {
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+target, nil)
+		req.Header.Set("Authorization", "Bearer "+e.tok["owner"])
+		res, err := ts.Client().Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer func() { _ = res.Body.Close() }()
+		_, err = io.Copy(io.Discard, res.Body)
+		return res.StatusCode, err
+	}
+	if code, err := get(path); code != 200 || err != nil {
+		t.Fatalf("%d %v", code, err)
+	}
+	started, goOn := make(chan bool, zipsAtOnce), make(chan bool)
+	e.prov.ReadHook = func(_ string, body io.Reader) io.Reader {
+		return io.MultiReader(readerFunc(func([]byte) (int, error) {
+			started <- true
+			<-goOn
+			return 0, io.EOF
+		}), body)
+	}
+	done := make(chan error, zipsAtOnce)
+	for range zipsAtOnce {
+		go func() { _, err := get(path); done <- err }()
+		<-started
+	}
+	if code, _ := get(path); code != http.StatusTooManyRequests {
+		t.Errorf("one more: %d, want 429", code)
+	}
+	if c := e.code("owner", http.MethodPost, path); c != http.StatusTooManyRequests {
+		t.Errorf("an address for one more: %d, want 429", c)
+	}
+	close(goOn)
+	for range zipsAtOnce {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	e.prov.ReadHook = nil
+
+	// The client's request is over halfway: the handler has to end it abruptly.
+	ctx, cancel := context.WithCancel(context.Background())
+	e.prov.ReadHook = func(_ string, body io.Reader) io.Reader { cancel(); return body }
+	req := httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+e.tok["owner"])
+	func() {
+		defer func() {
+			if v := recover(); v != http.ErrAbortHandler { //nolint:errorlint // what net/http looks for
+				t.Errorf("ended with %v, want ErrAbortHandler", v)
+			}
+		}()
+		e.handler.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	e.prov.ReadHook = nil
+	if n := e.srv.transfers.zipping(e.ids["owner"]); n != 0 || len(e.transfers("owner").Downloads) != 0 {
+		t.Errorf("%d still count", n)
+	}
+
+	// The token's user: gone, or without the privilege.
+	ask := func() string {
+		return decode[zipAddress](t, e.as("editUser", http.MethodPost, path, nil, nil)).URL
+	}
+	plain := func(target string) int {
+		rec := httptest.NewRecorder()
+		e.handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		return rec.Code
+	}
+	a := ask()
+	if c := plain(a); c != 200 {
+		t.Fatal(c)
+	}
+	if _, err := e.store.DB().Exec(`UPDATE users SET must_change_password = 1 WHERE id = ?`, e.ids["editUser"]); err != nil {
+		t.Fatal(err)
+	}
+	if c := plain(a); c != 404 {
+		t.Errorf("has to change the password: %d, want 404", c)
+	}
+	role, err := e.store.CreateRole(context.Background(), "Looks only", []store.Privilege{store.PrivFilesView})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.store.DB().Exec(`UPDATE users SET must_change_password = 0, role_id = ? WHERE id = ?`, role.ID, e.ids["editUser"]); err != nil {
+		t.Fatal(err)
+	}
+	if c := plain(a); c != 404 {
+		t.Errorf("may not download any more: %d, want 404", c)
+	}
+	if _, err := e.store.DB().Exec(`DELETE FROM users WHERE id = ?`, e.ids["editUser"]); err != nil {
+		t.Fatal(err)
+	}
+	if c := plain(a); c != 404 {
+		t.Errorf("deleted: %d, want 404", c)
+	}
+}

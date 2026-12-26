@@ -41,7 +41,7 @@ test("a folder is saved as one archive that other programs can open", async ({ p
   expect(out).toContain("from the test");
 });
 
-test("a file has no such thing, and a folder that's too large says so", async ({ page }) => {
+test("admins choose the limits, and files have no such download", async ({ page }) => {
   await signIn(page);
   await page.getByRole("link", { name: "Storage Pool" }).click();
   await page.getByRole("combobox", { name: "Largest folder to download" }).click();

@@ -773,6 +773,18 @@ export async function demoZip(id: number): Promise<Blob> {
   const entries: ZipEntry[] = [{ path: `${folder.name}/`, at: new Date(folder.updated_at) }];
   const skipped: string[] = [];
   let size = 0;
+  const used = new Set<string>();
+  // As store.Names on the server: safe on every system, and each only once.
+  const place = (path: string, name: string, isDir: boolean) => {
+    const plain = name.replace(/[/\\:*?"<>|]/g, "_").replace(/[. ]+$/, "_").replace(/^(con|prn|aux|nul|com\d|lpt\d)(?=\.|$)/i, "_$1");
+    const dot = isDir ? 0 : plain.lastIndexOf(".");
+    let free = path + plain;
+    for (let n = 2; used.has(free.toLowerCase()); n++) {
+      free = path + (dot > 0 ? `${plain.slice(0, dot)} (${n})${plain.slice(dot)}` : `${plain} (${n})`);
+    }
+    used.add(free.toLowerCase());
+    return free;
+  };
   const add = async (parent: number, path: string) => {
     for (const f of db().files.filter((c) => c.parent_id === parent).sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const at = new Date(f.updated_at);
@@ -780,15 +792,16 @@ export async function demoZip(id: number): Promise<Blob> {
       if (entries.length + skipped.length > most) throw new ApiError(413, `this folder holds more than ${most} files and folders; download its folders one by one`);
       if (size > gb * GB) throw new ApiError(413, `this folder holds more than ${gb} GB; download its folders one by one`);
       if (f.is_dir) {
-        entries.push({ path: `${path}${f.name}/`, at });
-        await add(f.id, `${path}${f.name}/`);
-      } else if (f.downloadable === false) skipped.push(path + f.name);
-      else entries.push({ path: path + f.name, at, content: new Uint8Array(await contentOf(f).blob.arrayBuffer()) });
+        const inside = `${place(path, f.name, true)}/`;
+        entries.push({ path: inside, at });
+        await add(f.id, inside);
+      } else if (f.downloadable === false) skipped.push(place(path, f.name, false));
+      else entries.push({ path: place(path, f.name, false), at, content: new Uint8Array(await contentOf(f).blob.arrayBuffer()) });
     }
   };
   await add(id, `${folder.name}/`);
   if (skipped.length > 0) {
-    entries.push({ path: `${folder.name}/SKIPPED.txt`, at: new Date(), content: new TextEncoder().encode(
+    entries.push({ path: place(`${folder.name}/`, "SKIPPED.txt", false), at: new Date(), content: new TextEncoder().encode(
       `These items have no content that can be downloaded, like documents that only exist in Google Drive:\r\n\r\n${skipped.join("\r\n")}\r\n`) });
   }
   return makeZip(entries);

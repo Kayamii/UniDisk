@@ -587,10 +587,10 @@ documents already are.
 
 If something can't be put into the archive, it says so: `SKIPPED.txt` lists what has no
 content to download, such as Google Docs, and `ERRORS.txt` the files that the storage
-provider didn't deliver after three tries. Characters that some systems don't allow in
-names become `_`, and a name that's there twice gets a number.
+provider didn't deliver after three tries. Names that some systems don't allow are
+changed (`a:b` becomes `a_b`), and a name that's there twice gets a number.
 
-A folder can hold up to 20 GB and 10,000 files and folders. Admins change that under
+Each user can download 3 folders at a time. A folder can hold up to 20 GB and 10,000 files and folders. Admins change that under
 **Storage Pool**; a larger one has to be downloaded folder by folder. If a proxy in front
 of UniDisk limits how long a request takes, allow enough for the largest one.
 
@@ -627,7 +627,7 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `POST` | `/api/files/{id}/versions/{version}/restore` | Make an older version the current content; answers with the file |
 | `DELETE` | `/api/files/{id}/versions/{version}` | Delete an older version for good; the owner or `files.all` |
 | `GET` | `/api/files/{id}/download` | Download (add `?inline=1` to preview). A `Range` header gets a part of it (`206`; one range at a time), and `If-Range` with the `ETag` makes sure it's still the same content. The same goes for older versions and public links |
-| `GET` | `/api/files/{id}/zip` | Download a folder as a ZIP archive. `413` if it holds more than `zip_max_gb` or `zip_max_files` |
+| `GET` | `/api/files/{id}/zip` | Download a folder as a ZIP archive. `413` if it holds more than `zip_max_gb` or `zip_max_files`, `429` if you're downloading 3 folders already |
 | `POST` | `/api/files/{id}/zip` | An address to save the archive from: `{"url":"/api/zip/…","expires_at":…,"files":…,"size_bytes":…}`. Whoever has it can start the download within 10 minutes, as long as the person who asked for it still can. Signed-in sessions only |
 | `POST` | `/api/files/{id}/stream` | An address for playing a video or audio file: `{"url":"/api/stream/…","expires_at":…}`. Whoever has it can play the file for 6 hours, as long as the person who asked for it still can. Signed-in sessions only |
 | `GET` | `/api/files/search?q=<words>` | Search by name, [with filters](#search) |

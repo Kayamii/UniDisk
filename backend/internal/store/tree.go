@@ -40,12 +40,16 @@ type TreeItem struct {
 	Depth int // 1 for what's directly in the folder
 }
 
-// maxTreeDepth is far more than anyone nests, and ends a loop in the data.
-const maxTreeDepth = 256
+// ErrTooDeep is returned by Tree for folders in folders beyond maxTreeDepth.
+var ErrTooDeep = errors.New("the folder has too many folders in each other")
+
+// maxTreeDepth is far more than anyone nests. A path of so many names still fits
+// into an archive.
+const maxTreeDepth = 200
 
 // Tree lists everything in a folder, at any depth, without the folder: every
 // folder before what's in it, in order of name. Who can open a folder can open
-// all of it, so there's no other check. ErrTooManyItems: there are more than max.
+// all of it, so there's no other check. ErrTooManyItems: there are more than limit.
 func (s *Store) Tree(ctx context.Context, folderID int64, limit int) ([]*TreeItem, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		WITH RECURSIVE tree(id, depth) AS (
@@ -62,6 +66,7 @@ func (s *Store) Tree(ctx context.Context, folderID int64, limit int) ([]*TreeIte
 	defer func() { _ = rows.Close() }()
 	children := map[int64][]*TreeItem{}
 	n := 0
+	seen := map[int64]bool{folderID: true} // each item once, even if the data has a loop
 	for rows.Next() {
 		t := &TreeItem{}
 		if err := rows.Scan(append(t.scanDest(), &t.Depth)...); err != nil {
@@ -69,6 +74,13 @@ func (s *Store) Tree(ctx context.Context, folderID int64, limit int) ([]*TreeIte
 		}
 		if n++; n > limit {
 			return nil, ErrTooManyItems
+		}
+		if seen[t.ID] {
+			continue
+		}
+		seen[t.ID] = true
+		if t.IsDir && t.Depth >= maxTreeDepth {
+			return nil, ErrTooDeep
 		}
 		children[*t.ParentID] = append(children[*t.ParentID], t)
 	}
@@ -89,26 +101,48 @@ func (s *Store) Tree(ctx context.Context, folderID int64, limit int) ([]*TreeIte
 	return out, nil
 }
 
-// FreeNameIn returns name, or if it's taken, name with a number: "a (2).txt".
-func FreeNameIn(name string, isDir bool, taken func(string) bool) string {
+// Names hands out names within one folder of an archive, so that no two are the
+// same file on any system.
+type Names map[string]int // in lower case; how many wanted it
+
+// Take returns name made safe, with a number if it's taken: "a (2).txt".
+func (n Names) Take(name string, isDir bool) string {
+	name = PlainName(name, isDir)
+	key := strings.ToLower(name)
 	free := name
-	for n := 2; taken(free); n++ {
-		free = markedName(name, isDir, fmt.Sprintf(" (%d)", n))
+	for i := n[key]; i > 0; i++ {
+		free = markedName(name, isDir, fmt.Sprintf(" (%d)", i+1))
+		n[key] = i + 1
+		if n[strings.ToLower(free)] == 0 {
+			break
+		}
 	}
+	n[strings.ToLower(free)]++
 	return free
 }
 
-// PlainName makes a name safe as part of a path on any system. Names found by a
-// scan can hold anything their provider allows.
-func PlainName(name string) string {
+// PlainName makes a name one that every system can store. Names found by a scan
+// can hold anything their provider allows.
+func PlainName(name string, isDir bool) string {
 	name = strings.Map(func(r rune) rune {
 		if r < ' ' || r == 0x7f || strings.ContainsRune(`/\:*?"<>|`, r) {
 			return '_'
 		}
 		return r
 	}, strings.ToValidUTF8(name, "_"))
-	if strings.Trim(name, ". ") == "" {
+	// Windows drops dots and spaces at the end, and doesn't make some names.
+	end := strings.TrimRight(name, ". ")
+	if name = end + strings.Repeat("_", min(len(name)-len(end), 1)); name == "" {
 		return "_"
 	}
-	return name
+	device, _, _ := strings.Cut(strings.ToUpper(name), ".")
+	switch device = strings.TrimRight(device, " "); device {
+	case "CON", "PRN", "AUX", "NUL":
+		name = "_" + name
+	default:
+		if len(device) == 4 && (device[:3] == "COM" || device[:3] == "LPT") && device[3] >= '0' && device[3] <= '9' {
+			name = "_" + name
+		}
+	}
+	return markedName(name, isDir, "") // not longer than file systems allow
 }

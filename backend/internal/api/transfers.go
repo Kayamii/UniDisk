@@ -28,10 +28,34 @@ type transfers struct {
 	queue     []*waiter
 	downloads map[int64]*download
 	nextID    int64
+	zips      map[int64]int // archives being sent, by user
 }
 
 func newTransfers() *transfers {
-	return &transfers{uploads: map[int64]int{}, downloads: map[int64]*download{}}
+	return &transfers{uploads: map[int64]int{}, downloads: map[int64]*download{}, zips: map[int64]int{}}
+}
+
+func (t *transfers) zipping(user int64) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.zips[user]
+}
+
+// startZip takes a place for an archive, if the user has one left.
+func (t *transfers) startZip(user int64) (release func(), ok bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.zips[user] >= zipsAtOnce {
+		return nil, false
+	}
+	t.zips[user]++
+	return func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if t.zips[user]--; t.zips[user] == 0 {
+			delete(t.zips, user)
+		}
+	}, true
 }
 
 // uploadWait is how long an upload waits for others to end before it's refused.
