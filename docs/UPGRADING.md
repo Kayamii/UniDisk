@@ -1,5 +1,65 @@
 # Upgrading UniDisk
 
+## From 1.6.0 to 1.7.0
+
+1.7.0 changes the database schema. Back up `/data` first (the automatic copy
+doesn't include `unidisk.key`) and make sure there's room for two more copies of
+`unidisk.db`: one stays, the other is only needed during the upgrade. Then
+replace the image and restart: the first start copies the database to
+`/data/unidisk.db.pre-v11-<timestamp>.bak` and migrates it. Upgrading straight from
+an older version works the same way, but read its sections below too.
+
+**Uploads at a time are limited**, to 4 for each user and 32 for all. The app sends one
+file after another, so this is about scripts: another upload waits up to 10 seconds,
+and is then refused with `429` and `Retry-After`. If yours send more at a time, raise
+the limit under **Storage Pool** (up to 64 for each user), or have them try again. An
+upload on which nothing arrives for a minute is given up.
+
+**Large uploads are sent in parts** of 8 MB by the app. If a proxy in front of UniDisk
+limits the size of a request, it now only has to allow one part and some room, 10 MB
+say; scripts that send files in one request still need more. While a part is on its way,
+the server holds it in memory: with the default limits that's up to 32 parts, so 256 MB
+if that many people upload at once. Uploads to pCloud, which takes no parts, use up to
+10 GB in the data directory instead. Set `UNIDISK_UPLOAD_SPOOL_GB` to change that.
+
+**If you use `docker-compose.yml`:** take over the new one, or add the lines for
+`UNIDISK_TRUSTED_PROXIES` and `UNIDISK_UPLOAD_SPOOL_GB` to yours. Until now, setting
+`UNIDISK_TRUSTED_PROXIES` in `.env` had no effect. If it's in there, check that it's
+right: it decides whose word UniDisk takes for a visitor's address.
+
+**API clients:**
+
+- Uploads can answer `429`; see above.
+- Files uploaded from now on have a `sha256`. Older ones and those found by a scan
+  don't.
+- Downloads answer a `Range` header with `206` and that part. Before, they ignored it
+  and sent everything.
+- A public link's `downloads` no longer goes up for `HEAD` requests, nor when a
+  download goes on later in the file.
+- New: `/api/uploads` to send files in parts, `GET /api/transfers`, and
+  `POST /api/files/{id}/stream`. API keys can use the first two with the privileges
+  they have.
+
+### Rolling back to 1.6.0
+
+1.6.0 refuses to start on the migrated database. Stop UniDisk, restore the copy,
+then start the 1.6.0 image. If you upgraded straight from an older version, this
+is still the copy to restore: start that version's image with it. If there are
+several `.pre-v11-` copies, because the upgrade needed more than one attempt, use
+the oldest one from this upgrade. It replaces the current database, so copy
+`/data` elsewhere first if you may need to look something up in it.
+
+```bash
+cp /data/unidisk.db.pre-v11-<timestamp>.bak /data/unidisk.db
+rm -f /data/unidisk.db-wal /data/unidisk.db-shm
+```
+
+Changes made after the upgrade are not in the copy; what that means for deleted,
+replaced, moved and shared files is the same as [below](#rolling-back-to-150). Uploads
+that aren't finished are lost, and their parts can take up space for a while: most
+providers delete them within a week or so. On S3, delete unfinished multipart uploads
+yourself, or with a lifecycle rule. The folder `/data/uploads` can be deleted.
+
 ## From 1.5.0 to 1.6.0
 
 1.6.0 changes the database schema. Back up `/data` first (the automatic copy

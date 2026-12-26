@@ -6,6 +6,16 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.7.0] — 2026-12-26
+
+Large files survive a bad connection: uploads and downloads go on where they broke
+off, videos start at once, and a new page shows what's on its way. **Scripts that send
+more than 4 files at a time with one user's key now have to wait or get `429`.** The
+upgrade migrates the database, after a backup, and can only be undone by restoring that
+backup. Read
+[Upgrading](https://github.com/Kayamii/UniDisk/blob/v1.7.0/docs/UPGRADING.md#from-160-to-170)
+first.
+
 ### Added
 - **Folders can be downloaded** as a ZIP archive, from the folder's menu. It's made
   while it's sent, so it needs no disk space. What can't be downloaded, like Google
