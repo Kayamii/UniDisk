@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"testing"
 
 	"github.com/unidisk/unidisk/internal/provider"
@@ -103,5 +104,43 @@ func TestUploadInChunksAgainstRealS3(t *testing.T) {
 	}
 	if _, _, err := p.SendChunk(ctx, creds, state, 0, size, data[:minPart]); !errors.Is(err, provider.ErrUploadGone) {
 		t.Errorf("a chunk for an aborted upload: %v, want ErrUploadGone", err)
+	}
+}
+
+// A server that hangs up on parts for an upload that it no longer has, before
+// its answer gets through.
+func TestChunkAfterTheServerHungUp(t *testing.T) {
+	const size = 1000
+	stored := false // the whole object is there: an earlier try completed it
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut:
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+		case r.Method == http.MethodGet && r.URL.Query().Has("uploadId"):
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, "<Error><Code>NoSuchUpload</Code><Message>gone</Message></Error>")
+		case r.Method == http.MethodHead && stored:
+			w.Header().Set("Content-Length", strconv.Itoa(size))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	creds := map[string]string{"access_key_id": "a", "secret_access_key": "b", "bucket": "b", "region": "us-east-1", "endpoint": srv.URL}
+	state := encode(session{Key: "x/file.bin", ID: "1"})
+	send := func() (string, error) {
+		_, id, err := New().SendChunk(context.Background(), creds, state, 0, size, make([]byte, size))
+		return id, err
+	}
+	if _, err := send(); !errors.Is(err, provider.ErrUploadGone) {
+		t.Errorf("not stored: %v, want ErrUploadGone", err)
+	}
+	stored = true
+	if id, err := send(); err != nil || id != "x/file.bin" {
+		t.Errorf("stored by an earlier try: %q, %v", id, err)
 	}
 }

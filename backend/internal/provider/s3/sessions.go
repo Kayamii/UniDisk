@@ -92,6 +92,14 @@ func (p *Provider) SendChunk(ctx context.Context, creds map[string]string, state
 		_, err = client.CompleteMultipartUpload(ctx, &awss3.CompleteMultipartUploadInput{Bucket: &bucket, Key: &s.Key,
 			UploadId: &s.ID, MultipartUpload: &types.CompletedMultipartUpload{Parts: parts}})
 	}
+	// Some servers hang up on a part for an upload they don't have while it's
+	// still being sent, so that their answer never arrives. Ask for it.
+	if err != nil && !answered(err) {
+		if _, lerr := client.ListParts(ctx, &awss3.ListPartsInput{Bucket: &bucket, Key: &s.Key,
+			UploadId: &s.ID, MaxParts: aws.Int32(1)}); noSuchUpload(lerr) {
+			err = lerr
+		}
+	}
 	if !noSuchUpload(err) {
 		if err != nil {
 			return "", "", fmt.Errorf("upload to s3 at byte %d of %d: %w", offset, size, err)
@@ -124,6 +132,12 @@ func (p *Provider) AbortUpload(ctx context.Context, creds map[string]string, sta
 		return fmt.Errorf("abort upload to s3: %w", err)
 	}
 	return nil
+}
+
+// answered says if err is the server's answer, not a lost connection.
+func answered(err error) bool {
+	var apiErr interface{ ErrorCode() string }
+	return errors.As(err, &apiErr)
 }
 
 func noSuchUpload(err error) bool {
