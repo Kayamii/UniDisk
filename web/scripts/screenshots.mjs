@@ -174,6 +174,16 @@ async function main() {
     await page.getByRole("button", { name: "Release builds" }).first().waitFor();
     await shot(page, "shared-with-me");
 
+    // Links in both directions
+    await page.getByRole("link", { name: "Public links" }).click();
+    await page.getByRole("list", { name: "Links" }).waitFor();
+    await shot(page, "public-links");
+    await page.getByRole("link", { name: "Upload requests" }).click();
+    await page.getByRole("button", { name: /^Review 2/ }).click();
+    await page.getByRole("region", { name: "Waiting for your review" }).waitFor();
+    await shot(page, "upload-requests");
+    await page.keyboard.press("Escape");
+
     // Indexed content from a provider
     await page.getByRole("link", { name: "Files" }).click();
     await page.getByRole("button", { name: /^Google Drive · personal/ }).waitFor();
