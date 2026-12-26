@@ -506,6 +506,7 @@ function SettingsCards({ settings, onSaved }: { settings: Settings; onSaved: (s:
       <VersionsCard keep={settings.versions_keep} days={settings.versions_max_age_days} onSaved={onSaved} />
       <UploadsCard chunk={settings.upload_chunk_mb} hours={settings.upload_session_ttl_hours}
         perUser={settings.max_concurrent_uploads_per_user} onSaved={onSaved} />
+      <ZipCard files={settings.zip_max_files} gb={settings.zip_max_gb} onSaved={onSaved} />
     </>
   );
 }
@@ -661,6 +662,47 @@ function UploadsCard({ chunk, hours, perUser, onSaved }: { chunk: number; hours:
           <SelectTrigger className="w-60 max-w-full" aria-label="Uploads at a time for each person"><SelectValue /></SelectTrigger>
           <SelectContent>
             {withCurrent(UPLOADS_AT_ONCE, perUser).map((n) => <SelectItem key={n} value={String(n)}>{count(n, "upload", "uploads")} at a time each</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </CardContent>
+    </Card>
+  );
+}
+
+const ZIP_FILES = [1000, 10_000, 50_000, 100_000];
+const ZIP_GB = [5, 20, 100, 500];
+
+/** ZipCard sets how large a folder can be to be downloaded in one go. */
+function ZipCard({ files, gb, onSaved }: { files: number; gb: number; onSaved: (s: Settings) => void }) {
+  async function save(change: Partial<Settings>) {
+    try {
+      const s = await api.updateSettings(change);
+      onSaved(s);
+      toast.success(`Folders of up to ${s.zip_max_gb} GB can be downloaded`);
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : "Could not save the setting");
+    }
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Folder downloads</CardTitle>
+        <CardDescription>
+          Folders are downloaded as a ZIP archive, which takes a connection to the storage for as long as it runs.
+          Larger ones have to be downloaded folder by folder.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-wrap gap-3">
+        <Select value={String(gb)} onValueChange={(v) => Number(v) !== gb && save({ zip_max_gb: Number(v) })}>
+          <SelectTrigger className="w-60 max-w-full" aria-label="Largest folder to download"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {withCurrent(ZIP_GB, gb).map((n) => <SelectItem key={n} value={String(n)}>Up to {n} GB</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={String(files)} onValueChange={(v) => Number(v) !== files && save({ zip_max_files: Number(v) })}>
+          <SelectTrigger className="w-60 max-w-full" aria-label="Most files in a folder to download"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {withCurrent(ZIP_FILES, files).map((n) => <SelectItem key={n} value={String(n)}>Up to {n.toLocaleString("en")} files and folders</SelectItem>)}
           </SelectContent>
         </Select>
       </CardContent>

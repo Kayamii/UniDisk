@@ -145,7 +145,7 @@ export function TransfersPage() {
 }
 
 const progress = (done: number, size: number) =>
-  size > 0 ? `${Math.floor((done / size) * 100)}% · ${formatBytes(done)} of ${formatBytes(size)}` : formatBytes(done);
+  size > 0 ? `${Math.min(100, Math.floor((done / size) * 100))}% · ${formatBytes(done)} of ${formatBytes(size)}` : formatBytes(done);
 
 function Over({ name, size, at, why, version, job, onRetry }: {
   name: string; size: number; at?: string; why?: string; version?: boolean; job?: UploadJob; onRetry?: () => void;

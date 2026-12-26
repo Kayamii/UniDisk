@@ -39,6 +39,9 @@ type Fake struct {
 	// returned from that call and the object stays.
 	DeleteHook func(remoteID string) error
 
+	// ReadHook, if set, can put something between an object and who reads it.
+	ReadHook func(remoteID string, body io.Reader) io.Reader
+
 	// SendHook, if set, runs before a chunk of an upload is stored; a non-nil
 	// error is returned from that call. With AfterSend it's returned although
 	// the chunk is stored, as if the answer got lost.
@@ -311,7 +314,15 @@ func (f *Fake) Download(_ context.Context, _ map[string]string, remoteID string)
 	if !ok {
 		return nil, errors.New("fake: no such object")
 	}
-	return io.NopCloser(bytes.NewReader(b)), nil
+	return f.body(remoteID, b), nil
+}
+
+func (f *Fake) body(id string, b []byte) io.ReadCloser {
+	var r io.Reader = bytes.NewReader(b)
+	if f.ReadHook != nil {
+		r = f.ReadHook(id, r)
+	}
+	return io.NopCloser(r)
 }
 
 // DownloadRange implements provider.RangeReader.
@@ -326,7 +337,7 @@ func (f *Fake) DownloadRange(_ context.Context, _ map[string]string, remoteID st
 	if size != int64(len(b)) {
 		return nil, provider.ErrContentChanged
 	}
-	return io.NopCloser(bytes.NewReader(b[offset : offset+length])), nil
+	return f.body(remoteID, b[offset:offset+length]), nil
 }
 
 // Ranges returns the parts asked for with DownloadRange, in order.

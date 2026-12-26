@@ -61,6 +61,8 @@ without caring where each file physically lives.
   costs seconds, not the whole upload. [How it works](#large-uploads).
 - **File manager** — folders, drag-and-drop upload, search, grid/list views,
   move, rename, delete, recent files, favorites, and in-app **preview** (images, PDF, video, audio, text/code).
+- **Folder downloads** — save a folder as one ZIP archive.
+  [How it works](#folder-downloads).
 - **Recycle bin** — deleted files and folders can be restored for 30 days, or as
   long as you choose. [How it works](#recycle-bin).
 - **File versions** — replace a file and the one it was stays available as an
@@ -575,6 +577,21 @@ several windows. Change it under **Storage Pool**, the total with
 UniDisk computes the SHA-256 of everything uploaded, in parts or not. The API
 returns it as `sha256` with the file.
 
+### Folder downloads
+**Download as ZIP** in a folder's menu saves everything in it as one archive. It's made
+while it's sent: nothing is stored on the server, the browser can't say how long it
+takes, and a broken download starts over. Files aren't compressed, as photos, videos and
+documents already are.
+
+If something can't be put into the archive, it says so: `SKIPPED.txt` lists what has no
+content to download, such as Google Docs, and `ERRORS.txt` the files that the storage
+provider didn't deliver after three tries. Characters that some systems don't allow in
+names become `_`, and a name that's there twice gets a number.
+
+A folder can hold up to 20 GB and 10,000 files and folders. Admins change that under
+**Storage Pool**; a larger one has to be downloaded folder by folder. If a proxy in front
+of UniDisk limits how long a request takes, allow enough for the largest one.
+
 ### Presigned share links
 From a file's menu → **Share** (**Public link** for a file shared with you),
 choose how long it works and get a public URL like
@@ -608,6 +625,8 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `POST` | `/api/files/{id}/versions/{version}/restore` | Make an older version the current content; answers with the file |
 | `DELETE` | `/api/files/{id}/versions/{version}` | Delete an older version for good; the owner or `files.all` |
 | `GET` | `/api/files/{id}/download` | Download (add `?inline=1` to preview). A `Range` header gets a part of it (`206`; one range at a time), and `If-Range` with the `ETag` makes sure it's still the same content. The same goes for older versions and public links |
+| `GET` | `/api/files/{id}/zip` | Download a folder as a ZIP archive. `413` if it holds more than `zip_max_gb` or `zip_max_files` |
+| `POST` | `/api/files/{id}/zip` | An address to save the archive from: `{"url":"/api/zip/…","expires_at":…,"files":…,"size_bytes":…}`. Whoever has it can start the download within 10 minutes, as long as the person who asked for it still can. Signed-in sessions only |
 | `POST` | `/api/files/{id}/stream` | An address for playing a video or audio file: `{"url":"/api/stream/…","expires_at":…}`. Whoever has it can play the file for 6 hours, as long as the person who asked for it still can. Signed-in sessions only |
 | `GET` | `/api/files/search?q=<words>` | Search by name, [with filters](#search) |
 | `POST` | `/api/files/folder` | Create a folder |
@@ -631,7 +650,7 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `GET` | `/api/me/usage` | What you store: total, by type, 10 largest files, items shared, what `trash` and `versions` take on top, and the free space for everyone |
 | `GET` | `/api/stats` | Pool capacity, accounts, and under `content` what's stored: files and bytes in total, `by_origin`, `by_account` and `by_type` (up to a minute old in a large pool), what `trash` and `versions` take on top, and with `files.all` the 10 `largest` files. Needs `files.all` or `providers.manage` as well as `files.view` |
 | `GET` | `/api/stats/users` | Files and bytes per user; same access as `/api/stats` |
-| `GET` / `PUT` | `/api/settings` | Settings; send only those to change: `fill_threshold_pct`, `default_upload_visibility`, `trash_retention_days` (0 turns the bin off, up to 3650), `versions_keep` (1 to 100), `versions_max_age_days` (0 for no limit, up to 3650), `upload_chunk_mb` (5 to 60) and `upload_session_ttl_hours` (1 to 144). Changing needs `settings.manage` |
+| `GET` / `PUT` | `/api/settings` | Settings; send only those to change: `fill_threshold_pct`, `default_upload_visibility`, `trash_retention_days` (0 turns the bin off, up to 3650), `versions_keep` (1 to 100), `versions_max_age_days` (0 for no limit, up to 3650), `upload_chunk_mb` (5 to 60), `upload_session_ttl_hours` (1 to 144), `max_concurrent_uploads_per_user` (1 to 64), `max_concurrent_uploads` (1 to 512), `zip_max_files` (1 to 100000) and `zip_max_gb` (1 to 1000). Changing needs `settings.manage` |
 | `GET` | `/api/accounts` | Connected accounts; without `files.all` or `providers.manage`, only each one's `id` and `provider`. `next_sync_at` is when an account is scanned again by itself |
 | `POST` | `/api/accounts/{id}/scan` | Index an account's existing content (`202`; `200` if one is already running) |
 | `DELETE` | `/api/accounts/{id}/scan` | Stop the scan in progress, keeping what it indexed (`404` if there is none) |

@@ -96,14 +96,37 @@ type streamClaims struct {
 	FileID int64 `json:"file"`
 }
 
+// zipTTL is how long a browser has to start downloading a folder.
+const zipTTL = 10 * time.Minute
+
 // IssueStream mints a token that lets a video or audio player load one file on
 // behalf of a user.
 func (m *TokenManager) IssueStream(userID, fileID int64) (token string, expires time.Time, err error) {
-	expires = time.Now().Add(streamTTL).Truncate(time.Second)
+	return m.issueFor("stream", streamTTL, userID, fileID)
+}
+
+// ValidateStream parses a token of IssueStream, and no other kind.
+func (m *TokenManager) ValidateStream(token string) (userID, fileID int64, err error) {
+	return m.validateFor("stream", token)
+}
+
+// IssueZip mints a token that lets a browser download one folder on behalf of a
+// user.
+func (m *TokenManager) IssueZip(userID, folderID int64) (token string, expires time.Time, err error) {
+	return m.issueFor("zip", zipTTL, userID, folderID)
+}
+
+// ValidateZip parses a token of IssueZip, and no other kind.
+func (m *TokenManager) ValidateZip(token string) (userID, folderID int64, err error) {
+	return m.validateFor("zip", token)
+}
+
+func (m *TokenManager) issueFor(use string, ttl time.Duration, userID, fileID int64) (token string, expires time.Time, err error) {
+	expires = time.Now().Add(ttl).Truncate(time.Second)
 	token, err = jwt.NewWithClaims(jwt.SigningMethodHS256, streamClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   fmt.Sprintf("%d", userID),
-			Audience:  jwt.ClaimStrings{"stream"},
+			Audience:  jwt.ClaimStrings{use},
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 			ExpiresAt: jwt.NewNumericDate(expires),
 		},
@@ -112,11 +135,10 @@ func (m *TokenManager) IssueStream(userID, fileID int64) (token string, expires 
 	return token, expires, err
 }
 
-// ValidateStream parses a token of IssueStream, and no other kind.
-func (m *TokenManager) ValidateStream(token string) (userID, fileID int64, err error) {
+func (m *TokenManager) validateFor(use, token string) (userID, fileID int64, err error) {
 	claims := &streamClaims{}
 	_, err = jwt.ParseWithClaims(token, claims, func(*jwt.Token) (any, error) { return m.secret, nil },
-		jwt.WithAudience("stream"), jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
+		jwt.WithAudience(use), jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
 	if err != nil {
 		return 0, 0, err
 	}

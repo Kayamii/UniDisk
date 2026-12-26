@@ -22,6 +22,9 @@ type Settings struct {
 	// How many uploads can be on their way at a time: one user's, and all.
 	MaxUploadsPerUser int `json:"max_concurrent_uploads_per_user"`
 	MaxUploads        int `json:"max_concurrent_uploads"`
+	// The most a ZIP archive of a folder holds: files and folders, and their size.
+	ZipMaxFiles int `json:"zip_max_files"`
+	ZipMaxGB    int `json:"zip_max_gb"`
 }
 
 // GetSettings returns the instance routing settings.
@@ -30,10 +33,10 @@ func (s *Store) GetSettings(ctx context.Context) (Settings, error) {
 	err := s.db.QueryRowContext(ctx,
 		`SELECT fill_threshold_pct, default_upload_visibility, trash_retention_days,
 		        versions_keep, versions_max_age_days, upload_chunk_mb, upload_session_ttl_hours,
-		        max_uploads_per_user, max_uploads FROM settings WHERE id = 1`).
+		        max_uploads_per_user, max_uploads, zip_max_files, zip_max_gb FROM settings WHERE id = 1`).
 		Scan(&out.FillThresholdPct, &out.DefaultUploadVisibility, &out.TrashRetentionDays,
 			&out.VersionsKeep, &out.VersionsMaxAgeDays, &out.UploadChunkMB, &out.UploadTTLHours,
-			&out.MaxUploadsPerUser, &out.MaxUploads)
+			&out.MaxUploadsPerUser, &out.MaxUploads, &out.ZipMaxFiles, &out.ZipMaxGB)
 	return out, err
 }
 
@@ -48,6 +51,8 @@ type SettingsChange struct {
 	UploadTTLHours          *int    `json:"upload_session_ttl_hours"`
 	MaxUploadsPerUser       *int    `json:"max_concurrent_uploads_per_user"`
 	MaxUploads              *int    `json:"max_concurrent_uploads"`
+	ZipMaxFiles             *int    `json:"zip_max_files"`
+	ZipMaxGB                *int    `json:"zip_max_gb"`
 }
 
 // ChangeSettings changes only the given fields, in one statement, so two
@@ -63,8 +68,11 @@ func (s *Store) ChangeSettings(ctx context.Context, c SettingsChange) error {
 		   upload_chunk_mb = COALESCE(?, upload_chunk_mb),
 		   upload_session_ttl_hours = COALESCE(?, upload_session_ttl_hours),
 		   max_uploads_per_user = COALESCE(?, max_uploads_per_user),
-		   max_uploads = COALESCE(?, max_uploads)
+		   max_uploads = COALESCE(?, max_uploads),
+		   zip_max_files = COALESCE(?, zip_max_files),
+		   zip_max_gb = COALESCE(?, zip_max_gb)
 		 WHERE id = 1`, c.FillThresholdPct, c.DefaultUploadVisibility, c.TrashRetentionDays, c.VersionsKeep, c.VersionsMaxAgeDays,
-		c.UploadChunkMB, c.UploadTTLHours, c.MaxUploadsPerUser, c.MaxUploads)
+		c.UploadChunkMB, c.UploadTTLHours, c.MaxUploadsPerUser, c.MaxUploads,
+		c.ZipMaxFiles, c.ZipMaxGB)
 	return err
 }

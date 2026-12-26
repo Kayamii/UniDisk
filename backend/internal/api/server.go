@@ -132,6 +132,10 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	// token, because a player can't send the session's.
 	handle("POST /api/files/{id}/stream", s.requireSessionPrivilege(store.PrivFilesDownload, s.handleCreateStream))
 	handle("GET /api/stream/{token}", s.handleStream)
+	// Folders as ZIP archives, in the same way (zip_handlers.go).
+	handle("GET /api/files/{id}/zip", s.requirePrivilege(store.PrivFilesDownload, s.handleZip))
+	handle("POST /api/files/{id}/zip", s.requireSessionPrivilege(store.PrivFilesDownload, s.handleCreateZip))
+	handle("GET /api/zip/{token}", s.handleZipByToken)
 	handle("PUT /api/files/{id}", s.requirePrivilege(store.PrivFilesUpload, s.handleRenameFile))
 	handle("DELETE /api/files/{id}", s.requirePrivilege(store.PrivFilesDelete, s.handleDeleteFile))
 
