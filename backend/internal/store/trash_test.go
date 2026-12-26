@@ -48,7 +48,7 @@ func TestTrashedItemsAreGoneEverywhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustExec(t, f.st.db, `UPDATE files SET size_bytes = 10 WHERE is_dir = 0`)
-	link, err := f.st.CreatePresignedURL(ctx, "tok", f.plan, f.alice.UserID, nil)
+	link, err := f.st.CreatePresignedURL(ctx, &PresignedURL{Token: "tok", FileID: f.plan, CreatedBy: f.alice.UserID})
 	if err != nil {
 		t.Fatal(err)
 	}

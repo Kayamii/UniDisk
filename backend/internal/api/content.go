@@ -79,9 +79,9 @@ func rangeNumber(s string) (int64, bool) {
 }
 
 // serveContent sends the content, or the part asked for. started, if not nil,
-// is called once it's on its way from the start: a player or a resumed download
-// that asks for the rest is still the same use.
-func serveContent(w http.ResponseWriter, r *http.Request, name string, asInline bool, c *pool.Content, started func()) {
+// is called with where it starts, once the provider has begun to send it. If it
+// returns false it has answered instead, and nothing is sent.
+func serveContent(w http.ResponseWriter, r *http.Request, name string, asInline bool, c *pool.Content, started func(offset int64) bool) {
 	h := w.Header()
 	part, err := byteRange{length: c.Size}, error(nil)
 	if r.Method == http.MethodGet { // HTTP defines ranges for no other method
@@ -105,8 +105,8 @@ func serveContent(w http.ResponseWriter, r *http.Request, name string, asInline 
 			return
 		}
 		defer func() { _ = body.Close() }()
-		if started != nil && part.offset == 0 {
-			started()
+		if started != nil && !started(part.offset) {
+			return
 		}
 	}
 
@@ -178,7 +178,12 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	w, done := s.trackDownload(w, r, f, content.Size)
 	defer done()
-	serveContent(w, r, f.Name, inline(r), content, func() { s.recordUse(r, id, used) })
+	serveContent(w, r, f.Name, inline(r), content, func(offset int64) bool {
+		if offset == 0 { // a download that goes on, or a player, is the same use
+			s.recordUse(r, id, used)
+		}
+		return true
+	})
 }
 
 // playable says whether a browser's player may load a file by itself.

@@ -1,9 +1,13 @@
 package auth
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -94,6 +98,31 @@ const streamTTL = 6 * time.Hour
 type streamClaims struct {
 	jwt.RegisteredClaims
 	FileID int64 `json:"file"`
+}
+
+// SignLink vouches until then that a visitor knew the password of a public link.
+// Changing the password makes it worthless.
+func (m *TokenManager) SignLink(linkID int64, passwordHash string, until time.Time) string {
+	exp := strconv.FormatInt(until.Unix(), 10)
+	return exp + "." + m.Fingerprint("link", strconv.FormatInt(linkID, 10), passwordHash, exp)
+}
+
+// CheckLink reports whether SignLink made this, and it's still good.
+func (m *TokenManager) CheckLink(signed string, linkID int64, passwordHash string) bool {
+	exp, _, _ := strings.Cut(signed, ".")
+	until, err := strconv.ParseInt(exp, 10, 64)
+	return err == nil && time.Now().Unix() < until &&
+		hmac.Equal([]byte(signed), []byte(m.SignLink(linkID, passwordHash, time.Unix(until, 0))))
+}
+
+// Fingerprint is a keyed hash: without the server's secret, nobody can tell what
+// it's of, nor try out what it could be.
+func (m *TokenManager) Fingerprint(parts ...string) string {
+	h := hmac.New(sha256.New, m.secret)
+	for _, p := range parts {
+		_, _ = fmt.Fprintf(h, "%d:%s", len(p), p)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // zipTTL is how long a browser has to start downloading a folder.

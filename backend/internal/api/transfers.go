@@ -28,32 +28,32 @@ type transfers struct {
 	queue     []*waiter
 	downloads map[int64]*download
 	nextID    int64
-	zips      map[int64]int // archives being sent, by user
+	zips      map[string]int // archives being sent, by who gets them
 }
 
 func newTransfers() *transfers {
-	return &transfers{uploads: map[int64]int{}, downloads: map[int64]*download{}, zips: map[int64]int{}}
+	return &transfers{uploads: map[int64]int{}, downloads: map[int64]*download{}, zips: map[string]int{}}
 }
 
-func (t *transfers) zipping(user int64) int {
+func (t *transfers) zipping(who string) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.zips[user]
+	return t.zips[who]
 }
 
-// startZip takes a place for an archive, if the user has one left.
-func (t *transfers) startZip(user int64) (release func(), ok bool) {
+// startZip takes a place for an archive, if they have one left.
+func (t *transfers) startZip(who string, limit int) (release func(), ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.zips[user] >= zipsAtOnce {
+	if t.zips[who] >= limit {
 		return nil, false
 	}
-	t.zips[user]++
+	t.zips[who]++
 	return func() {
 		t.mu.Lock()
 		defer t.mu.Unlock()
-		if t.zips[user]--; t.zips[user] == 0 {
-			delete(t.zips, user)
+		if t.zips[who]--; t.zips[who] == 0 {
+			delete(t.zips, who)
 		}
 	}, true
 }

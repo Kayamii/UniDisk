@@ -16,6 +16,8 @@ const (
 	// PrivFilesAll reaches every file, whoever owns it and whether or not
 	// it's shared (v1.3.0). Admin has it; custom roles can be given it.
 	PrivFilesAll Privilege = "files.all"
+	// PrivSharesManage sees and revokes everyone's public links (v1.8.0).
+	PrivSharesManage Privilege = "shares.manage"
 )
 
 // AllPrivileges is the full set, granted to the Admin role and offered when
@@ -23,7 +25,7 @@ const (
 func AllPrivileges() []Privilege {
 	return []Privilege{
 		PrivFilesView, PrivFilesUpload, PrivFilesDownload, PrivFilesDelete, PrivFilesAll,
-		PrivProvidersManage, PrivUsersManage, PrivRolesManage, PrivSettingsManage,
+		PrivProvidersManage, PrivUsersManage, PrivRolesManage, PrivSettingsManage, PrivSharesManage,
 	}
 }
 

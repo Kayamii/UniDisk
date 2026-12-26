@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>{{.Title}} · UniDisk</title>
+<style>{{.CSS}}</style>
+</head>
+<body>
+<svg width="0" height="0" aria-hidden="true" focusable="false"><defs>
+<g id="i-dir" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g>
+<g id="i-file" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></g>
+<g id="i-down" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></g>
+</defs></svg>
+<header><svg viewBox="8 3.6 48 48" aria-hidden="true"><defs><mask id="ud-b" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="#fff"/><ellipse cx="32" cy="21" rx="18.25" ry="7" stroke="#000" stroke-width="3"/><ellipse cx="32" cy="12.5" rx="18.25" ry="7" stroke="#000" stroke-width="3"/></mask><mask id="ud-l" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="#fff"/><ellipse cx="32" cy="12.5" rx="18.25" ry="7" stroke="#000" stroke-width="3"/></mask></defs><path d="M17.5 20V39a14.5 7 0 0 0 29 0V20" fill="none" stroke="currentColor" stroke-width="7.5" stroke-linecap="round" mask="url(#ud-b)"/><ellipse cx="32" cy="21" rx="18.25" ry="7" fill="#0891b2" mask="url(#ud-l)"/><ellipse cx="32" cy="12.5" rx="18.25" ry="7" fill="#22d3ee"/></svg>UniDisk</header>
+{{if eq .Kind "folder"}}
+<main class="wide">
+<div class="top"><div>
+{{if .Path}}<nav aria-label="Folders">{{range .Path}}<a href="{{.Href}}">{{.Name}}</a> / {{end}}</nav>{{end}}
+<h1>{{.Name}}</h1>
+{{if .Until}}<p>Available until {{.Until}}</p>{{end}}
+</div>
+{{if .Items}}<a class="btn" href="{{.Download}}"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-down"/></svg>Download all</a>{{end}}
+</div>
+{{if .Items}}<ul>
+{{range .Items}}<li>{{if .Href}}<a href="{{.Href}}"{{if .IsDir}} class="dir"{{end}}>{{else}}<div>{{end}}<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#{{if .IsDir}}i-dir{{else}}i-file{{end}}"/></svg><span class="name">{{.Name}}</span><span class="size">{{.Size}}</span>{{if .Href}}</a>{{else}}</div>{{end}}</li>
+{{end}}</ul>{{else}}<p class="empty">This folder is empty.</p>{{end}}
+{{if or .Previous .Next}}<nav class="pages" aria-label="Pages"><span>{{if .Previous}}<a href="{{.Previous}}">Previous page</a>{{end}}</span><span>{{if .Next}}<a href="{{.Next}}">Next page</a>{{end}}</span></nav>{{end}}
+</main>
+{{else}}
+<main><div class="card">
+<h1>{{.Name}}</h1>
+{{if .Text}}<p{{if .Problem}} class="bad" role="alert"{{end}}>{{.Text}}</p>{{end}}
+{{if eq .Kind "password"}}<form method="post" action="{{.Action}}">
+<label for="password">Password</label>
+<input id="password" name="password" type="password" autocomplete="off" required autofocus>
+<button class="btn">Continue</button>
+</form>{{end}}
+{{if eq .Kind "file"}}{{if .Until}}<p>Available until {{.Until}}</p>{{end}}
+<div class="act"><a class="btn" href="{{.Download}}"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-down"/></svg>Download</a></div>{{end}}
+</div></main>
+{{end}}
+</body>
+</html>

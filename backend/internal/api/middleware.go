@@ -91,6 +91,18 @@ func (s *Server) requireSessionPrivilege(priv store.Privilege, next http.Handler
 	})
 }
 
+// requireLinks is requireSession for people who can make public links, or manage
+// everyone's.
+func (s *Server) requireLinks(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireSession(func(w http.ResponseWriter, r *http.Request) {
+		if u := currentUser(r); !u.Has(store.PrivFilesDownload) && !u.Has(store.PrivSharesManage) {
+			writeError(w, http.StatusForbidden, "you do not have permission to perform this action")
+			return
+		}
+		next(w, r)
+	})
+}
+
 // requirePrivilege enforces that the caller's EFFECTIVE privileges include priv.
 // For sessions that's the user's role privileges; for API keys it's the
 // intersection of the key's scope and the user's current privileges.
