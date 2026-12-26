@@ -78,7 +78,7 @@ without caring where each file physically lives.
 - **Public links** — for files and folders, with an expiry, a password and a
   download limit if you like, via the UI or the API. See and revoke them in one place.
 - **Upload requests** — a link where people without an account send files into one of
-  your folders, and you review what arrives
+  your folders, and you review what arrives. [How it works](#upload-requests).
 - **Encryption at rest** — provider credentials/tokens are AES-256-GCM encrypted
   in the database.
 - **Single binary, single container** — Go backend + React SPA, SQLite storage.
