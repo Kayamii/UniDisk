@@ -56,10 +56,13 @@ func (s *Store) CreateFile(ctx context.Context, f *File) (*File, error) {
 			return nil, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	// Read before the commit: right after it, someone may delete the folder, and
+	// a file that seems not to be recorded loses its bytes (see pool.Upload).
+	created, err := s.scanFile(tx.QueryRowContext(ctx, `SELECT `+fileCols+` FROM files WHERE id = ?`, id))
+	if err != nil {
 		return nil, err
 	}
-	return s.FileByID(ctx, id)
+	return created, tx.Commit()
 }
 
 // FileByID fetches one node from the shared pool, unless it's in the recycle

@@ -185,7 +185,7 @@ func TestTrashedItemsAreGoneEverywhere(t *testing.T) {
 	}
 
 	// Restoring brings all of it back, under the same ids.
-	if _, err := f.st.RestoreFile(ctx, f.alice, f.plans); err != nil {
+	if _, err := f.st.RestoreFile(ctx, f.alice, f.plans, noneDeleting); err != nil {
 		t.Fatal(err)
 	}
 	if got := show(); got != before {
@@ -204,7 +204,7 @@ func TestRestoreGoesBackOrToTheTop(t *testing.T) {
 	ctx := context.Background()
 	restore := func(c Caller, id int64, want string) {
 		t.Helper()
-		r, err := f.st.RestoreFile(ctx, c, id)
+		r, err := f.st.RestoreFile(ctx, c, id, noneDeleting)
 		if err != nil {
 			t.Fatalf("restore %d: %v", id, err)
 		}
@@ -225,7 +225,7 @@ func TestRestoreGoesBackOrToTheTop(t *testing.T) {
 		}
 		f.trash(t, f.alice, n.ID)
 		defer func() {
-			if got, _ := f.st.InTrash(ctx, n.ID); got {
+			if at, _ := f.st.TrashedAt(ctx, n.ID); at != 0 {
 				t.Errorf("%d is still in the bin", n.ID)
 			}
 		}()
@@ -235,9 +235,9 @@ func TestRestoreGoesBackOrToTheTop(t *testing.T) {
 	if err != nil || len(ids) != 3 {
 		t.Fatalf("%v %v", ids, err)
 	}
-	restore(f.alice, ids[0], "photo.jpg>Plans")
-	restore(f.alice, ids[1], "photo (restored).jpg>Plans")
-	restore(f.alice, ids[2], "photo (restored 2).jpg>Plans")
+	restore(f.alice, ids[0].ID, "photo.jpg>Plans")
+	restore(f.alice, ids[1].ID, "photo (restored).jpg>Plans")
+	restore(f.alice, ids[2].ID, "photo (restored 2).jpg>Plans")
 
 	// Bob's file was in Alice's folder, which is deleted next: it goes to the
 	// top level of Alice, whose it is, though Bob uploaded and deleted it.
@@ -250,7 +250,7 @@ func TestRestoreGoesBackOrToTheTop(t *testing.T) {
 	if got := f.bin(t, f.bob, false); got != "" {
 		t.Errorf("Bob's bin once the folder is gone = %q", got)
 	}
-	if _, err := f.st.RestoreFile(ctx, f.bob, f.bobNotes); !errors.Is(err, ErrNotFound) {
+	if _, err := f.st.RestoreFile(ctx, f.bob, f.bobNotes, noneDeleting); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Bob restores to Alice's top level: %v", err)
 	}
 	restore(f.alice, f.bobNotes, "bob-notes.txt>")
@@ -313,7 +313,7 @@ func TestWhoSeesTheTrash(t *testing.T) {
 	if got := f.bin(t, f.bob, false); got != "bob.txt>!" {
 		t.Errorf("Bob's bin without the share = %q", got)
 	}
-	if _, err := f.st.RestoreFile(ctx, f.bob, f.plan); !errors.Is(err, ErrNotFound) {
+	if _, err := f.st.RestoreFile(ctx, f.bob, f.plan, noneDeleting); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Bob restores without the share: %v", err)
 	}
 
@@ -323,6 +323,20 @@ func TestWhoSeesTheTrash(t *testing.T) {
 	}
 	if got := f.bin(t, f.bob, false); got != "bob.txt>! alice.txt>! plan.txt>Plans!" {
 		t.Errorf("Bob's bin with Alice's items = %q", got)
+	}
+}
+
+// Its folder is deleted at the very moment a file is recorded: that's not a
+// failed upload, after which the bytes would be deleted while the file waits in
+// the bin.
+func TestCreateFileInAFolderBeingTrashed(t *testing.T) {
+	f := newAccessFixture(t)
+	f.trash(t, f.alice, f.aliceRoot)
+	mustExec(t, f.st.db, fmt.Sprintf(`CREATE TRIGGER at_once AFTER INSERT ON files BEGIN
+		UPDATE files SET trash_id = %d WHERE id = NEW.id; END`, f.aliceRoot))
+	n, err := f.st.CreateFile(context.Background(), &File{UserID: f.alice.UserID, ParentID: &f.plans, Name: "new.txt"})
+	if err != nil || n.Name != "new.txt" {
+		t.Fatalf("%+v, %v", n, err)
 	}
 }
 
@@ -339,9 +353,13 @@ func TestTrashExpiresAsPromised(t *testing.T) {
 	}
 	expired := func(day int) string {
 		t.Helper()
-		ids, err := f.st.ExpiredTrash(ctx, at(day))
+		items, err := f.st.ExpiredTrash(ctx, at(day))
 		if err != nil {
 			t.Fatal(err)
+		}
+		ids := []int64{}
+		for _, i := range items {
+			ids = append(ids, i.ID)
 		}
 		return fmt.Sprint(ids)
 	}

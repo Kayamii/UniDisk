@@ -338,7 +338,7 @@ another item has its name by then, it becomes "name (restored)".
 What's in the bin is deleted for good after 30 days, also from the storage
 provider. Until then **it still takes up space there**. You can delete single
 items for good or empty the bin yourself. If a provider won't delete a file, it
-stays in the bin and UniDisk tries again every hour.
+stays in the bin; once its time is up, UniDisk tries again every hour.
 
 You see your own items there, and what you deleted in folders others share with
 you for as long as you can edit those. You can restore both, but only the owner,

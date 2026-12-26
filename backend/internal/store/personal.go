@@ -147,17 +147,23 @@ func (s *Store) recentUses(ctx context.Context, userID int64) ([]recentUse, erro
 
 // AddFavorite marks a file or folder as a user's favorite; doing it again
 // changes nothing. The API checks that the user can reach it. At the limit,
-// favorites they can't reach any more, and so can't remove, make room.
+// favorites they can't reach any more, and so can't remove, make room. Those in the recycle bin don't count, as they come
+// back when they're restored.
 func (s *Store) AddFavorite(ctx context.Context, c Caller, fileID int64) error {
 	err := s.addFavorite(ctx, c.UserID, fileID)
 	if !errors.Is(err, ErrTooManyFavorites) {
 		return err
 	}
-	ids, err := s.FavoriteIDs(ctx, c.UserID)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT f.id FROM favorites v JOIN files f ON f.id = v.file_id WHERE v.user_id = ? AND f.trash_id IS NULL`, c.UserID)
 	if err != nil {
 		return err
 	}
-	for id := range ids {
+	ids, err := collectIDs(rows)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
 		ok, err := s.canView(ctx, c, id)
 		if err != nil {
 			return err
@@ -175,7 +181,7 @@ func (s *Store) addFavorite(ctx context.Context, userID, fileID int64) error {
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO favorites (user_id, file_id)
 		 SELECT ?, id FROM files WHERE id = ? AND trash_id IS NULL
-		    AND (SELECT COUNT(*) FROM favorites WHERE user_id = ?) < ?
+		    AND (SELECT COUNT(*) FROM favorites v JOIN files f ON f.id = v.file_id WHERE v.user_id = ? AND f.trash_id IS NULL) < ?
 		 ON CONFLICT DO NOTHING`, userID, fileID, userID, MaxFavorites)
 	if err := affected(res, err); !errors.Is(err, ErrNotFound) {
 		return err

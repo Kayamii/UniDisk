@@ -12,6 +12,7 @@ import {
 import { formatAgo, providerTitle } from "@/lib/providers";
 import { useAuth } from "@/lib/auth";
 import { useFavorites } from "@/lib/favorites";
+import { filesChanged, useFilesChanged } from "@/lib/filesChanged";
 import { useUploads } from "@/lib/uploads";
 import {
   COLUMN_SORTS, hasFilters, isAscending, listingParams, NO_FILTERS, savedSort,
@@ -127,8 +128,6 @@ export function FilesPage({ scope }: { scope: Scope }) {
   const [dragged, setDragged] = useState<Item[]>([]);
   const [dropOn, setDropOn] = useState<number | null | undefined>(undefined);
   const [newItem, setNewItem] = useState<NewItem | null>(null);
-  // How long deleted items are kept; null until known.
-  const [trashDays, setTrashDays] = useState<number | null>(null);
   const [defaultMode, setDefaultMode] = useState<"private" | "everyone">("private");
   const fileInput = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
@@ -192,10 +191,7 @@ export function FilesPage({ scope }: { scope: Scope }) {
   // The instance's default for "who can see it" on new top-level items, and
   // whether there is a recycle bin.
   useEffect(() => {
-    api.getSettings().then((s) => {
-      setDefaultMode(s.default_upload_visibility);
-      setTrashDays(s.trash_retention_days);
-    }).catch(() => {});
+    api.getSettings().then((s) => setDefaultMode(s.default_upload_visibility)).catch(() => {});
   }, []);
 
   async function loadMore() {
@@ -248,6 +244,7 @@ export function FilesPage({ scope }: { scope: Scope }) {
     seenFinished.current = finished;
     latestRefresh.current();
   }, [finished]);
+  useFilesChanged(refresh);
 
   function setViewMode(v: ViewMode) {
     setView(v);
@@ -466,19 +463,15 @@ export function FilesPage({ scope }: { scope: Scope }) {
   }
 
   async function remove(node: FileNode) {
-    if (trashDays === 0) return removeForGood(node);
     try {
       await api.deleteFile(node.id, true);
       toast.success(`Moved “${node.name}” to the recycle bin`, {
         action: { label: "Undo", onClick: () => undo(node) },
       });
     } catch (e) {
-      // Turned off since this page was opened.
+      // Refused if the recycle bin is off: then it's permanent, so ask.
       const settings = e instanceof ApiError && e.status === 409 ? await api.getSettings().catch(() => null) : null;
-      if (settings?.trash_retention_days === 0) {
-        setTrashDays(0);
-        return removeForGood(node);
-      }
+      if (settings?.trash_retention_days === 0) return removeForGood(node);
       toast.error(`Couldn’t delete ${node.name}`, { description: e instanceof ApiError ? e.message : undefined });
     }
     latestRefresh.current();
@@ -491,7 +484,7 @@ export function FilesPage({ scope }: { scope: Scope }) {
     } catch (e) {
       toast.error(`Couldn’t restore ${node.name}`, { description: e instanceof ApiError ? e.message : undefined });
     }
-    latestRefresh.current();
+    filesChanged(); // the message outlives this page
   }
 
   async function removeForGood(node: FileNode) {

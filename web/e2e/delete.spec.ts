@@ -55,6 +55,16 @@ test("a deleted file isn't found any more, and goes back to its folder", async (
   await expect(row(page, "invoice-0042.pdf")).toBeVisible();
 });
 
+test("undo works from the recycle bin too", async ({ page }) => {
+  await signIn(page);
+  await remove(page, "Backups");
+  await openBin(page);
+  await expect(row(page, "Backups")).toBeVisible();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByText("“Backups” is back")).toBeVisible();
+  await expect(row(page, "Backups")).toHaveCount(0);
+});
+
 test("a taken name gets a new one", async ({ page }) => {
   await signIn(page);
   await page.getByRole("button", { name: "Documents", exact: true }).click();

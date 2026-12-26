@@ -134,7 +134,7 @@ type TrashItem struct {
 	DeletedAt time.Time `json:"deleted_at"`
 	ExpiresAt time.Time `json:"expires_at"`
 	DeletedBy string    `json:"deleted_by"` // email; empty if that user is gone
-	Owner     string    `json:"owner"`      // email
+	Owner     string    `json:"owner"`      // email; empty unless it's the caller's or they have files.all
 	// FolderID is where restoring puts it: the folder it was in, or nil for
 	// the owner's top level if that's where it was or the folder is gone.
 	FolderID *int64 `json:"folder_id"`
@@ -147,12 +147,14 @@ type TrashItem struct {
 	parentID  sql.NullInt64
 }
 
+// trashSelect is completed with which rows of trash t to read. They're chosen
+// first, so that only what's in those is counted.
 const trashSelect = `SELECT f.id, f.name, f.is_dir, f.mime_type,
 	(SELECT COUNT(*) FROM files x WHERE x.trash_id = f.id AND x.is_dir = 0),
 	(SELECT COALESCE(SUM(x.size_bytes), 0) FROM files x WHERE x.trash_id = f.id AND x.is_dir = 0),
 	t.deleted_at, t.expires_at, COALESCE(d.email, ''), o.email, t.owner_id, COALESCE(t.deleted_by, 0), t.parent_id
-	FROM trash t JOIN files f ON f.id = t.file_id JOIN users o ON o.id = t.owner_id
-	LEFT JOIN users d ON d.id = t.deleted_by `
+	FROM (SELECT * FROM trash t WHERE %s) t JOIN files f ON f.id = t.file_id JOIN users o ON o.id = t.owner_id
+	LEFT JOIN users d ON d.id = t.deleted_by ORDER BY t.deleted_at DESC, t.file_id DESC`
 
 func (t *TrashItem) scan(row interface{ Scan(...any) error }) error {
 	var deleted, expires int64
@@ -189,6 +191,7 @@ func placeTrashed(ctx context.Context, q queryer, c Caller, t *TrashItem) (bool,
 	if t.CanPurge {
 		return true, nil
 	}
+	t.Owner = "" // an edit share doesn't tell whose folder it is
 	if t.deletedBy != c.UserID || t.FolderID == nil {
 		return false, nil
 	}
@@ -222,7 +225,7 @@ func (s *Store) Trash(ctx context.Context, c Caller, everyones bool, limit, offs
 	if limit <= 0 {
 		limit, offset = -1, 0
 	}
-	rows, err := s.db.QueryContext(ctx, trashSelect+`WHERE `+where+` ORDER BY t.deleted_at DESC, t.file_id DESC LIMIT ? OFFSET ?`,
+	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(trashSelect, `(`+where+`) ORDER BY t.deleted_at DESC, t.file_id DESC LIMIT ? OFFSET ?`),
 		append(args, limit, offset)...)
 	if err != nil {
 		return nil, err
@@ -293,7 +296,7 @@ func (s *Store) TrashItem(ctx context.Context, c Caller, id int64) (*TrashItem, 
 
 func trashItem(ctx context.Context, q queryer, c Caller, id int64) (*TrashItem, error) {
 	t := &TrashItem{}
-	err := t.scan(q.QueryRowContext(ctx, trashSelect+`WHERE t.file_id = ?`, id))
+	err := t.scan(q.QueryRowContext(ctx, fmt.Sprintf(trashSelect, `t.file_id = ?`), id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -313,7 +316,9 @@ func trashItem(ctx context.Context, q queryer, c Caller, id int64) (*TrashItem, 
 // RestoreFile takes an item out of the bin, back to its folder or the owner's
 // top level (see placeTrashed). If the folder has another item of that name by
 // now, it gets a new one. The result says where it is and what it's called.
-func (s *Store) RestoreFile(ctx context.Context, c Caller, id int64) (*TrashItem, error) {
+// Nothing goes back into a folder that is being deleted for good (deleting
+// says which are): it would be deleted too.
+func (s *Store) RestoreFile(ctx context.Context, c Caller, id int64, deleting func(id int64) bool) (*TrashItem, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -322,6 +327,17 @@ func (s *Store) RestoreFile(ctx context.Context, c Caller, id int64) (*TrashItem
 	t, err := trashItem(ctx, tx, c, id)
 	if err != nil {
 		return nil, err
+	}
+	if t.FolderID != nil {
+		chain, err := ancestorIDs(ctx, tx, *t.FolderID)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range chain {
+			if deleting(a) {
+				return nil, ErrBeingDeleted
+			}
+		}
 	}
 	name := t.Name
 	for n := 1; t.FolderID != nil; n++ { // names may repeat at the top level
@@ -372,35 +388,51 @@ func restoredName(name string, isDir bool, n int) string {
 	return base + mark + ext
 }
 
-// InTrash reports whether an item was deleted and is in the bin itself, not
-// just inside something that is.
-func (s *Store) InTrash(ctx context.Context, id int64) (bool, error) {
-	var in bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM trash WHERE file_id = ?)`, id).Scan(&in)
-	return in, err
+// Trashed is an item in the bin and when it was put there (Unix seconds): if
+// it's restored and deleted again, its time starts anew.
+type Trashed struct{ ID, DeletedAt int64 }
+
+// TrashedAt says when an item was deleted, or 0 if it isn't in the bin itself
+// (it may be inside something that is).
+func (s *Store) TrashedAt(ctx context.Context, id int64) (int64, error) {
+	var at int64
+	err := s.db.QueryRowContext(ctx, `SELECT deleted_at FROM trash WHERE file_id = ?`, id).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return at, err
 }
 
-// TrashOf lists the ids of a user's items in the bin.
-func (s *Store) TrashOf(ctx context.Context, ownerID int64) ([]int64, error) {
-	return s.trashIDs(ctx, `owner_id = ?`, ownerID)
+// TrashOf lists a user's items in the bin.
+func (s *Store) TrashOf(ctx context.Context, ownerID int64) ([]Trashed, error) {
+	return s.trashed(ctx, `owner_id = ?`, ownerID)
 }
 
-// AllTrash lists the ids of everyone's items in the bin.
-func (s *Store) AllTrash(ctx context.Context) ([]int64, error) {
-	return s.trashIDs(ctx, `1`)
+// AllTrash lists everyone's items in the bin.
+func (s *Store) AllTrash(ctx context.Context) ([]Trashed, error) {
+	return s.trashed(ctx, `1`)
 }
 
-// ExpiredTrash lists the ids of items whose time in the bin is over.
-func (s *Store) ExpiredTrash(ctx context.Context, now time.Time) ([]int64, error) {
-	return s.trashIDs(ctx, `expires_at <= ?`, now.Unix())
+// ExpiredTrash lists the items whose time in the bin is over.
+func (s *Store) ExpiredTrash(ctx context.Context, now time.Time) ([]Trashed, error) {
+	return s.trashed(ctx, `expires_at <= ?`, now.Unix())
 }
 
-func (s *Store) trashIDs(ctx context.Context, where string, args ...any) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT file_id FROM trash WHERE `+where+` ORDER BY expires_at, file_id`, args...)
+func (s *Store) trashed(ctx context.Context, where string, args ...any) ([]Trashed, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT file_id, deleted_at FROM trash WHERE `+where+` ORDER BY expires_at, file_id`, args...)
 	if err != nil {
 		return nil, err
 	}
-	return collectIDs(rows)
+	defer func() { _ = rows.Close() }()
+	var out []Trashed
+	for rows.Next() {
+		var t Trashed
+		if err := rows.Scan(&t.ID, &t.DeletedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }
 
 func collectIDs(rows *sql.Rows) ([]int64, error) {

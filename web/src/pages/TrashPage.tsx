@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { api, ApiError, type TrashItem } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { fileIcon } from "@/lib/fileIcon";
+import { useFilesChanged } from "@/lib/filesChanged";
 import { formatAgo, formatUntil } from "@/lib/providers";
 import { cn, formatBytes } from "@/lib/utils";
 import { count } from "@/components/StorageBreakdown";
@@ -18,6 +19,8 @@ import {
 
 const PAGE_SIZE = 500;
 const SOON = 3 * 86_400_000;
+// Past its date by this much, its storage provider wouldn’t delete it.
+const OVERDUE = 2 * 3_600_000;
 
 type Whose = "mine" | "all";
 
@@ -33,9 +36,12 @@ export function TrashPage() {
   // What's being restored or deleted for good.
   const [busy, setBusy] = useState<number | "all" | null>(null);
   const lastLoad = useRef(0);
+  // Restoring and deleting reload when they're done, which may be in the other view.
+  const current = useRef(whose);
 
   async function load(kept: TrashItem[] = [], limit = PAGE_SIZE) {
     const run = ++lastLoad.current;
+    const whose = current.current;
     try {
       const page = await api.trash(whose === "all", { limit, offset: kept.length });
       if (run !== lastLoad.current) return;
@@ -48,8 +54,11 @@ export function TrashPage() {
   /** Re-reads as many as are shown. */
   const reload = () => load([], Math.max(PAGE_SIZE, Math.min(5000, items.length)));
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { void load(); }, [whose]);
+  useEffect(() => {
+    current.current = whose;
+    void load();
+  }, [whose]);
+  useFilesChanged(() => void reload());
   useEffect(() => {
     api.getSettings().then((s) => setDays(s.trash_retention_days)).catch(() => {});
   }, []);
@@ -166,7 +175,7 @@ export function TrashPage() {
                     title={new Date(item.expires_at).toLocaleString()}
                     className={cn(Date.parse(item.expires_at) - Date.now() < SOON && "text-destructive")}
                   >
-                    {formatUntil(item.expires_at)}
+                    {Date.now() - Date.parse(item.expires_at) > OVERDUE ? "overdue, tried every hour" : formatUntil(item.expires_at)}
                   </span>
                 );
                 return (
@@ -179,7 +188,7 @@ export function TrashPage() {
                           <p className="text-xs text-muted-foreground">
                             Goes back to {item.folder ?? home(item)}
                             {item.is_dir && ` · ${count(item.files, "file", "files")}`}
-                            {item.folder && item.owner !== user?.email && ` · belongs to ${item.owner}`}
+                            {item.folder && item.owner && item.owner !== user?.email && ` · belongs to ${item.owner}`}
                           </p>
                           <p className="text-xs text-muted-foreground sm:hidden">Deleted for good {until}</p>
                         </div>

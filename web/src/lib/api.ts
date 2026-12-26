@@ -226,7 +226,7 @@ export interface TrashItem {
   deleted_at: string;
   /** When it's deleted for good. */
   expires_at: string;
-  /** Emails; who deleted it is empty once they're gone. */
+  /** Emails; who deleted it is empty once they're gone, the owner if it isn't yours to know. */
   deleted_by: string;
   owner: string;
   /** The folder restoring puts it in; null for its owner's top level. */

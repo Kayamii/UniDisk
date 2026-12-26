@@ -14,7 +14,7 @@ import (
 )
 
 // trashFixture is the pool with one fake account and n files deleted now.
-func trashFixture(t *testing.T, n int) (*Service, *store.Store, *providertest.Fake, []int64, store.Caller) {
+func trashFixture(t *testing.T, n int) (*Service, *store.Store, *providertest.Fake, []store.Trashed, store.Caller) {
 	t.Helper()
 	base := newFixture(t)
 	fake := providertest.New("fake")
@@ -26,20 +26,22 @@ func trashFixture(t *testing.T, n int) (*Service, *store.Store, *providertest.Fa
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := make([]int64, n)
-	for i := range ids {
+	for i := range n {
 		name := fmt.Sprintf("%02d.txt", i)
 		remote := fake.AddFile("", name, []byte("x"))
 		f, err := base.store.CreateFile(ctx, &store.File{UserID: acct.UserID, Name: name, SizeBytes: 1, AccountID: &acct.ID, RemoteID: &remote})
 		if err != nil {
 			t.Fatal(err)
 		}
-		ids[i] = f.ID
 		if err := svc.Trash(ctx, f.ID, acct.UserID); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return svc, base.store, fake, ids, store.Caller{UserID: acct.UserID}
+	items, err := base.store.AllTrash(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc, base.store, fake, items, store.Caller{UserID: acct.UserID}
 }
 
 func inBin(t *testing.T, st *store.Store) int {
@@ -61,7 +63,7 @@ func TestPurgerDeletesWhatExpiredAndRetries(t *testing.T) {
 		t.Fatalf("a day early: %d provider deletes, %d left in the bin", n, inBin(t, st))
 	}
 
-	first, err := st.AnyFileByID(ctx, ids[0])
+	first, err := st.AnyFileByID(ctx, ids[0].ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +77,7 @@ func TestPurgerDeletesWhatExpiredAndRetries(t *testing.T) {
 	if inBin(t, st) != 1 {
 		t.Fatalf("%d left in the bin, want the one its provider refused", inBin(t, st))
 	}
-	if _, err := st.AnyFileByID(ctx, ids[0]); err != nil {
+	if _, err := st.AnyFileByID(ctx, ids[0].ID); err != nil {
 		t.Errorf("a file was forgotten while its provider still has it: %v", err)
 	}
 	fake.DeleteHook = nil
@@ -95,8 +97,9 @@ func TestPurgeGivesUpOnAFailingAccount(t *testing.T) {
 	if !errors.As(err, &failed) || failed.Failed != 20 {
 		t.Errorf("purge: %v, want 20 failures", err)
 	}
-	if n := calls.Load(); n != deleteMaxFailures {
-		t.Errorf("%d calls, want %d", n, deleteMaxFailures)
+	// Those already under way when it gives up are finished.
+	if n := calls.Load(); n < deleteMaxFailures || n >= deleteMaxFailures+deleteConcurrency {
+		t.Errorf("%d calls, want about %d", n, deleteMaxFailures)
 	}
 	if inBin(t, st) != 20 {
 		t.Errorf("%d in the bin", inBin(t, st))
@@ -111,8 +114,11 @@ func TestPurgeAndRestoreDontMix(t *testing.T) {
 	done := make(chan error)
 	go func() { done <- svc.Purge(ctx, ids[:1]) }()
 	<-deleting
-	if _, err := svc.Restore(ctx, c, ids[0]); !errors.Is(err, ErrDeleting) {
+	if _, err := svc.Restore(ctx, c, ids[0].ID); !errors.Is(err, ErrDeleting) {
 		t.Errorf("restore while its bytes are being deleted: %v", err)
+	}
+	if err := svc.Purge(ctx, ids[:1]); !errors.Is(err, ErrDeleting) {
+		t.Errorf("a second purge meanwhile: %v", err)
 	}
 	close(carryOn)
 	if err := <-done; err != nil {
@@ -120,21 +126,104 @@ func TestPurgeAndRestoreDontMix(t *testing.T) {
 	}
 
 	// Restored before its turn came: it stays.
-	if _, err := svc.Restore(ctx, c, ids[1]); err != nil {
+	if _, err := svc.Restore(ctx, c, ids[1].ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.Purge(ctx, ids); err != nil {
 		t.Errorf("purge of a restored item: %v", err)
 	}
-	if _, err := st.FileByID(ctx, ids[1]); err != nil || len(fake.Deletes()) != 1 {
+	if _, err := st.FileByID(ctx, ids[1].ID); err != nil || len(fake.Deletes()) != 1 {
 		t.Errorf("a restored file was purged: %v %v", err, fake.Deletes())
 	}
-	// And Delete is for items outside the bin.
-	if err := svc.Trash(ctx, ids[1], c.UserID); err != nil {
+	// Deleted again since the list was made: its time in the bin starts anew.
+	if err := st.TrashFile(ctx, ids[1].ID, c.UserID, time.Now().Add(time.Hour), svc.isDeleting); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Delete(ctx, ids[1]); !errors.Is(err, store.ErrNotFound) {
+	if err := svc.Purge(ctx, ids); err != nil || inBin(t, st) != 1 || len(fake.Deletes()) != 1 {
+		t.Errorf("purge of an item that was deleted again: %v, %d in the bin, %v", err, inBin(t, st), fake.Deletes())
+	}
+	if _, err := svc.Restore(ctx, c, ids[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	// And Delete is for items outside the bin.
+	if err := svc.Trash(ctx, ids[1].ID, c.UserID); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Delete(ctx, ids[1].ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("Delete of an item in the bin: %v", err)
+	}
+}
+
+// What goes back into a folder that's being deleted for good would be deleted
+// with it, though its restoring was confirmed.
+func TestRestoreIntoAFolderBeingDeleted(t *testing.T) {
+	svc, st, fake, ids, c := trashFixture(t, 1)
+	ctx := context.Background()
+	kept := ids[0].ID
+	if _, err := svc.Restore(ctx, c, kept); err != nil {
+		t.Fatal(err)
+	}
+	var folders [2]*store.File
+	for i := range folders {
+		n := &store.File{UserID: c.UserID, Name: "folder", IsDir: true}
+		if i > 0 {
+			n.ParentID = &folders[0].ID
+		}
+		var err error
+		if folders[i], err = st.CreateFile(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file, err := st.FileByID(ctx, kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := fake.AddFile("", "other.txt", []byte("x"))
+	if _, err := st.CreateFile(ctx, &store.File{UserID: c.UserID, ParentID: &folders[1].ID, Name: "other.txt", SizeBytes: 1, AccountID: file.AccountID, RemoteID: &remote}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Move(ctx, c, []int64{kept}, &folders[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Trash(ctx, kept, c.UserID); err != nil {
+		t.Fatal(err)
+	}
+
+	deleting, carryOn := make(chan struct{}), make(chan struct{})
+	fake.DeleteHook = func(string) error { close(deleting); <-carryOn; return nil }
+	done := make(chan error)
+	go func() { done <- svc.Delete(ctx, folders[0].ID) }()
+	<-deleting
+	if _, err := svc.Restore(ctx, c, kept); !errors.Is(err, store.ErrBeingDeleted) {
+		t.Errorf("restore into a folder being deleted: %v", err)
+	}
+	close(carryOn)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	r, err := svc.Restore(ctx, c, kept)
+	if err != nil || r.FolderID != nil || len(fake.Deletes()) != 1 {
+		t.Errorf("restore after that: %+v, %v; deletes %v", r, err, fake.Deletes())
+	}
+}
+
+// Single files are deleted several at a time, but not more than a folder's.
+func TestPurgeDeletesSeveralAtATime(t *testing.T) {
+	svc, st, fake, ids, _ := trashFixture(t, 3*deleteConcurrency)
+	var now, most atomic.Int64
+	fake.DeleteHook = func(string) error {
+		n := now.Add(1)
+		defer now.Add(-1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		time.Sleep(20 * time.Millisecond)
+		return nil
+	}
+	if err := svc.Purge(context.Background(), ids); err != nil || inBin(t, st) != 0 {
+		t.Fatalf("%v, %d left", err, inBin(t, st))
+	}
+	if m := most.Load(); m < 2 || m > deleteConcurrency {
+		t.Errorf("%d at a time, want up to %d", m, deleteConcurrency)
 	}
 }
 

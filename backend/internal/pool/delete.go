@@ -68,11 +68,12 @@ func (e *DeleteError) Error() string {
 func (s *Service) Delete(ctx context.Context, fileID int64) error {
 	run := s.newDeletion()
 	defer run.refreshUsage()
-	return run.delete(ctx, fileID, false)
+	return run.delete(ctx, fileID, 0)
 }
 
-// delete does what Delete says, for an item that is in the recycle bin or not.
-func (d *deletion) delete(ctx context.Context, fileID int64, trashed bool) error {
+// delete does what Delete says, for an item that is in the recycle bin since
+// trashedAt, or not in it if that's 0.
+func (d *deletion) delete(ctx context.Context, fileID, trashedAt int64) error {
 	s := d.Service
 	// Finish what was started even if the client stops waiting.
 	ctx = context.WithoutCancel(ctx)
@@ -80,10 +81,11 @@ func (d *deletion) delete(ctx context.Context, fileID int64, trashed bool) error
 		return ErrDeleting
 	}
 	defer s.deleting.Delete(fileID)
-	// Only now, as the item may have been restored a moment ago.
-	if in, err := s.store.InTrash(ctx, fileID); err != nil {
+	// Only now, as the item may have been restored a moment ago, and even
+	// deleted again: then it has its full time in the bin once more.
+	if at, err := s.store.TrashedAt(ctx, fileID); err != nil {
 		return err
-	} else if in != trashed {
+	} else if at != trashedAt {
 		return store.ErrNotFound
 	}
 	f, err := s.store.AnyFileByID(ctx, fileID)
@@ -131,15 +133,20 @@ func (d *deletion) delete(ctx context.Context, fileID int64, trashed bool) error
 	}
 }
 
-// deletion deletes one or more items for good.
+// deletion deletes one or more items for good, also several at the same time.
 type deletion struct {
 	*Service
+	slots    chan struct{}    // provider calls at a time
+	mu       sync.Mutex       // for the maps
 	failures map[int64]int    // per account: files that failed in a row
 	used     map[int64]access // accounts something was deleted from
 }
 
 func (s *Service) newDeletion() *deletion {
-	return &deletion{Service: s, failures: map[int64]int{}, used: map[int64]access{}}
+	return &deletion{
+		Service: s, slots: make(chan struct{}, deleteConcurrency),
+		failures: map[int64]int{}, used: map[int64]access{},
+	}
 }
 
 // access is what it takes to delete from an account.
@@ -172,7 +179,7 @@ func (d *deletion) batch(ctx context.Context, objects []store.StoredObject) []in
 	// Per batch, so that tokens are renewed during a long deletion.
 	accounts := map[int64]access{}
 	for _, o := range objects {
-		if _, ok := accounts[o.AccountID]; ok || d.failures[o.AccountID] >= deleteMaxFailures {
+		if _, ok := accounts[o.AccountID]; ok || d.givenUp(o.AccountID) {
 			continue
 		}
 		var a access
@@ -183,37 +190,34 @@ func (d *deletion) batch(ctx context.Context, objects []store.StoredObject) []in
 		a.gone = errors.Is(err, store.ErrNotFound)
 		if err != nil && !a.gone {
 			log.Printf("delete: account %d can't be used: %v", o.AccountID, err)
+			d.mu.Lock()
 			d.failures[o.AccountID] = deleteMaxFailures
+			d.mu.Unlock()
 			continue
 		}
 		accounts[o.AccountID] = a
 	}
 
 	var (
-		mu      sync.Mutex
 		wg      sync.WaitGroup
 		deleted []int64
-		slots   = make(chan struct{}, deleteConcurrency)
 	)
 	for _, o := range objects {
-		slots <- struct{}{}
-		mu.Lock()
-		skip := d.failures[o.AccountID] >= deleteMaxFailures
-		mu.Unlock()
-		if skip {
-			<-slots
+		a, usable := accounts[o.AccountID]
+		d.slots <- struct{}{}
+		if !usable || d.givenUp(o.AccountID) {
+			<-d.slots
 			continue
 		}
 		wg.Add(1)
 		go func() {
-			defer func() { <-slots; wg.Done() }()
+			defer func() { <-d.slots; wg.Done() }()
 			var err error
-			a := accounts[o.AccountID]
 			if !a.gone {
 				err = deleteObject(ctx, a.p, a.creds, o.RemoteID)
 			}
-			mu.Lock()
-			defer mu.Unlock()
+			d.mu.Lock()
+			defer d.mu.Unlock()
 			if err != nil {
 				log.Printf("delete: file %d on account %d: %v", o.FileID, o.AccountID, err)
 				d.failures[o.AccountID]++
@@ -228,6 +232,13 @@ func (d *deletion) batch(ctx context.Context, objects []store.StoredObject) []in
 	}
 	wg.Wait()
 	return deleted
+}
+
+// givenUp reports whether an account failed too often to try the rest of its files.
+func (d *deletion) givenUp(accountID int64) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.failures[accountID] >= deleteMaxFailures
 }
 
 // deleteObject deletes one object. It tries again after a failure, more

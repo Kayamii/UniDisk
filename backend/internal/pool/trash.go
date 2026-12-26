@@ -19,38 +19,71 @@ func (s *Service) Trash(ctx context.Context, fileID, by int64) error {
 }
 
 // Restore takes an item out of the recycle bin; see store.RestoreFile. It's
-// refused with ErrDeleting once the item is being deleted for good.
+// refused with ErrDeleting once the item is being deleted for good, and with
+// store.ErrBeingDeleted while the folder it goes back to is.
 func (s *Service) Restore(ctx context.Context, c store.Caller, fileID int64) (*store.TrashItem, error) {
 	if _, busy := s.deleting.LoadOrStore(fileID, true); busy {
 		return nil, ErrDeleting
 	}
 	defer s.deleting.Delete(fileID)
-	return s.store.RestoreFile(ctx, c, fileID)
+	return s.store.RestoreFile(ctx, c, fileID, s.isDeleting)
 }
 
 // Purge deletes items in the recycle bin for good, from the providers and
 // then from UniDisk. What a provider won't delete stays in the bin and is
-// counted in the *DeleteError. Items that are gone, restored or being deleted
-// already are skipped. It stops between two items when ctx ends.
-func (s *Service) Purge(ctx context.Context, ids []int64) error {
+// counted in the *DeleteError. Items that are gone or were restored since they
+// were listed are skipped, also if they're back in the bin by now. ErrDeleting
+// says that some are being deleted already. When ctx ends, it finishes the
+// items it has started.
+func (s *Service) Purge(ctx context.Context, items []store.Trashed) error {
 	run := s.newDeletion() // one for all, so a failing account isn't tried for each
 	defer run.refreshUsage()
-	sum := &DeleteError{}
-	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		var failed *DeleteError
-		switch err := run.delete(ctx, id, true); {
-		case errors.As(err, &failed):
-			sum.Failed += failed.Failed
-			sum.Total += failed.Total
-		case err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, ErrDeleting):
-			return err
-		}
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	var (
+		mu   sync.Mutex
+		wg   sync.WaitGroup
+		sum  DeleteError
+		busy bool
+		next = make(chan store.Trashed)
+	)
+	// Several at a time: the bin is often many single files.
+	for range min(deleteConcurrency, len(items)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for t := range next {
+				err := run.delete(ctx, t.ID, t.DeletedAt)
+				var failed *DeleteError
+				mu.Lock()
+				switch {
+				case errors.As(err, &failed):
+					sum.Failed += failed.Failed
+					sum.Total += failed.Total
+				case errors.Is(err, ErrDeleting):
+					busy = true
+				case err != nil && !errors.Is(err, store.ErrNotFound):
+					stop(err)
+				}
+				mu.Unlock()
+			}
+		}()
 	}
-	if sum.Failed > 0 {
-		return sum
+	for _, t := range items {
+		if ctx.Err() != nil {
+			break
+		}
+		next <- t
+	}
+	close(next)
+	wg.Wait()
+	switch {
+	case ctx.Err() != nil:
+		return context.Cause(ctx)
+	case sum.Failed > 0:
+		return &sum
+	case busy:
+		return ErrDeleting
 	}
 	return nil
 }
@@ -91,7 +124,7 @@ func (s *Service) StartPurger() *Purger {
 	return p
 }
 
-// Shutdown stops purging after the item being deleted, and waits for that
+// Shutdown stops purging after the items being deleted, and waits for those
 // until ctx ends. Being cut off is harmless: an item stays in the bin until
 // its bytes are gone.
 func (p *Purger) Shutdown(ctx context.Context) {
@@ -105,17 +138,17 @@ func (p *Purger) Shutdown(ctx context.Context) {
 }
 
 func (s *Service) purgeExpired(ctx context.Context, now time.Time) {
-	ids, err := s.store.ExpiredTrash(ctx, now)
+	items, err := s.store.ExpiredTrash(ctx, now)
 	if err != nil {
 		log.Printf("recycle bin: list expired items: %v", err)
 		return
 	}
-	if len(ids) == 0 {
+	if len(items) == 0 {
 		return
 	}
-	if err := s.Purge(ctx, ids); err != nil && ctx.Err() == nil {
+	if err := s.Purge(ctx, items); err != nil && ctx.Err() == nil {
 		log.Printf("recycle bin: %v; trying again in an hour", err)
 		return
 	}
-	log.Printf("recycle bin: deleted %d expired items for good", len(ids))
+	log.Printf("recycle bin: deleted %d expired items for good", len(items))
 }

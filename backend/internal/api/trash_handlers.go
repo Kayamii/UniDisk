@@ -68,6 +68,8 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		notInTrash(w)
 	case errors.Is(err, pool.ErrDeleting):
 		writeError(w, http.StatusConflict, "this item is being deleted for good")
+	case errors.Is(err, store.ErrBeingDeleted):
+		writeError(w, http.StatusConflict, "the folder it goes back to is being deleted for good; once that's done, it can be restored to the top level")
 	case err != nil:
 		log.Printf("restore file %d: %v", id, err)
 		writeError(w, http.StatusInternalServerError, "could not restore this item")
@@ -95,7 +97,7 @@ func (s *Server) handlePurge(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "only the owner can delete this for good")
 		return
 	}
-	s.purge(w, r, []int64{id})
+	s.purge(w, r, []store.Trashed{{ID: id, DeletedAt: t.DeletedAt.Unix()}})
 }
 
 // handleEmptyTrash deletes for good what the caller has in the recycle bin,
@@ -106,23 +108,23 @@ func (s *Server) handleEmptyTrash(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var ids []int64
+	var items []store.Trashed
 	var err error
 	if everyones {
-		ids, err = s.store.AllTrash(r.Context())
+		items, err = s.store.AllTrash(r.Context())
 	} else {
-		ids, err = s.store.TrashOf(r.Context(), userID(r))
+		items, err = s.store.TrashOf(r.Context(), userID(r))
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not list the recycle bin")
 		return
 	}
-	s.purge(w, r, ids)
+	s.purge(w, r, items)
 }
 
-func (s *Server) purge(w http.ResponseWriter, r *http.Request, ids []int64) {
+func (s *Server) purge(w http.ResponseWriter, r *http.Request, items []store.Trashed) {
 	// Finished even if the client leaves.
-	err := s.pool.Purge(context.WithoutCancel(r.Context()), ids)
+	err := s.pool.Purge(context.WithoutCancel(r.Context()), items)
 	var failed *pool.DeleteError
 	switch {
 	case err == nil:
@@ -133,6 +135,12 @@ func (s *Server) purge(w http.ResponseWriter, r *http.Request, ids []int64) {
 			what = fmt.Sprintf("%d files couldn't be deleted from their storage provider and are still in the recycle bin", failed.Failed)
 		}
 		writeError(w, http.StatusBadGateway, what+"; UniDisk will try again when their time is up")
+	case errors.Is(err, pool.ErrDeleting):
+		what := "this item is already being deleted for good"
+		if len(items) > 1 {
+			what = "some items are already being deleted for good; that can take a while"
+		}
+		writeError(w, http.StatusConflict, what)
 	default:
 		log.Printf("empty the recycle bin: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not delete everything")

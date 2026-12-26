@@ -67,7 +67,7 @@ export function trash(user: User, owner: string | null): TrashItem[] {
       const { files, bytes } = totals(t.files.filter((f) => !f.is_dir));
       return {
         id, name, is_dir, mime_type, files, size_bytes: bytes,
-        deleted_at: t.deleted_at, expires_at: t.expires_at, deleted_by: email(t.deleted_by), owner: email(t.owner_id),
+        deleted_at: t.deleted_at, expires_at: t.expires_at, deleted_by: email(t.deleted_by), owner: canPurge ? email(t.owner_id) : "",
         folder_id: folder?.id ?? null, folder: folder?.name, can_purge: canPurge,
       };
     });

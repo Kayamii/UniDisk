@@ -15,6 +15,7 @@ type trashJSON struct {
 	Name      string `json:"name"`
 	Files     int64  `json:"files"`
 	DeletedBy string `json:"deleted_by"`
+	Owner     string `json:"owner"`
 	Folder    string `json:"folder"`
 	CanPurge  bool   `json:"can_purge"`
 }
@@ -87,6 +88,11 @@ func TestDeleteAndRestore(t *testing.T) {
 	item := decode[[]trashJSON](t, e.as("owner", http.MethodGet, "/api/trash", nil, nil))[0]
 	if item.DeletedBy != "edituser@test.local" && item.DeletedBy != "editUser@test.local" || item.Folder != "Shared" || item.Files != 1 || !item.CanPurge {
 		t.Errorf("in the owner's bin: %+v", item)
+	}
+	for actor, told := range map[string]bool{"owner": true, "editUser": false} {
+		if i := decode[[]trashJSON](t, e.as(actor, http.MethodGet, "/api/trash", nil, nil))[0]; (i.Owner != "") != told {
+			t.Errorf("%s is told whose it is: %q", actor, i.Owner)
+		}
 	}
 	if got := e.bin("admin", "?owner=all"); got != "inside.txt" {
 		t.Errorf("everyone's bin = %q", got)

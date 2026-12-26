@@ -3,7 +3,7 @@
 // can still open.
 
 import { ApiError, type RecentItem, type SearchResult, type User } from "../api";
-import { canSee, pathTo, requireVisible, view } from "./access";
+import { canSee, fileById, pathTo, requireVisible, view } from "./access";
 import type { SeedFile } from "./seed";
 import { db, persist } from "./store";
 
@@ -39,7 +39,7 @@ export function setFavorite(user: User, fileId: number, on: boolean) {
   const state = db();
   if (on) requireVisible(user, fileId);
   const rest = state.favorites.filter((f) => f.user_id !== user.id || f.file_id !== fileId);
-  if (on && rest.filter((f) => f.user_id === user.id).length >= MAX_FAVORITES) {
+  if (on && rest.filter((f) => f.user_id === user.id && fileById(f.file_id)).length >= MAX_FAVORITES) {
     throw new ApiError(409, `you can have at most ${MAX_FAVORITES} favorites`);
   }
   state.favorites = on ? [...rest, { user_id: user.id, file_id: fileId }] : rest;
