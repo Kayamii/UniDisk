@@ -101,7 +101,9 @@ func TestUploadInChunksAgainstRealS3(t *testing.T) {
 			t.Fatalf("abort: %v", err)
 		}
 	}
-	if _, _, err := p.SendChunk(ctx, creds, state, 0, size, data[:minPart]); !errors.Is(err, provider.ErrUploadGone) {
+	// A small one: some servers answer and hang up before a large one is through,
+	// and then their answer can get lost.
+	if _, _, err := p.SendChunk(ctx, creds, state, 0, size, data[:1024]); !errors.Is(err, provider.ErrUploadGone) {
 		t.Errorf("a chunk for an aborted upload: %v, want ErrUploadGone", err)
 	}
 }
