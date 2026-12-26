@@ -39,8 +39,10 @@ first.
 - **`DELETE /api/files/{id}` moves the item to the recycle bin** instead of
   deleting it for good, so its space isn't freed right away. Add
   `?permanent=true` for what it did before, which only the owner or `files.all`
-  can do; or turn the bin off, with `trash_retention_days` 0 in
-  `PUT /api/settings`.
+  can do while the bin is on; or turn the bin off, with `trash_retention_days` 0
+  in `PUT /api/settings` (30 by default, up to 3650).
+- The app no longer asks before it moves something to the recycle bin: **Undo**
+  brings it back.
 - The database moves to schema version 9, after a backup. Earlier versions
   can't use it afterwards.
 
