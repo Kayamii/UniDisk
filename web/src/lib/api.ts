@@ -220,6 +220,9 @@ export interface Settings {
   upload_chunk_mb: number;
   /** How long such an upload may pause (1 to 144). */
   upload_session_ttl_hours: number;
+  /** How many uploads can be on their way at a time: one person's, and all. */
+  max_concurrent_uploads_per_user: number;
+  max_concurrent_uploads: number;
 }
 
 /** A large file that's being sent in chunks. */
@@ -234,11 +237,34 @@ export interface UploadSession {
   status: "active" | "completed" | "failed";
   /** The last chunk is still being stored. */
   busy?: boolean;
+  /** A part is on its way, or came in just now. */
+  sending?: boolean;
   error?: string;
-  /** What it became, unless that's gone by now. */
+  /** What it became, except in the list of transfers, unless that's gone by now. */
   file?: FileNode;
+  /** Its content became a new version of a file. */
+  replaced?: boolean;
   created_at: string;
+  /** When the last part came in, or when it ended. */
+  updated_at: string;
   expires_at: string;
+}
+
+/** A download on its way, in this browser or another program. */
+export interface DownloadTransfer {
+  id: number;
+  file_id: number;
+  name: string;
+  size_bytes: number;
+  sent_bytes: number;
+  started_at: string;
+  /** The API key it uses, if any. */
+  api_key?: string;
+}
+
+export interface Transfers {
+  uploads: UploadSession[];
+  downloads: DownloadTransfer[];
 }
 
 /** What a file contains, or contained before. */
@@ -661,6 +687,7 @@ export const api = {
       }),
     }),
   uploadSession: (id: string) => request<UploadSession>("GET", `/api/uploads/${id}`),
+  transfers: () => request<Transfers>("GET", "/api/transfers"),
   cancelUpload: (id: string) => request<void>("DELETE", `/api/uploads/${id}`),
 
   /**
@@ -673,9 +700,10 @@ export const api = {
     parent: number | null,
     onProgress?: (p: { loaded: number; total: number; bps: number }) => void,
     visibility?: Visibility,
-    choice?: UploadChoice
+    choice?: UploadChoice,
+    signal?: AbortSignal
   ): Promise<FileNode> {
-    if (isDemo) return demo().then((d) => d.demoUpload(file, parent, onProgress, visibility, choice));
+    if (isDemo) return demo().then((d) => d.demoUpload(file, parent, onProgress, visibility, choice, signal));
 
     return new Promise<FileNode>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -719,7 +747,9 @@ export const api = {
       };
       xhr.onerror = () => reject(new ApiError(0, "network error during upload"));
       xhr.onabort = () => reject(new ApiError(0, "upload interrupted"));
-      xhr.send(file);
+      signal?.addEventListener("abort", () => xhr.abort());
+      if (signal?.aborted) xhr.onabort(new ProgressEvent("abort"));
+      else xhr.send(file);
     });
   },
 

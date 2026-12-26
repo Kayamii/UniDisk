@@ -19,6 +19,7 @@ type uploadJSON struct {
 	Error     string    `json:"error"`
 	File      *fileJSON `json:"file"`
 	Replaced  bool      `json:"replaced"`
+	Sending   bool      `json:"sending"`
 }
 
 func (e *matrixEnv) start(actor string, body map[string]any) (uploadJSON, int) {

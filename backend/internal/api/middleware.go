@@ -16,6 +16,7 @@ const (
 	// keyScopeKey holds the privileges of the API key used (nil for session
 	// auth). When set, effective privileges are key ∩ user.
 	keyScopeKey
+	keyNameKey // of the API key used
 )
 
 // requireAuth accepts either a session JWT or an API key. It injects the
@@ -42,6 +43,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			}
 			ctx := context.WithValue(r.Context(), userKey, user)
 			ctx = context.WithValue(ctx, keyScopeKey, key.Privileges)
+			ctx = context.WithValue(ctx, keyNameKey, key.Name)
 			next(w, r.WithContext(ctx))
 			return
 		}
@@ -159,6 +161,12 @@ func userID(r *http.Request) int64 {
 // isAPIKeyRequest reports whether the caller authenticated with an API key.
 func isAPIKeyRequest(r *http.Request) bool {
 	return keyScope(r) != nil
+}
+
+// keyName returns the name of the API key used, or "" for a session.
+func keyName(r *http.Request) string {
+	n, _ := r.Context().Value(keyNameKey).(string)
+	return n
 }
 
 // withCORS allows the Vite dev server (different origin) to call the API in

@@ -92,7 +92,7 @@ export function seedAccounts(): Account[] {
 
 export function seedSettings(): Settings {
   return { fill_threshold_pct: 80, default_upload_visibility: "private", trash_retention_days: 30, versions_keep: 10, versions_max_age_days: 0,
-    upload_chunk_mb: 8, upload_session_ttl_hours: 24 };
+    upload_chunk_mb: 8, upload_session_ttl_hours: 24, max_concurrent_uploads_per_user: 4, max_concurrent_uploads: 32 };
 }
 
 export function seedApiKeys(): APIKey[] {

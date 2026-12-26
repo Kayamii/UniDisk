@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// receiveStalled is how long a chunk may stop coming in before it's given up.
-const receiveStalled = 60 * time.Second
+// receiveStalled is how long an upload may stop coming in before it's given up.
+var receiveStalled = 60 * time.Second
 
 // receivers makes sure that one request at a time holds a chunk of an upload
 // in memory. After a connection broke off, the server can take long to notice;
@@ -27,33 +27,57 @@ type chunkBody struct {
 	conn *http.ResponseController
 
 	mu   sync.Mutex
-	over bool
+	over error // why nothing is read any more
 }
 
 func (b *chunkBody) Read(p []byte) (int, error) {
 	b.mu.Lock()
-	if b.over {
+	if err := b.over; err != nil {
 		b.mu.Unlock()
-		return 0, errTakenOver
+		return 0, err
 	}
 	_ = b.conn.SetReadDeadline(time.Now().Add(receiveStalled)) // not possible in some tests
 	b.mu.Unlock()
-	return b.Reader.Read(p)
+	n, err := b.Reader.Read(p)
+	if errors.Is(err, io.EOF) {
+		// From here on the server waits for the client to leave, for as long as
+		// storing the file takes: not a stall. In any other case the limit stays,
+		// as the server reads what's left before it answers.
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.over == nil {
+			b.over = io.EOF
+			_ = b.conn.SetReadDeadline(time.Time{})
+		}
+	}
+	return n, err
 }
 
-// stop ends reading. What waits for data is interrupted.
-func (b *chunkBody) stop(interrupt bool) {
+// stop ends reading; why is what further reads return. interrupt also ends one
+// that waits for data.
+func (b *chunkBody) stop(why error, interrupt bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.over {
+	if b.over != nil {
 		return
 	}
-	b.over = true
-	at := time.Time{} // none
+	b.over = why
 	if interrupt {
-		at = time.Now()
+		_ = b.conn.SetReadDeadline(time.Now())
 	}
-	_ = b.conn.SetReadDeadline(at)
+}
+
+// watched is the body of an upload in one request, which is given up once it
+// stalls. Without that, a client that hangs would keep its place.
+func watched(w http.ResponseWriter, r *http.Request) io.Reader {
+	return &chunkBody{Reader: r.Body, conn: http.NewResponseController(w)}
+}
+
+// active reports whether a part of an upload is coming in.
+func (rs *receivers) active(upload string) bool {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return rs.by[upload] != nil
 }
 
 // receive returns the body to read a chunk of an upload from. done has to be
@@ -63,14 +87,14 @@ func (rs *receivers) receive(w http.ResponseWriter, r *http.Request, upload stri
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if old := rs.by[upload]; old != nil {
-		old.stop(true)
+		old.stop(errTakenOver, true)
 	}
 	if rs.by == nil {
 		rs.by = map[string]*chunkBody{}
 	}
 	rs.by[upload] = b
 	return b, func() {
-		b.stop(false)
+		b.stop(io.EOF, false)
 		rs.mu.Lock()
 		defer rs.mu.Unlock()
 		if rs.by[upload] == b {

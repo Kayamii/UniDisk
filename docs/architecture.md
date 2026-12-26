@@ -96,6 +96,11 @@ continued in time, also at the provider. pCloud takes no parts, so for it they a
 collected in a file on UniDisk's disk, within a limit
 (`backend/internal/pool/uploads.go`, `spool.go`).
 
+Uploads take a place before their body is read and give it back once the provider has
+it (`backend/internal/api/transfers.go`). For one in parts, that's each part, so an
+interrupted upload takes none. Places and running downloads are only kept in memory:
+with several UniDisk processes, each would count its own.
+
 The [tus](https://tus.io) protocol would do the same, but its server library stores
 to its own backends. Passing parts on to provider sessions would mean writing one for it,
 and the protocol itself is the small part.

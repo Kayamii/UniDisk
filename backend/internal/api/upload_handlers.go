@@ -31,6 +31,8 @@ type uploadView struct {
 	Status    string `json:"status"` // active, completed or failed
 	// Busy: the last chunk sent is still being stored. Ask again.
 	Busy bool `json:"busy,omitempty"`
+	// Sending: a part is on its way, or came in just now.
+	Sending bool `json:"sending,omitempty"`
 	// Error: why it failed, or while it's active, why the last part wasn't stored.
 	Error string `json:"error,omitempty"`
 	// What it became, unless that's gone by now.
@@ -38,12 +40,26 @@ type uploadView struct {
 	Replaced bool        `json:"replaced,omitempty"` // as a new version of it
 
 	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"` // the last part, or the end
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-func (s *Server) viewUpload(r *http.Request, u *store.UploadSession, busy bool) uploadView {
+// betweenParts is how long a client may take from one part to the next.
+const betweenParts = 15 * time.Second
+
+func (s *Server) describeUpload(u *store.UploadSession, busy bool) uploadView {
 	v := uploadView{ID: u.ID, Name: u.Name, ParentID: u.ParentID, SizeBytes: u.SizeBytes, ChunkSize: u.ChunkSize, Offset: u.Offset,
-		Status: u.Status, Busy: busy && u.Status == store.UploadActive, Error: u.Error, Replaced: u.Replaced, CreatedAt: u.CreatedAt, ExpiresAt: u.ExpiresAt}
+		Status: u.Status, Error: u.Error, Replaced: u.Replaced, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt, ExpiresAt: u.ExpiresAt}
+	if u.Status == store.UploadActive {
+		v.Busy = busy
+		v.Sending = busy || s.receiving.active(u.ID) || time.Since(u.UpdatedAt) < betweenParts
+	}
+	return v
+}
+
+// viewUpload is describeUpload with the file that it became.
+func (s *Server) viewUpload(r *http.Request, u *store.UploadSession, busy bool) uploadView {
+	v := s.describeUpload(u, busy)
 	if u.FileID != nil {
 		if level, err := s.store.Access(r.Context(), s.caller(r), *u.FileID); err == nil && level != store.AccessNone {
 			v.File, _ = s.store.FileByID(r.Context(), *u.FileID)
@@ -112,7 +128,7 @@ func (s *Server) handleStartUpload(w http.ResponseWriter, r *http.Request) {
 		// The client's cue to send it in one request.
 		writeError(w, http.StatusNotImplemented, "this file can't be uploaded in parts; send it to /api/files/upload")
 	case errors.Is(err, pool.ErrTooManyUploads):
-		writeError(w, http.StatusTooManyRequests, "you have too many unfinished uploads; finish or cancel some first")
+		writeError(w, http.StatusConflict, "you have too many unfinished uploads; finish or cancel some first")
 	case err != nil:
 		uploadFailed(w, u.Name, err)
 	default:
@@ -186,9 +202,22 @@ func (s *Server) handleSendChunk(w http.ResponseWriter, r *http.Request) {
 		s.answerChunk(w, r, pool.ErrUploadBusy)
 		return
 	}
+	// Before waiting for a place, so that a connection that broke off gives
+	// back its own.
+	body, done := s.receiving.receive(w, r, u.ID)
+	defer done()
+	release, ok := s.uploadSlot(w, r, body)
+	if !ok {
+		return
+	}
+	passedOn := false
+	defer func() {
+		if !passedOn {
+			release()
+		}
+	}()
 	// All of it first: only a chunk that's complete goes to the provider.
 	chunk := bytes.NewBuffer(make([]byte, 0, length))
-	body, done := s.receiving.receive(w, r, u.ID)
 	n, err := io.Copy(chunk, io.LimitReader(body, length+1))
 	done()
 	if err != nil || n != length {
@@ -207,7 +236,8 @@ func (s *Server) handleSendChunk(w http.ResponseWriter, r *http.Request) {
 	if u.ReplaceID == nil && !s.checkParent(w, r, u.ParentID) {
 		return
 	}
-	err = s.pool.SendChunk(r.Context(), s.caller(r), u.ID, first, chunk.Bytes(), !isAPIKeyRequest(r))
+	passedOn = true
+	err = s.pool.SendChunk(r.Context(), s.caller(r), u.ID, first, chunk.Bytes(), !isAPIKeyRequest(r), release)
 	s.answerChunk(w, r, err)
 }
 

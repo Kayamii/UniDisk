@@ -81,7 +81,7 @@ async function choose(page: Page, name = "big.bin") {
  * chosen buffer has the time it was chosen at, so that's fixed here.
  */
 const sameDate = (page: Page) => page.evaluate(() => {
-  const [[key, id]] = Object.entries(JSON.parse(localStorage.getItem("unidisk_uploads")!));
+  const [[key, { id }]] = Object.entries(JSON.parse(localStorage.getItem("unidisk_uploads")!));
   const parts = JSON.parse(key);
   Object.defineProperty(File.prototype, "lastModified", { get: () => parts[2] });
   if (id !== "u1") throw new Error(String(id));
@@ -183,6 +183,41 @@ test("an upload from before that gets nowhere is started over", async ({ page })
   await expect(page.getByText("Uploaded big.bin")).toBeVisible({ timeout: 45_000 });
   expect([up.starts, up.cancelled]).toEqual([2, 1]);
   expect(sha(up.got)).toBe(sha(content));
+});
+
+test("one that completed long ago isn’t taken for this one", async ({ page }) => {
+  const up = new Uploads();
+  await openApp(page, [], up.handlers());
+  up.fault = (n) => n === 2; // never answered
+  await choose(page);
+  await expect.poll(() => up.chunks.length).toBe(2);
+  await page.reload();
+  await sameDate(page);
+  // It went on somewhere else, two days ago.
+  up.fault = null;
+  up.status = "completed";
+  await page.evaluate(() => {
+    const [[key, one]] = Object.entries<{ id: string; at: number }>(JSON.parse(localStorage.getItem("unidisk_uploads")!));
+    localStorage.setItem("unidisk_uploads", JSON.stringify({ [key]: { ...one, at: one.at - 48 * 3_600_000 } }));
+  });
+  await choose(page);
+  await expect(page.getByText("Uploaded big.bin")).toBeVisible();
+  expect(up.starts).toBe(2);
+  expect(sha(up.got)).toBe(sha(content));
+});
+
+test("nothing more is sent after signing out", async ({ page }) => {
+  const up = new Uploads();
+  up.fault = (n) => n === 2; // never answered
+  await openApp(page, [], up.handlers());
+  await choose(page);
+  await expect.poll(() => up.chunks.length).toBe(2);
+  up.fault = null;
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByLabel("Password")).toBeVisible();
+  await page.waitForTimeout(2500); // it would try again after a second
+  expect(up.chunks).toHaveLength(2);
+  expect(up.cancelled).toBe(0); // it can still go on
 });
 
 test("the connection breaks off while the last part is stored", async ({ page }) => {

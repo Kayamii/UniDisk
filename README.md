@@ -524,8 +524,8 @@ request and their limits apply.
 ### Large uploads
 The app sends files from 16 MB on in parts. If the connection breaks off, it tries
 again by itself and goes on where it was. After closing or reloading the page,
-choose the same file for the same folder again: it goes on too, for 24 hours after
-the last part. A part is held in the server's memory until the provider has it, not
+choose the same file for the same folder again, or choose **Go on** under
+**Transfers**: it goes on too, for 24 hours after the last part. A part is held in the server's memory until the provider has it, not
 on its disk.
 
 Only pCloud takes files as a whole. UniDisk collects those parts on its own disk, in
@@ -566,6 +566,14 @@ done
 jq -r '.error // "uploaded, sha256 \(.file.sha256)"' <<<"$up"
 ```
 
+Each user can have 4 uploads on their way at a time, and all users together 32. Another
+one waits up to 10 seconds for its turn, and is then refused with `429` and
+`Retry-After`, after up to 60 MB of it were read. Who came first goes first. The app
+sends one file after another and waits for its turn, so this is about scripts that
+send several at a time. An upload that stalls for a minute is given up. Change the
+limit under **Storage Pool**, the total with `PUT /api/settings`
+(`max_concurrent_uploads`, up to 512).
+
 UniDisk computes the SHA-256 of everything uploaded, in parts or not. The API
 returns it as `sha256` with the file.
 
@@ -594,6 +602,7 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `PUT` | `/api/uploads/{id}` | Send the part at `offset` with `Content-Range: bytes <first>-<last>/<size>`, `chunk_size` long except for the last one, and optionally `Upload-Checksum: sha256=<hex>`. Answers with the upload and its new `offset`: `200`, after the last part with `status` `completed` and the `file`; `202` with `busy` if storing the part takes longer, then ask with `GET`; `409` if this isn't the part at `offset`; `422` if the checksum doesn't match; `502` if the provider failed, then send it again |
 | `GET` | `/api/uploads/{id}` | How far an upload got, or why it `failed` |
 | `DELETE` | `/api/uploads/{id}` | Give an upload up; what was sent is deleted |
+| `GET` | `/api/transfers` | Your uploads in parts, unfinished or ended in the last 7 days (up to 200), and your `downloads` on their way with `sent_bytes`. Needs `files.view` |
 | `POST` | `/api/files/conflicts` | Which names are taken in a folder, or at your top level with `null`: `{"parent_id":12,"names":["a.txt"]}`, at most 500; answers with each one's `id`, `name` and `is_dir` |
 | `PUT` | `/api/files/{id}/content` | Replace a file's content (body = bytes); what it had becomes an [older version](#file-versions) |
 | `GET` | `/api/files/{id}/versions` | A file's `current` content and its older `versions`, the last replaced first. This and the next three are for people who can change the file |

@@ -526,6 +526,12 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     });
   }
 
+  // Uploads go on in this browser only, so there are none to list here.
+  if (method === "GET" && path === "/api/transfers") {
+    requirePrivilege(currentUser(), "files.view");
+    return send({ uploads: [], downloads: [] });
+  }
+
   if (method === "GET" && path === "/api/settings") return send(state.settings);
   if (method === "PUT" && path === "/api/settings") {
     // Only the fields sent change; the threshold is clamped, as on the server.
@@ -538,6 +544,9 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     const { upload_chunk_mb: chunk = 8, upload_session_ttl_hours: ttl = 24 } = change;
     if (!Number.isInteger(chunk) || chunk < 5 || chunk > 60) throw new ApiError(400, "upload_chunk_mb must be 5 to 60");
     if (!Number.isInteger(ttl) || ttl < 1 || ttl > 144) throw new ApiError(400, "upload_session_ttl_hours must be 1 to 144");
+    const { max_concurrent_uploads_per_user: mine = 4, max_concurrent_uploads: all = 32 } = change;
+    if (!Number.isInteger(mine) || mine < 1 || mine > 64) throw new ApiError(400, "max_concurrent_uploads_per_user must be 1 to 64");
+    if (!Number.isInteger(all) || all < 1 || all > 512) throw new ApiError(400, "max_concurrent_uploads must be 1 to 512");
     state.settings = { ...state.settings, ...change };
     state.settings.fill_threshold_pct = Math.min(100, Math.max(1, state.settings.fill_threshold_pct));
     pruneVersions();
@@ -655,7 +664,8 @@ export function demoUpload(
   parent: number | null,
   onProgress?: (p: { loaded: number; total: number; bps: number }) => void,
   visibility?: Visibility,
-  choice?: UploadChoice
+  choice?: UploadChoice,
+  signal?: AbortSignal
 ): Promise<FileNode> {
   return new Promise((resolve, reject) => {
     const state = db();
@@ -686,6 +696,10 @@ export function demoUpload(
     const startedAt = Date.now();
 
     const tick = () => {
+      if (signal?.aborted) {
+        reject(new ApiError(0, "upload interrupted"));
+        return;
+      }
       const elapsed = Date.now() - startedAt;
       const ratio = Math.min(1, elapsed / durationMs);
       const loaded = Math.round(total * ratio);

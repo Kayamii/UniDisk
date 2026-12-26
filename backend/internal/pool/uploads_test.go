@@ -21,7 +21,7 @@ import (
 func send(svc *Service, c store.Caller, u *store.UploadSession, data []byte, offset, n int) error {
 	for ; n > 0 && offset < len(data); n-- {
 		end := min(offset+int(u.ChunkSize), len(data))
-		if err := svc.SendChunk(context.Background(), c, u.ID, int64(offset), data[offset:end], true); err != nil {
+		if err := svc.SendChunk(context.Background(), c, u.ID, int64(offset), data[offset:end], true, func() {}); err != nil {
 			return err
 		}
 		offset = end
@@ -77,7 +77,7 @@ func TestUploadInChunks(t *testing.T) {
 		{10, data[10:20], ErrUploadOffset}, {30, data[30:], ErrUploadOffset},
 		{20, data[20:25], ErrUploadChunk}, {20, data[20:35], ErrUploadChunk}, {20, nil, ErrUploadChunk},
 	} {
-		if err := svc.SendChunk(ctx, c, u.ID, tc.offset, tc.chunk, true); !errors.Is(err, tc.want) {
+		if err := svc.SendChunk(ctx, c, u.ID, tc.offset, tc.chunk, true, func() {}); !errors.Is(err, tc.want) {
 			t.Errorf("%d bytes at %d: %v, want %v", len(tc.chunk), tc.offset, err, tc.want)
 		}
 	}
@@ -308,10 +308,18 @@ func TestUploadsThatEnd(t *testing.T) {
 	if now := session(t, svc, u); now.Status != store.UploadFailed || len(fake.Aborts()) != aborts+1 {
 		t.Errorf("disconnected: %+v, aborted %v", now, fake.Aborts())
 	}
-	// What failed is told until it expires, and then forgotten.
-	svc.cleanUploads(ctx, time.Now().Add(25*time.Hour))
-	if found, err := svc.store.UploadExists(ctx, u.ID); err != nil || found {
-		t.Errorf("a failed upload is kept: %v %v", found, err)
+	// What failed is told for a while, and then forgotten.
+	for _, tc := range []struct {
+		in   time.Duration
+		kept bool
+	}{{store.UploadHistory - time.Hour, true}, {store.UploadHistory + time.Hour, false}} {
+		svc.cleanUploads(ctx, time.Now().Add(tc.in))
+		if _, err := svc.store.UploadByID(ctx, c.UserID, u.ID, time.Now()); (err == nil) != tc.kept {
+			t.Errorf("a failed upload after %v: %v, want kept %v", tc.in, err, tc.kept)
+		}
+		if holds, err := svc.store.UploadHoldsParts(ctx, u.ID); err != nil || holds {
+			t.Errorf("a failed upload after %v holds parts (%v)", tc.in, err)
+		}
 	}
 }
 

@@ -176,6 +176,8 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	if inline(r) {
 		used = store.UsedOpened
 	}
+	w, done := s.trackDownload(w, r, f, content.Size)
+	defer done()
 	serveContent(w, r, f.Name, inline(r), content, func() { s.recordUse(r, id, used) })
 }
 

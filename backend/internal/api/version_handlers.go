@@ -111,7 +111,13 @@ func (s *Server) replaceContent(w http.ResponseWriter, r *http.Request, id int64
 		refuseUpload(w, r, http.StatusBadRequest, store.ErrNotAFile.Error())
 		return
 	}
-	updated, err := s.pool.Replace(r.Context(), s.caller(r), f, uploadSize(r), uploadType(r, f.Name), r.Body)
+	body := watched(w, r)
+	release, ok := s.uploadSlot(w, r, body)
+	if !ok {
+		return
+	}
+	defer release()
+	updated, err := s.pool.Replace(r.Context(), s.caller(r), f, uploadSize(r), uploadType(r, f.Name), body)
 	if err != nil {
 		uploadFailed(w, f.Name, err)
 		return
@@ -135,6 +141,8 @@ func (s *Server) handleDownloadVersion(w http.ResponseWriter, r *http.Request) {
 		downloadFailed(w, f.Name, err)
 		return
 	}
+	w, done := s.trackDownload(w, r, f, content.Size)
+	defer done()
 	serveContent(w, r, f.Name, inline(r), content, nil)
 }
 

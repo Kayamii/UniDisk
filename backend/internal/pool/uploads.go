@@ -131,16 +131,24 @@ func (s *Service) StartUpload(ctx context.Context, u *store.UploadSession) error
 // UploadSession returns a user's upload, and whether it's storing a chunk.
 func (s *Service) UploadSession(ctx context.Context, userID int64, id string) (*store.UploadSession, bool, error) {
 	// Asked first: else a chunk stored in between would seem not to be.
-	_, busy := s.uploading.Load(id)
+	busy := s.UploadBusy(id)
 	u, err := s.store.UploadByID(ctx, userID, id, time.Now())
 	return u, busy, err
+}
+
+// UploadBusy reports whether a chunk of an upload is being stored.
+func (s *Service) UploadBusy(id string) bool {
+	_, busy := s.uploading.Load(id)
+	return busy
 }
 
 // SendChunk passes the chunk at offset on to the provider, and after the last
 // one records the file. It goes on if ctx ends. If it takes long, it returns
 // ErrUploadBusy meanwhile. note says whether to list the file as recently used.
-func (s *Service) SendChunk(ctx context.Context, by store.Caller, id string, offset int64, chunk []byte, note bool) error {
+// finished is called once the chunk isn't needed any more, which can be later.
+func (s *Service) SendChunk(ctx context.Context, by store.Caller, id string, offset int64, chunk []byte, note bool, finished func()) error {
 	if _, busy := s.uploading.LoadOrStore(id, true); busy {
+		finished()
 		return ErrUploadBusy
 	}
 	s.uploads.Add(1)
@@ -156,6 +164,7 @@ func (s *Service) SendChunk(ctx context.Context, by store.Caller, id string, off
 			}
 		}
 		s.uploading.Delete(id)
+		finished()
 		done <- err
 	}()
 	wait := time.NewTimer(answerWithin)
@@ -440,7 +449,7 @@ func (s *Service) cleanUploads(ctx context.Context, now time.Time) {
 	if err := s.store.ForgetUploads(ctx, now); err != nil {
 		log.Printf("uploads: forget old ones: %v", err)
 	}
-	err = s.spool.clean(func(id string) (bool, error) { return s.store.UploadExists(ctx, id) }, now)
+	err = s.spool.clean(func(id string) (bool, error) { return s.store.UploadHoldsParts(ctx, id) }, now)
 	if err != nil {
 		log.Printf("uploads: clean up the spool: %v", err)
 	}
