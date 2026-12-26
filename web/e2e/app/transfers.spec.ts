@@ -29,7 +29,7 @@ test("lists what other programs do, and what's over", async ({ page }) => {
   await openApp(page, [], {
     "GET /api/transfers": (_, res) => json(res, 200, {
       uploads: [
-        session("a", "from-script.iso", { updated_at: ago(0) }),
+        session("a", "from-script.iso", { sending: true }),
         session("b", "interrupted.mkv", { error: "upload failed: the storage provider returned an error" }),
         session("c", "ready.zip", { status: "completed", offset: 20 * MB, updated_at: ago(120) }),
         session("d", "broken.zip", { status: "failed", error: "the folder was deleted during the upload" }),
@@ -68,10 +68,10 @@ test("an interrupted upload goes on with the same file, or is given up", async (
     "DELETE /api/uploads/b": cancel("b"),
   });
   await page.getByRole("link", { name: "Transfers" }).click();
-  const pick = async (size: number) => {
+  const pick = async (size: number, name = "big.bin") => {
     const chooser = page.waitForEvent("filechooser");
     await page.getByRole("button", { name: "Go on with big.bin" }).click();
-    await (await chooser).setFiles({ name: "big.bin", mimeType: "", buffer: Buffer.alloc(size, "x") });
+    await (await chooser).setFiles({ name, mimeType: "", buffer: Buffer.alloc(size, "x") });
   };
   await page.getByRole("button", { name: "Give up other.bin" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Give up" }).click();
@@ -79,12 +79,71 @@ test("an interrupted upload goes on with the same file, or is given up", async (
   expect(cancelled).toEqual(["b"]);
   await pick(19 * MB);
   await expect(page.getByText("That’s another file")).toBeVisible();
+  await pick(20 * MB, "part02.bin");
+  await expect(page.getByRole("dialog")).toContainText("This one is called part02.bin");
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  expect(chunks).toHaveLength(0);
   await pick(20 * MB);
   await expect(page.getByText("Uploaded big.bin")).toBeVisible();
   expect(chunks).toEqual([`bytes ${8 * MB}-${16 * MB - 1}/${20 * MB}`, `bytes ${16 * MB}-${20 * MB - 1}/${20 * MB}`]);
   await expect(row(page, "Done", "big.bin")).toContainText("Uploaded");
   await page.getByRole("button", { name: "Clear finished" }).click();
   await expect(page.getByText("Nothing on its way")).toBeVisible();
+});
+
+for (const [what, answers, says] of [
+  ["is gone", { get: 404, put: 0 }, "this upload has expired"],
+  ["can’t be stored", { get: 200, put: 502 }, "the storage provider returned an error"],
+] as const) {
+  test(`going on with an upload that ${what} never starts another one`, async ({ page }) => {
+    await page.clock.install();
+    const sent: string[] = [];
+    const other = (what: string) => (_: IncomingMessage, res: ServerResponse) => {
+      sent.push(what);
+      json(res, 500, { error: "not expected" });
+    };
+    await openApp(page, [], {
+      "GET /api/transfers": (_, res) => json(res, 200, { uploads: [session("a", "big.bin")], downloads: [] }),
+      "GET /api/uploads/a": (_, res) => (answers.get === 404 ? json(res, 404, { error: "gone" }) : json(res, 200, session("a", "big.bin"))),
+      "PUT /api/uploads/a": async (req, res) => {
+        await drain(req);
+        json(res, answers.put, { error: "the storage provider returned an error" });
+      },
+      "DELETE /api/uploads/a": other("cancel"),
+      "POST /api/uploads": other("start"),
+      "POST /api/files/upload": other("upload"),
+    });
+    await page.getByRole("link", { name: "Transfers" }).click();
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Go on with big.bin" }).click();
+    await (await chooser).setFiles({ name: "big.bin", mimeType: "", buffer: Buffer.alloc(20 * MB, "x") });
+    for (const failed = page.getByRole("button", { name: "Try big.bin again" }); !(await failed.isVisible());) {
+      await page.clock.runFor(5000);
+      await page.waitForTimeout(50);
+    }
+    await expect(row(page, "Done", "big.bin")).toContainText(says);
+    expect(sent).toEqual([]);
+  });
+}
+
+test("a large upload waits for its turn, too", async ({ page }) => {
+  let tries = 0;
+  let at = 0;
+  const view = () => session("a", "big.bin", { offset: at, status: at === 20 * MB ? "completed" : "active", file: { id: 9 } });
+  await openApp(page, [], {
+    "GET /api/transfers": (_, res) => json(res, 200, { uploads: [], downloads: [] }),
+    "POST /api/uploads": (_, res) => json(res, 201, view()),
+    "PUT /api/uploads/a": async (req, res) => {
+      const n = await drain(req);
+      if (++tries === 2) return json(res, 429, { error: "too many uploads at a time" });
+      at += n;
+      json(res, 200, view());
+    },
+  });
+  await choose(page, [{ name: "big.bin", size: 20 * MB }]);
+  await expect(page.getByText("Waiting for other uploads…")).toBeVisible();
+  await expect(page.getByText("Uploaded big.bin")).toBeVisible({ timeout: 15_000 });
+  expect(tries).toBe(4);
 });
 
 test("uploads can be cancelled and tried again", async ({ page }) => {

@@ -314,8 +314,11 @@ func TestUploadsThatEnd(t *testing.T) {
 		kept bool
 	}{{store.UploadHistory - time.Hour, true}, {store.UploadHistory + time.Hour, false}} {
 		svc.cleanUploads(ctx, time.Now().Add(tc.in))
-		if found, err := svc.store.UploadExists(ctx, u.ID); err != nil || found != tc.kept {
-			t.Errorf("a failed upload after %v: kept %v (%v)", tc.in, found, err)
+		if _, err := svc.store.UploadByID(ctx, c.UserID, u.ID, time.Now()); (err == nil) != tc.kept {
+			t.Errorf("a failed upload after %v: %v, want kept %v", tc.in, err, tc.kept)
+		}
+		if holds, err := svc.store.UploadHoldsParts(ctx, u.ID); err != nil || holds {
+			t.Errorf("a failed upload after %v holds parts (%v)", tc.in, err)
 		}
 	}
 }

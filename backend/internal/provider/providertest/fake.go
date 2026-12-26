@@ -38,6 +38,8 @@ type Fake struct {
 	// DeleteHook, if set, runs before every Delete call; a non-nil error is
 	// returned from that call and the object stays.
 	DeleteHook func(remoteID string) error
+	// UploadHook runs once Upload has read everything, before it returns.
+	UploadHook func()
 
 	// SendHook, if set, runs before a chunk of an upload is stored; a non-nil
 	// error is returned from that call. With AfterSend it's returned although
@@ -205,6 +207,9 @@ func (f *Fake) Upload(_ context.Context, _ map[string]string, name string, _ int
 	b, err := io.ReadAll(r)
 	if err != nil {
 		return "", err
+	}
+	if f.UploadHook != nil {
+		f.UploadHook()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()

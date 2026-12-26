@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -335,7 +334,8 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	release, ok := s.uploadSlot(w, r, math.MaxInt64)
+	body := watched(w, r)
+	release, ok := s.uploadSlot(w, r, body)
 	if !ok {
 		return
 	}
@@ -343,9 +343,9 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	var f *store.File
 	var replaced bool
 	if onConflict == "version" || onConflict == "rename" {
-		f, replaced, err = s.pool.UploadOver(r.Context(), s.caller(r), parent, name, uploadSize(r), uploadType(r, name), onConflict == "version", r.Body)
+		f, replaced, err = s.pool.UploadOver(r.Context(), s.caller(r), parent, name, uploadSize(r), uploadType(r, name), onConflict == "version", body)
 	} else {
-		f, err = s.pool.Upload(r.Context(), userID(r), parent, name, uploadSize(r), uploadType(r, name), r.Body)
+		f, err = s.pool.Upload(r.Context(), userID(r), parent, name, uploadSize(r), uploadType(r, name), body)
 	}
 	if err != nil {
 		uploadFailed(w, name, err)

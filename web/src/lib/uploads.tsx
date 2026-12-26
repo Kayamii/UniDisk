@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { ApiError, type UploadChoice, type UploadSession, type Visibility } from "@/lib/api";
-import { uploadFile, type Progress } from "@/lib/chunkedUpload";
+import { LEFT, uploadFile, type Progress } from "@/lib/chunkedUpload";
 
 /** A file that's sent from this window, or was. */
 export interface UploadJob extends Progress {
@@ -51,8 +51,8 @@ let lastKey = 0;
 /**
  * UploadsProvider sends files one after another. It lives above the pages, so
  * uploads carry on, and stay visible, while the user moves around. Mount it
- * per signed-in user: what's still waiting is dropped when it unmounts, never
- * sent as someone else.
+ * per signed-in user: when it unmounts, sending stops and what's still waiting
+ * is dropped, so nothing is sent as someone else.
  */
 export function UploadsProvider({ children }: { children: ReactNode }) {
   const [jobs, setJobs] = useState<UploadJob[]>([]);
@@ -62,8 +62,12 @@ export function UploadsProvider({ children }: { children: ReactNode }) {
   const gone = useRef(false);
 
   useEffect(() => {
+    const all = orders.current;
     gone.current = false;
-    return () => { gone.current = true; };
+    return () => {
+      gone.current = true;
+      all.forEach(({ stop }) => stop.abort(LEFT));
+    };
   }, []);
 
   const change = useCallback((key: number, to: Partial<UploadJob>) =>
@@ -137,7 +141,7 @@ export function UploadsProvider({ children }: { children: ReactNode }) {
     const entry = orders.current.get(key);
     if (!entry) return;
     drop(key);
-    send([{ ...entry.order, session: undefined }]); // it finds its session by itself, if that's still there
+    send([entry.order]); // it finds its session by itself, if that's still there
   }, [drop, send]);
   const cancel = useCallback((key: number) => {
     const entry = orders.current.get(key);

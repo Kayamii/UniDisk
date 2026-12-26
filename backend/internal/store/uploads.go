@@ -180,11 +180,11 @@ func (s *Store) UploadByID(ctx context.Context, userID int64, id string, now tim
 		uploadSelect+`WHERE id = ? AND user_id = ? AND (status IN ('completed', 'failed') OR (status = 'active' AND expires_at > ?))`, id, userID, now.Unix()))
 }
 
-// Uploads lists a user's sessions, the last used first: unfinished ones, and
-// what ended within UploadHistory.
+// Uploads lists a user's sessions: unfinished ones, then what ended within
+// UploadHistory, the last used first.
 func (s *Store) Uploads(ctx context.Context, userID int64, now time.Time) ([]*UploadSession, error) {
 	return s.uploads(ctx, `WHERE user_id = ? AND ((status = 'active' AND expires_at > ?) OR (status IN ('completed', 'failed') AND updated_at > ?))
-		ORDER BY updated_at DESC, id LIMIT ?`, userID, now.Unix(), now.Add(-UploadHistory).Unix(), maxUploadsListed)
+		ORDER BY status = 'active' DESC, updated_at DESC, id LIMIT ?`, userID, now.Unix(), now.Add(-UploadHistory).Unix(), maxUploadsListed)
 }
 
 // AdvanceUpload records that a session's chunks up to offset are stored.
@@ -310,9 +310,10 @@ func (s *Store) ActiveUploads(ctx context.Context, userID int64, now time.Time) 
 	return n, err
 }
 
-// UploadExists reports whether there is a session with this id.
-func (s *Store) UploadExists(ctx context.Context, id string) (bool, error) {
+// UploadHoldsParts reports whether a session may still have parts stored
+// somewhere: it's not over, or wasn't cleaned up yet.
+func (s *Store) UploadHoldsParts(ctx context.Context, id string) (bool, error) {
 	var found bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM upload_sessions WHERE id = ?)`, id).Scan(&found)
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM upload_sessions WHERE id = ? AND (status = 'active' OR state <> ''))`, id).Scan(&found)
 	return found, err
 }
