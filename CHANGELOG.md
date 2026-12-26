@@ -6,6 +6,15 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.6.0] — 2026-12-26
+
+Mistakes can be undone: deleted files and folders wait in a recycle bin, and a
+file that's replaced keeps its older versions. **Deleting no longer frees space
+right away.** The upgrade migrates the database, after a backup, and can only be
+undone by restoring that backup. Read
+[Upgrading](https://github.com/Kayamii/UniDisk/blob/v1.6.0/docs/UPGRADING.md#from-150-to-160)
+first.
+
 ### Added
 - **Recycle bin**: deleted files and folders can be restored for 30 days, with
   their sharing, public links and favorites. **Undo** right after deleting, or
@@ -30,8 +39,10 @@ All notable changes to UniDisk are documented here. The format is based on
 - **`DELETE /api/files/{id}` moves the item to the recycle bin** instead of
   deleting it for good, so its space isn't freed right away. Add
   `?permanent=true` for what it did before, which only the owner or `files.all`
-  can do; or turn the bin off, with `trash_retention_days` 0 in
-  `PUT /api/settings`.
+  can do while the bin is on; or turn the bin off, with `trash_retention_days` 0
+  in `PUT /api/settings` (30 by default, up to 3650).
+- The app no longer asks before it moves something to the recycle bin: **Undo**
+  brings it back.
 - The database moves to schema version 9, after a backup. Earlier versions
   can't use it afterwards.
 
@@ -405,7 +416,8 @@ First stable release. 🎉
 - Single container (Go API + React SPA + SQLite). Multi-arch images
   (`linux/amd64`, `linux/arm64`) on GHCR and Docker Hub.
 
-[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.6.0
 [1.5.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.5.0
 [1.4.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.4.0
 [1.3.1]: https://github.com/Kayamii/UniDisk/releases/tag/v1.3.1
