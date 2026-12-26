@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -189,7 +190,7 @@ func TestStalledUpload(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = conn.Close() })
 		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
-		_, _ = fmt.Fprintf(conn, "%s %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nX-Filename: f\r\nContent-Length: %d\r\n\r\n%s",
+		_, _ = fmt.Fprintf(conn, "%s %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nX-Filename: f\r\nContent-Range: bytes 0-9/10\r\nContent-Length: %d\r\n\r\n%s",
 			method, path, e.tok["owner"], length, body)
 		return conn
 	}
@@ -208,12 +209,18 @@ func TestStalledUpload(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	for _, target := range []string{"POST /api/files/upload", "PUT /api/files/" + itoa(e.item["inside"]) + "/content"} {
+	part, _ := e.start("owner", map[string]any{"name": "part", "size": 10})
+	for _, target := range []string{"POST /api/files/upload", "PUT /api/files/" + itoa(e.item["inside"]) + "/content", "PUT /api/uploads/" + part.ID} {
 		method, path, _ := strings.Cut(target, " ")
 		hung := send(method, path, "abc", 10)
 		taken(1)
-		if answer, err := http.ReadResponse(bufio.NewReader(hung), nil); err == nil && answer.StatusCode < 400 {
+		// It gets an answer, or at least the connection ends.
+		answer, err := http.ReadResponse(bufio.NewReader(hung), nil)
+		if err == nil && answer.StatusCode < 400 {
 			t.Errorf("%s: %d", target, answer.StatusCode)
+		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Errorf("%s: the connection stays open", target)
 		}
 		taken(0)
 		left := send(method, path, "abc", 10)
