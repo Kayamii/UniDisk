@@ -21,7 +21,7 @@ import (
 //     revealed.
 //
 // Discovered (indexed) items have no owner: only files.all callers and
-// shares reach them.
+// shares reach them. Items in the recycle bin don't exist here; see trash.go.
 
 // AccessLevel is a caller's effective access to one item.
 type AccessLevel int
@@ -86,7 +86,7 @@ const matchesCaller = `(a.principal_kind = 'everyone'
 	OR (a.principal_kind = 'user' AND a.principal_id = ?)
 	OR (a.principal_kind = 'role' AND a.principal_id = ? AND a.principal_id <> 0))`
 
-// Access returns the caller's access to a file. A missing file is
+// Access returns the caller's access to a file. A missing or deleted file is
 // ErrNotFound; an existing file the caller can't reach is AccessNone (the
 // API reports both as 404).
 func (s *Store) Access(ctx context.Context, c Caller, fileID int64) (AccessLevel, error) {
@@ -98,7 +98,7 @@ func accessTo(ctx context.Context, q queryer, c Caller, fileID int64) (AccessLev
 	var best sql.NullInt64
 	err := q.QueryRowContext(ctx, ancestorsCTE+`
 		SELECT
-			EXISTS (SELECT 1 FROM anc WHERE id = ?),
+			EXISTS (SELECT 1 FROM files WHERE id = ? AND trash_id IS NULL),
 			EXISTS (SELECT 1 FROM anc WHERE parent_id IS NULL AND origin = 'managed' AND user_id = ?),
 			(SELECT MAX(CASE a.permission WHEN 'edit' THEN 2 ELSE 1 END)
 			   FROM file_access a JOIN anc ON a.file_id = anc.id

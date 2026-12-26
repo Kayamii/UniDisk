@@ -12,6 +12,7 @@ import {
 import { formatAgo, providerTitle } from "@/lib/providers";
 import { useAuth } from "@/lib/auth";
 import { useFavorites } from "@/lib/favorites";
+import { filesChanged, useFilesChanged } from "@/lib/filesChanged";
 import { useUploads } from "@/lib/uploads";
 import {
   COLUMN_SORTS, hasFilters, isAscending, listingParams, NO_FILTERS, savedSort,
@@ -187,7 +188,8 @@ export function FilesPage({ scope }: { scope: Scope }) {
 
   useEffect(load, [load]);
 
-  // The instance's default for "who can see it" on new top-level items.
+  // The instance's default for "who can see it" on new top-level items, and
+  // whether there is a recycle bin.
   useEffect(() => {
     api.getSettings().then((s) => setDefaultMode(s.default_upload_visibility)).catch(() => {});
   }, []);
@@ -242,6 +244,7 @@ export function FilesPage({ scope }: { scope: Scope }) {
     seenFinished.current = finished;
     latestRefresh.current();
   }, [finished]);
+  useFilesChanged(refresh);
 
   function setViewMode(v: ViewMode) {
     setView(v);
@@ -460,11 +463,36 @@ export function FilesPage({ scope }: { scope: Scope }) {
   }
 
   async function remove(node: FileNode) {
+    try {
+      await api.deleteFile(node.id, true);
+      toast.success(`Moved “${node.name}” to the recycle bin`, {
+        action: { label: "Undo", onClick: () => undo(node) },
+      });
+    } catch (e) {
+      // Refused if the recycle bin is off: then it's permanent, so ask.
+      const settings = e instanceof ApiError && e.status === 409 ? await api.getSettings().catch(() => null) : null;
+      if (settings?.trash_retention_days === 0) return removeForGood(node);
+      toast.error(`Couldn’t delete ${node.name}`, { description: e instanceof ApiError ? e.message : undefined });
+    }
+    latestRefresh.current();
+  }
+
+  async function undo(node: FileNode) {
+    try {
+      const { name } = await api.restore(node.id);
+      toast.success(name === node.name ? `“${name}” is back` : `“${node.name}” is back as “${name}”`);
+    } catch (e) {
+      toast.error(`Couldn’t restore ${node.name}`, { description: e instanceof ApiError ? e.message : undefined });
+    }
+    filesChanged(); // the message outlives this page
+  }
+
+  async function removeForGood(node: FileNode) {
     const ok = await confirm({
       title: `Delete "${node.name}"?`,
       description: node.is_dir
-        ? "This deletes the folder and everything inside it, also from the storage provider."
-        : "This removes the file from its provider.",
+        ? "This deletes the folder and everything inside it for good, also from the storage provider."
+        : "This deletes the file for good, also from its storage provider.",
       confirmLabel: "Delete",
       destructive: true,
     });

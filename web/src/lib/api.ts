@@ -210,6 +210,30 @@ export interface Settings {
   fill_threshold_pct: number;
   /** Who sees new top-level items unless the uploader chooses. */
   default_upload_visibility: "private" | "everyone";
+  /** How long deleted items stay in the recycle bin; 0 deletes them right away. */
+  trash_retention_days: number;
+}
+
+/** An item in the recycle bin. */
+export interface TrashItem {
+  id: number;
+  name: string;
+  is_dir: boolean;
+  mime_type: string;
+  /** How many files it is or holds, and their size. */
+  files: number;
+  size_bytes: number;
+  deleted_at: string;
+  /** When it's deleted for good. */
+  expires_at: string;
+  /** Emails; who deleted it is empty once they're gone, the owner if it isn't yours to know. */
+  deleted_by: string;
+  owner: string;
+  /** The folder restoring puts it in; null for its owner's top level. */
+  folder_id: number | null;
+  folder?: string;
+  /** Whether the user may delete it for good. */
+  can_purge: boolean;
 }
 
 export interface APIKey {
@@ -262,6 +286,8 @@ export interface PoolContent {
   by_account: ({ account_id: number | null } & Totals)[];
   /** Most bytes first. */
   by_type: TypeUsage[];
+  /** In the recycle bin, not counted above. */
+  trash: Totals;
   /** The 10 largest files; only for those who may see all files. */
   largest?: LargeFile[];
 }
@@ -285,6 +311,8 @@ export interface MyUsage {
   largest: LargeFile[];
   shared_by_me: number;
   shared_with_me: number;
+  /** In the recycle bin, not counted above. */
+  trash: Totals;
   /** Free space for everyone together. */
   available_bytes: number;
   /** Some of the storage has no known size limit. */
@@ -478,7 +506,17 @@ export const api = {
   /** What moving them would change for people; rejects if the move would be refused. */
   previewMove: (ids: number[], parentId: number | null) =>
     request<MoveEffects>("POST", "/api/files/move", { ids, parent_id: parentId, dry_run: true }),
-  deleteFile: (id: number) => request<void>("DELETE", `/api/files/${id}`),
+  /** Without keep, it depends on the server whether it's for good; with keep, it's refused (409) if there's no recycle bin. */
+  deleteFile: (id: number, keep = false) => request<void>("DELETE", `/api/files/${id}${keep ? "?permanent=false" : ""}`),
+
+  // The recycle bin
+  trash: (everyones: boolean, page: Page) =>
+    request<TrashItem[]>("GET", `/api/trash${pageQuery(page)}${everyones ? "&owner=all" : ""}`),
+  /** Says where it is now, and under what name. */
+  restore: (id: number) =>
+    request<{ id: number; name: string; parent_id: number | null; folder?: string }>("POST", `/api/trash/${id}/restore`),
+  purge: (id: number) => request<void>("DELETE", `/api/trash/${id}`),
+  emptyTrash: (everyones: boolean) => request<void>("DELETE", `/api/trash${everyones ? "?owner=all" : ""}`),
 
   // Sharing
   sharedWithMe: (page?: Page) =>

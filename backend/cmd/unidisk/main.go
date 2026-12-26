@@ -93,6 +93,7 @@ func main() {
 		log.Printf("discovery: could not resume interrupted scans: %v", err)
 	}
 	scanner.RunSchedule()
+	purger := poolSvc.StartPurger()
 
 	srv := api.NewServer(st, authSvc, tokens, registry, poolSvc, scanner, cryptoBox, cfg.PublicURL)
 	srv.Version = version
@@ -127,6 +128,7 @@ func main() {
 	_ = httpServer.Shutdown(ctx)
 	// Running scans stop here and resume on the next start.
 	scanner.Shutdown(ctx)
+	purger.Shutdown(ctx)
 }
 
 // spaHandler serves the built frontend from ./web/dist if present (the

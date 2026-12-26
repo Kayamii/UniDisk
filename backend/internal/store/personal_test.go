@@ -155,4 +155,21 @@ func TestFavorites(t *testing.T) {
 	if ids, err := f.st.FavoriteIDs(ctx, f.alice.UserID); err != nil || len(ids) != MaxFavorites || !ids[f.aliceRoot] {
 		t.Errorf("after making room: %d, %v", len(ids), err)
 	}
+
+	// One in the recycle bin leaves its place to another, and comes back.
+	f.trash(t, f.alice, f.aliceRoot)
+	n, err := f.st.CreateFile(ctx, &File{UserID: f.alice.UserID, Name: "another"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	add(f.alice, n.ID)
+	if err := f.st.AddFavorite(ctx, f.alice, f.bobRoot); err == nil {
+		t.Error("over the limit again")
+	}
+	if _, err := f.st.RestoreFile(ctx, f.alice, f.aliceRoot, noneDeleting); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := f.st.FavoriteIDs(ctx, f.alice.UserID); err != nil || !ids[f.aliceRoot] || !ids[n.ID] {
+		t.Errorf("a restored item isn't a favorite any more (%v)", err)
+	}
 }

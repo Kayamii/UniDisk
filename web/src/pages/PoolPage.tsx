@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router";
 import { AlertTriangle, HardDrive, OctagonAlert } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, type AccountSummary, type PoolContent, type PoolStats, type Settings, type UserTotal } from "@/lib/api";
@@ -6,10 +7,12 @@ import { useAuth } from "@/lib/auth";
 import { providerTitle } from "@/lib/providers";
 import { cn, formatBytes } from "@/lib/utils";
 import { LargestFiles, OriginList, TypeList, count } from "@/components/StorageBreakdown";
+import { useConfirm } from "@/components/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Segmented } from "@/components/ui/segmented";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ShareBar, percent } from "@/components/ui/share-bar";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -47,7 +50,8 @@ function pctOf(a: AccountSummary) {
 
 export function PoolPage() {
   const { can } = useAuth();
-  const [data, setData] = useState<{ stats: PoolStats; threshold: number | null; visibility?: Settings["default_upload_visibility"] } | null>(null);
+  // settings is null if they couldn't be loaded.
+  const [data, setData] = useState<{ stats: PoolStats; settings: Settings | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The account under the pointer, highlighted in the bar.
   const [hovered, setHovered] = useState<number | null>(null);
@@ -56,16 +60,15 @@ export function PoolPage() {
   // saved) against a placeholder threshold.
   useEffect(() => {
     Promise.all([api.stats(), api.getSettings().catch(() => null)])
-      .then(([stats, settings]) => setData({
-        stats, threshold: settings?.fill_threshold_pct ?? null, visibility: settings?.default_upload_visibility,
-      }))
+      .then(([stats, settings]) => setData({ stats, settings }))
       .catch((e) => setError(String(e.message ?? e)));
   }, []);
 
   if (error) return <p className="text-sm text-destructive">{error}</p>;
   if (!data) return <PoolSkeleton />;
 
-  const { stats, threshold } = data;
+  const { stats, settings } = data;
+  const threshold = settings?.fill_threshold_pct ?? null;
   // The bar and the headline cover accounts that report a quota; usage on
   // the others is mentioned separately so "used of" never exceeds "of".
   const sized = stats.accounts.filter((a) => a.quota_bytes > 0);
@@ -140,15 +143,9 @@ export function PoolPage() {
       )}
 
       {can("settings.manage") &&
-        (threshold != null ? (
-          <RoutingCard value={threshold} onSaved={(pct) => setData((d) => d && { ...d, threshold: pct })} />
-        ) : (
-          <p className="text-sm text-muted-foreground">The routing setting couldn&apos;t be loaded.</p>
+        (settings ? <SettingsCards settings={settings} onSaved={(s) => setData({ stats, settings: s })} /> : (
+          <p className="text-sm text-muted-foreground">The storage settings couldn&apos;t be loaded.</p>
         ))}
-
-      {can("settings.manage") && data.visibility && (
-        <VisibilityCard value={data.visibility} onSaved={(visibility) => setData((d) => d && { ...d, visibility })} />
-      )}
 
       <div className="space-y-3">
         <h2 className="text-sm font-medium text-muted-foreground">Accounts</h2>
@@ -173,7 +170,7 @@ export function PoolPage() {
       </div>
 
       {!stats.content ? <p className="text-sm text-destructive">Couldn’t load what’s stored.</p>
-        : stats.content.files > 0 && <Stored content={stats.content} />}
+        : stats.content.files + stats.content.trash.files > 0 && <Stored content={stats.content} />}
       <LargestFiles files={stats.content?.largest ?? []} accounts={new Map(stats.accounts.map((a) => [a.id, a.display_name]))} />
 
       <UsageByUser />
@@ -183,6 +180,7 @@ export function PoolPage() {
 
 /** Stored says what the pool's space is used for. */
 function Stored({ content }: { content: PoolContent }) {
+  const { can } = useAuth();
   const total = content.logical_bytes;
   const orphans = content.by_account.find((a) => a.account_id === null);
   return (
@@ -203,6 +201,15 @@ function Stored({ content }: { content: PoolContent }) {
           <TypeList types={content.by_type} total={total} />
           {content.by_origin.discovered.files > 0 && (
             <div className="border-t pt-6"><OriginList origins={content.by_origin} total={total} /></div>
+          )}
+          {content.trash.files > 0 && (
+            <p className="text-xs text-muted-foreground">
+              Another {count(content.trash.files, "file", "files")} ({formatBytes(content.trash.bytes)}) in{" "}
+              {can("files.delete")
+                ? <Link to="/trash" state={can("files.all") ? "all" : undefined} className="underline underline-offset-4 hover:text-foreground">the recycle bin</Link>
+                : "the recycle bin"}{" "}
+              also {content.trash.files === 1 ? "takes" : "take"} up space.
+            </p>
           )}
           {orphans && (
             <p className="text-xs text-muted-foreground">
@@ -480,21 +487,73 @@ export function StorageSettings() {
   if (failed) return <p className="text-sm text-destructive">Couldn’t load the storage settings.</p>;
   if (!settings) return <Skeleton className="h-36 rounded-xl" />;
   return (
+    <SettingsCards settings={settings} onSaved={setSettings} />
+  );
+}
+
+function SettingsCards({ settings, onSaved }: { settings: Settings; onSaved: (s: Settings) => void }) {
+  return (
     <>
-      <RoutingCard value={settings.fill_threshold_pct} onSaved={(pct) => setSettings((s) => s && { ...s, fill_threshold_pct: pct })} />
-      <VisibilityCard value={settings.default_upload_visibility} onSaved={(v) => setSettings((s) => s && { ...s, default_upload_visibility: v })} />
+      <RoutingCard value={settings.fill_threshold_pct} onSaved={onSaved} />
+      <VisibilityCard value={settings.default_upload_visibility} onSaved={onSaved} />
+      <TrashCard days={settings.trash_retention_days} onSaved={onSaved} />
     </>
+  );
+}
+
+const TRASH_DAYS = [7, 30, 90, 365];
+
+/** TrashCard sets how long deleted items can be restored. */
+function TrashCard({ days, onSaved }: { days: number; onSaved: (s: Settings) => void }) {
+  const confirm = useConfirm();
+  async function choose(value: string) {
+    const next = Number(value);
+    if (next === days) return;
+    if (next === 0 && !(await confirm({
+      title: "Turn off the recycle bin?",
+      description: "Deleting will be permanent for everyone, right away. What’s in the bin now stays until its date, and can still be restored.",
+      confirmLabel: "Turn off",
+      destructive: true,
+    }))) return;
+    try {
+      onSaved(await api.updateSettings({ trash_retention_days: next }));
+      toast.success(next === 0 ? "The recycle bin is off" : `Deleted items are kept for ${next} days`);
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : "Could not save the setting");
+    }
+  }
+  // The API takes any number of days.
+  const choices = days === 0 || TRASH_DAYS.includes(days) ? TRASH_DAYS : [...TRASH_DAYS, days].sort((a, b) => a - b);
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Recycle bin</CardTitle>
+        <CardDescription>
+          How long deleted files and folders can be restored. Until then they still take up space.
+          A change applies to what’s deleted from now on.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <Select value={String(days)} onValueChange={choose}>
+          <SelectTrigger className="w-60 max-w-full" aria-label="Keep deleted items for"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {choices.map((d) => <SelectItem key={d} value={String(d)}>Keep for {count(d, "day", "days")}</SelectItem>)}
+            <SelectItem value="0">Off: delete right away</SelectItem>
+          </SelectContent>
+        </Select>
+      </CardContent>
+    </Card>
   );
 }
 
 // VisibilityCard sets which "who can see it" choice uploads start with.
 function VisibilityCard({ value, onSaved }: {
   value: Settings["default_upload_visibility"];
-  onSaved: (v: Settings["default_upload_visibility"]) => void;
+  onSaved: (s: Settings) => void;
 }) {
   async function choose(v: Settings["default_upload_visibility"]) {
     try {
-      onSaved((await api.updateSettings({ default_upload_visibility: v })).default_upload_visibility);
+      onSaved(await api.updateSettings({ default_upload_visibility: v }));
       toast.success(v === "private" ? "New files start private" : "New files start visible to everyone");
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : "Could not save the setting");
@@ -524,7 +583,7 @@ function VisibilityCard({ value, onSaved }: {
 // RoutingCard lets the user set the fill threshold that drives upload routing.
 // It's rendered only once the saved value has loaded, so it starts from it
 // and needs no syncing; after a save the parent's value matches its own.
-function RoutingCard({ value, onSaved }: { value: number; onSaved: (pct: number) => void }) {
+function RoutingCard({ value, onSaved }: { value: number; onSaved: (s: Settings) => void }) {
   const [pct, setPct] = useState<number | null>(value);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -542,7 +601,7 @@ function RoutingCard({ value, onSaved }: { value: number; onSaved: (pct: number)
       clearTimeout(timer.current);
       timer.current = setTimeout(() => setSaved(false), 2500);
       setPct(s.fill_threshold_pct);
-      onSaved(s.fill_threshold_pct);
+      onSaved(s);
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : "Could not save the threshold");
     } finally {

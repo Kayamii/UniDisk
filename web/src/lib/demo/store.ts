@@ -15,7 +15,7 @@ import type {
 import type { DemoShare } from "./access";
 import {
   seedAccounts, seedApiKeys, seedFiles, seedFavorites, seedPresigned, seedRecent, seedRoles,
-  seedScans, seedSettings, seedShares, seedUsers, type DemoRecent, type SeedFile,
+  seedScans, seedSettings, seedShares, seedTrash, seedUsers, type DemoRecent, type DemoTrash, type SeedFile,
 } from "./seed";
 
 // v3: adds owners and sharing. Bumping the key gives returning visitors the
@@ -27,6 +27,7 @@ export interface DemoState {
   roles: Role[];
   accounts: Account[];
   files: SeedFile[];
+  trash: DemoTrash[];
   shares: DemoShare[];
   recent: DemoRecent[];
   favorites: { user_id: number; file_id: number }[];
@@ -46,6 +47,7 @@ function freshState(): DemoState {
     roles: seedRoles(),
     accounts: seedAccounts(),
     files: seedFiles(),
+    trash: seedTrash(),
     shares: seedShares(),
     recent: seedRecent(),
     favorites: seedFavorites(),
@@ -66,7 +68,8 @@ function load(): DemoState {
     if (!raw) return freshState();
     const parsed = JSON.parse(raw) as DemoState;
     // Tolerate older/partial shapes rather than showing a broken demo.
-    return { ...freshState(), ...parsed };
+    const fresh = freshState();
+    return { ...fresh, ...parsed, settings: { ...fresh.settings, ...parsed.settings } };
   } catch {
     return freshState();
   }

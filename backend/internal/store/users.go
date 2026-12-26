@@ -144,6 +144,7 @@ func (s *Store) DeleteUser(ctx context.Context, userID, transferTo int64) error 
 	for _, q := range []string{
 		`UPDATE files SET user_id = ? WHERE user_id = ?`,
 		`UPDATE accounts SET user_id = ? WHERE user_id = ?`,
+		`UPDATE trash SET owner_id = ? WHERE owner_id = ?`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, transferTo, userID); err != nil {
 			return err

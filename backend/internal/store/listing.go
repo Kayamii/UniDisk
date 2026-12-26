@@ -38,6 +38,7 @@ func (s *Store) ListRootOwnedBy(ctx context.Context, userID int64, l Listing) ([
 	return s.list(ctx, `parent_id IS NULL AND origin = 'managed' AND user_id = ?`, []any{userID}, l)
 }
 
+// list leaves out what's in the recycle bin.
 func (s *Store) list(ctx context.Context, where string, args []any, l Listing) ([]*File, error) {
 	if cond, a := typeCondition(l.Type); cond != "" {
 		where += ` AND ` + cond
@@ -63,7 +64,7 @@ func (s *Store) list(ctx context.Context, where string, args []any, l Listing) (
 		l.Limit, l.Offset = -1, 0 // SQLite: LIMIT -1 means no limit
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+fileCols+` FROM files WHERE `+where+` ORDER BY `+order+`, id LIMIT ? OFFSET ?`,
+		`SELECT `+fileCols+` FROM files WHERE trash_id IS NULL AND `+where+` ORDER BY `+order+`, id LIMIT ? OFFSET ?`,
 		append(args, l.Limit, l.Offset)...)
 	if err != nil {
 		return nil, err

@@ -123,6 +123,12 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	handle("PUT /api/files/{id}", s.requirePrivilege(store.PrivFilesUpload, s.handleRenameFile))
 	handle("DELETE /api/files/{id}", s.requirePrivilege(store.PrivFilesDelete, s.handleDeleteFile))
 
+	// The recycle bin.
+	handle("GET /api/trash", s.requirePrivilege(store.PrivFilesDelete, s.handleListTrash))
+	handle("POST /api/trash/{id}/restore", s.requirePrivilege(store.PrivFilesDelete, s.handleRestore))
+	handle("DELETE /api/trash/{id}", s.requirePrivilege(store.PrivFilesDelete, s.handlePurge))
+	handle("DELETE /api/trash", s.requirePrivilege(store.PrivFilesDelete, s.handleEmptyTrash))
+
 	// Dashboard.
 	handle("GET /api/me/usage", s.requirePrivilege(store.PrivFilesView, s.handleMyUsage))
 	handle("GET /api/stats", s.requirePool(s.handleStats))

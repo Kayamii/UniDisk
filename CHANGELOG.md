@@ -6,6 +6,25 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Recycle bin**: deleted files and folders can be restored for 30 days, with
+  their sharing, public links and favorites. **Undo** right after deleting, or
+  find them under **Recycle bin**. After that they're deleted for good, also at
+  the storage provider. Admins choose under Storage Pool how long things are
+  kept, or turn the bin off. API: `GET` and `DELETE /api/trash`,
+  `POST /api/trash/{id}/restore`, `DELETE /api/trash/{id}`.
+- Storage Pool and My storage say how much is in the recycle bin. API: `trash` in
+  `GET /api/me/usage` and in `content` of `GET /api/stats`.
+
+### Changed
+- **`DELETE /api/files/{id}` moves the item to the recycle bin** instead of
+  deleting it for good, so its space isn't freed right away. Add
+  `?permanent=true` for what it did before, which only the owner or `files.all`
+  can do; or turn the bin off, with `trash_retention_days` 0 in
+  `PUT /api/settings`.
+- The database moves to schema version 8, after a backup. Earlier versions
+  can't use it afterwards.
+
 ## [1.5.0] — 2026-12-26
 
 Everyday file work gets easier: move files and folders, sort and filter them,
