@@ -24,10 +24,11 @@ func (s *Server) caller(r *http.Request) store.Caller {
 	return c
 }
 
-// maker is who made a public link, as far as that matters for it.
+// maker is who made a public link or upload request, as far as that matters for it.
 type maker struct {
 	store.Caller
 	downloads bool // may download files at all
+	uploads   bool // and add some
 }
 
 // linkMaker loads who made a public link, with their current role and
@@ -40,7 +41,7 @@ func (s *Server) linkMaker(ctx context.Context, id int64) (m maker, err error) {
 	if err != nil {
 		return m, err
 	}
-	m = maker{store.Caller{UserID: u.ID, All: u.Has(store.PrivFilesAll)}, u.Has(store.PrivFilesDownload)}
+	m = maker{store.Caller{UserID: u.ID, All: u.Has(store.PrivFilesAll)}, u.Has(store.PrivFilesDownload), u.Has(store.PrivFilesUpload)}
 	if u.RoleID != nil {
 		m.RoleID = *u.RoleID
 	}

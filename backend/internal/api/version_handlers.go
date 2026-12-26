@@ -112,7 +112,7 @@ func (s *Server) replaceContent(w http.ResponseWriter, r *http.Request, id int64
 		return
 	}
 	body := watched(w, r)
-	release, ok := s.uploadSlot(w, r, body)
+	release, ok := s.uploadSlot(w, r, userID(r), body)
 	if !ok {
 		return
 	}

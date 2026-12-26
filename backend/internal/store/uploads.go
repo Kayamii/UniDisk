@@ -136,18 +136,25 @@ type UploadSession struct {
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 	ExpiresAt  time.Time
+
+	// For an upload request: UserID is who made that.
+	RequestID *int64
+	Visitor   string
+	ClientKey string // random, from the client: the same one isn't begun twice
+	Sender    Sender
 }
 
 const uploadSelect = `SELECT id, COALESCE(user_id, 0), account_id, parent_id, replace_id, on_conflict, name, mime_type,
-	size_bytes, shares, chunk_size, offset, state, status, file_id, replaced, error, created_at, updated_at, expires_at
-	FROM upload_sessions `
+	size_bytes, shares, chunk_size, offset, state, status, file_id, replaced, error, created_at, updated_at, expires_at,
+	request_id, visitor, client_key, sender_name, sender_email FROM upload_sessions `
 
 func scanUpload(row interface{ Scan(...any) error }) (*UploadSession, error) {
 	var u UploadSession
 	var shares string
 	var created, updated, expires int64
 	err := row.Scan(&u.ID, &u.UserID, &u.AccountID, &u.ParentID, &u.ReplaceID, &u.OnConflict, &u.Name, &u.MimeType,
-		&u.SizeBytes, &shares, &u.ChunkSize, &u.Offset, &u.State, &u.Status, &u.FileID, &u.Replaced, &u.Error, &created, &updated, &expires)
+		&u.SizeBytes, &shares, &u.ChunkSize, &u.Offset, &u.State, &u.Status, &u.FileID, &u.Replaced, &u.Error, &created, &updated, &expires,
+		&u.RequestID, &u.Visitor, &u.ClientKey, &u.Sender.Name, &u.Sender.Email)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -159,18 +166,36 @@ func scanUpload(row interface{ Scan(...any) error }) (*UploadSession, error) {
 }
 
 // CreateUpload records a new upload session. u has everything but the status.
+// ErrRequestFull: it's for a request that takes no more, or no more from this
+// visitor.
 func (s *Store) CreateUpload(ctx context.Context, u *UploadSession) error {
 	shares, err := json.Marshal(u.Shares)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx,
+	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO upload_sessions (id, user_id, account_id, parent_id, replace_id, on_conflict, name, mime_type,
-			size_bytes, shares, chunk_size, state, created_at, updated_at, expires_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			size_bytes, shares, chunk_size, state, created_at, updated_at, expires_at, request_id, visitor, client_key, sender_name, sender_email)
+		 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+		  WHERE ? IS NULL OR EXISTS (SELECT 1 FROM upload_requests q WHERE q.id = ? AND q.revoked_at IS NULL
+			AND `+requestPlaces+` > 0 AND `+visitorUploads+` < ?)`,
 		u.ID, u.UserID, u.AccountID, u.ParentID, u.ReplaceID, u.OnConflict, u.Name, u.MimeType,
-		u.SizeBytes, string(shares), u.ChunkSize, u.State, u.CreatedAt.Unix(), u.CreatedAt.Unix(), u.ExpiresAt.Unix())
-	return err
+		u.SizeBytes, string(shares), u.ChunkSize, u.State, u.CreatedAt.Unix(), u.CreatedAt.Unix(), u.ExpiresAt.Unix(),
+		u.RequestID, u.Visitor, u.ClientKey, u.Sender.Name, u.Sender.Email,
+		u.RequestID, u.RequestID, u.CreatedAt.Unix(), u.Visitor, u.CreatedAt.Unix(), MaxUnfinishedPerVisitor)
+	if err := affected(res, err); errors.Is(err, ErrNotFound) {
+		return ErrRequestFull
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
+// UploadByKey returns the active upload for a request that a client began with
+// a key.
+func (s *Store) UploadByKey(ctx context.Context, requestID int64, key string, now time.Time) (*UploadSession, error) {
+	return scanUpload(s.db.QueryRowContext(ctx,
+		uploadSelect+`WHERE request_id = ? AND client_key = ? AND status = 'active' AND expires_at > ?`, requestID, key, now.Unix()))
 }
 
 // UploadByID returns a user's upload session. One that was cancelled or has
@@ -180,10 +205,10 @@ func (s *Store) UploadByID(ctx context.Context, userID int64, id string, now tim
 		uploadSelect+`WHERE id = ? AND user_id = ? AND (status IN ('completed', 'failed') OR (status = 'active' AND expires_at > ?))`, id, userID, now.Unix()))
 }
 
-// Uploads lists a user's sessions: unfinished ones, then what ended within
-// UploadHistory, the last used first.
+// Uploads lists a user's sessions, without those for their upload requests:
+// unfinished ones, then what ended within UploadHistory, the last used first.
 func (s *Store) Uploads(ctx context.Context, userID int64, now time.Time) ([]*UploadSession, error) {
-	return s.uploads(ctx, `WHERE user_id = ? AND ((status = 'active' AND expires_at > ?) OR (status IN ('completed', 'failed') AND updated_at > ?))
+	return s.uploads(ctx, `WHERE user_id = ? AND request_id IS NULL AND ((status = 'active' AND expires_at > ?) OR (status IN ('completed', 'failed') AND updated_at > ?))
 		ORDER BY status = 'active' DESC, updated_at DESC, id LIMIT ?`, userID, now.Unix(), now.Add(-UploadHistory).Unix(), maxUploadsListed)
 }
 
@@ -208,7 +233,7 @@ func (s *Store) NoteUploadError(ctx context.Context, id, why string) error {
 // completeUpload records what a session became, along with that file, so that
 // there's never one without the other. It stays for a while, for the history,
 // and as the answer that says so may get lost.
-func completeUpload(ctx context.Context, tx *sql.Tx, id string, fileID int64, replaced bool) error {
+func completeUpload(ctx context.Context, tx *sql.Tx, id string, fileID *int64, replaced bool) error {
 	if id == "" {
 		return nil
 	}
@@ -219,7 +244,9 @@ func completeUpload(ctx context.Context, tx *sql.Tx, id string, fileID int64, re
 	} else if err != nil {
 		return err
 	}
-	return nil
+	_, err = tx.ExecContext(ctx, `UPDATE upload_requests SET received = received + 1, last_used_at = ?
+		WHERE id = (SELECT request_id FROM upload_sessions WHERE id = ?)`, time.Now().Unix(), id)
+	return err
 }
 
 // FailUpload ends a session for good. why is told to its user.
@@ -234,10 +261,14 @@ func (s *Store) CancelUpload(ctx context.Context, id string, now time.Time) erro
 		WHERE id = ? AND status = 'active'`, now.Unix(), id)
 }
 
+// uploadExpired says, with the time as both parameters, that a session's time
+// is over, or that of the request it's for.
+const uploadExpired = `(expires_at <= ? OR request_id IN (SELECT id FROM upload_requests WHERE expires_at <= ?))`
+
 // ExpireUpload ends a session unless a chunk came in time after all.
 func (s *Store) ExpireUpload(ctx context.Context, id string, now time.Time) error {
 	return s.changeUpload(ctx, `UPDATE upload_sessions SET status = 'cancelled', updated_at = ?
-		WHERE id = ? AND status = 'active' AND expires_at <= ?`, now.Unix(), id, now.Unix())
+		WHERE id = ? AND status = 'active' AND `+uploadExpired, now.Unix(), id, now.Unix(), now.Unix())
 }
 
 func (s *Store) changeUpload(ctx context.Context, query string, args ...any) error {
@@ -262,13 +293,19 @@ func (s *Store) UploadAborted(ctx context.Context, id string) error {
 
 // ExpiredUploads lists the active sessions whose time is over.
 func (s *Store) ExpiredUploads(ctx context.Context, now time.Time) ([]*UploadSession, error) {
-	return s.uploads(ctx, `WHERE status = 'active' AND expires_at <= ?`, now.Unix())
+	return s.uploads(ctx, `WHERE status = 'active' AND `+uploadExpired, now.Unix(), now.Unix())
 }
 
 // UploadsToAbort lists the sessions that ended but may still take up space at
 // their provider.
 func (s *Store) UploadsToAbort(ctx context.Context) ([]*UploadSession, error) {
 	return s.uploads(ctx, `WHERE status <> 'active' AND state <> ''`)
+}
+
+// UploadsFor lists the sessions for an upload request that may take up space at
+// their provider.
+func (s *Store) UploadsFor(ctx context.Context, requestID int64) ([]*UploadSession, error) {
+	return s.uploads(ctx, `WHERE request_id = ? AND state <> ''`, requestID)
 }
 
 // UploadsTo lists the sessions that may take up space at an account.
@@ -302,11 +339,12 @@ func (s *Store) ForgetUploads(ctx context.Context, now time.Time) error {
 	return err
 }
 
-// ActiveUploads counts the sessions a user has open.
+// ActiveUploads counts the sessions a user has open, without those for their
+// upload requests.
 func (s *Store) ActiveUploads(ctx context.Context, userID int64, now time.Time) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM upload_sessions
-		WHERE user_id = ? AND status = 'active' AND expires_at > ?`, userID, now.Unix()).Scan(&n)
+		WHERE user_id = ? AND request_id IS NULL AND status = 'active' AND expires_at > ?`, userID, now.Unix()).Scan(&n)
 	return n, err
 }
 

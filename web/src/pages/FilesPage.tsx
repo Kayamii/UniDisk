@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import {
   Upload, FolderPlus, FolderDown, MoreVertical, Download, Pencil, Trash2, ChevronRight,
-  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users, Lock, SlidersHorizontal, FolderInput, ArrowDown, ArrowUp, Clock, Star, History,
+  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users, Lock, SlidersHorizontal, FolderInput, ArrowDown, ArrowUp, Clock, Star, History, Inbox,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -24,6 +24,7 @@ import { canMoveTo, itemsLabel, MAX_MOVE, moveEffects, type Crumb } from "@/lib/
 import { FolderControls, SearchFilterBar, TYPES } from "@/components/SearchFilterBar";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { usePrompt } from "@/components/PromptDialog";
+import { RequestDialog } from "@/components/RequestDialog";
 import { NewItemDialog, type NewItem } from "@/components/NewItemDialog";
 import { ConflictDialog, type ConflictChoice } from "@/components/ConflictDialog";
 import { VersionsDialog } from "@/components/VersionsDialog";
@@ -126,6 +127,7 @@ export function FilesPage({ scope }: { scope: Scope }) {
   const search = useFileSearch(query, filters);
   const [dragging, setDragging] = useState(false);
   const [shareFile, setShareFile] = useState<FileNode | null>(null);
+  const [requestInto, setRequestInto] = useState<FileNode | null>(null);
   const [previewFile, setPreviewFile] = useState<FileNode | null>(null);
   // Items the move dialog is open for, and those being dragged.
   const [toMove, setToMove] = useState<Item[] | null>(null);
@@ -691,6 +693,12 @@ export function FilesPage({ scope }: { scope: Scope }) {
               {shareable ? "Share" : "Public link"}
             </DropdownMenuItem>
           )}
+          {node.is_dir && canUpload && node.origin !== "discovered" && (node.access === "full" || node.access === "edit") && (
+            <DropdownMenuItem onSelect={() => setRequestInto(node)}>
+              <Inbox className="h-4 w-4" />
+              Request files
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem onSelect={() => toggleFavorite(node)}>
             <Star className={cn("h-4 w-4", isFavorite(node) && STARRED)} />
             {isFavorite(node) ? "Remove from favorites" : "Add to favorites"}
@@ -1137,6 +1145,9 @@ export function FilesPage({ scope }: { scope: Scope }) {
           onClose={() => setShareFile(null)}
           onChanged={refresh}
         />
+      )}
+      {requestInto && (
+        <RequestDialog folder={requestInto} onClose={() => setRequestInto(null)} />
       )}
       <PreviewDialog
         file={previewFile}

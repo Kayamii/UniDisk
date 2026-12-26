@@ -11,6 +11,7 @@
 <svg width="0" height="0" aria-hidden="true" focusable="false"><defs>
 <g id="i-dir" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g>
 <g id="i-file" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></g>
+<g id="i-up" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></g>
 <g id="i-down" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></g>
 </defs></svg>
 <header><svg viewBox="8 3.6 48 48" aria-hidden="true"><defs><mask id="ud-b" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="#fff"/><ellipse cx="32" cy="21" rx="18.25" ry="7" stroke="#000" stroke-width="3"/><ellipse cx="32" cy="12.5" rx="18.25" ry="7" stroke="#000" stroke-width="3"/></mask><mask id="ud-l" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="#fff"/><ellipse cx="32" cy="12.5" rx="18.25" ry="7" stroke="#000" stroke-width="3"/></mask></defs><path d="M17.5 20V39a14.5 7 0 0 0 29 0V20" fill="none" stroke="currentColor" stroke-width="7.5" stroke-linecap="round" mask="url(#ud-b)"/><ellipse cx="32" cy="21" rx="18.25" ry="7" fill="#0891b2" mask="url(#ud-l)"/><ellipse cx="32" cy="12.5" rx="18.25" ry="7" fill="#22d3ee"/></svg>UniDisk</header>
@@ -28,6 +29,28 @@
 {{end}}</ul>{{else}}<p class="empty">This folder is empty.</p>{{end}}
 {{if or .Previous .Next}}<nav class="pages" aria-label="Pages"><span>{{if .Previous}}<a href="{{.Previous}}">Previous page</a>{{end}}</span><span>{{if .Next}}<a href="{{.Next}}">Next page</a>{{end}}</span></nav>{{end}}
 </main>
+{{else if eq .Kind "upload"}}
+<main class="send"><div class="card">
+<h1>{{.Name}}</h1>
+{{if .Text}}<p class="message">{{.Text}}</p>{{end}}
+<noscript><p class="bad">Sending files needs JavaScript, which is off in this browser.</p></noscript>
+<div id="upload" data-action="{{.Action}}" data-max="{{.Upload.MaxBytes}}" data-ext="{{.Upload.Ext}}" hidden>
+<form id="form">
+<div id="drop"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-up"/></svg>
+<button id="picker" class="btn second" type="button" aria-describedby="limits">Choose files</button>
+<span class="drag">or drop them here</span>
+<input id="input" type="file" multiple hidden{{if .Upload.Ext}} accept="{{.Upload.Ext}}"{{end}}></div>
+<p id="limits">{{.Upload.Limits}}</p>
+<p id="resume" hidden>You have an unfinished file here. Choose it again to go on where it stopped.</p>
+<ul id="files" aria-label="Files to send" hidden></ul>
+<div class="who"><div><label for="sender">Your name <span>(optional)</span></label><input id="sender" maxlength="100" autocomplete="name"></div>
+<div><label for="email">Email <span>(optional)</span></label><input id="email" type="email" maxlength="200" autocomplete="email"></div></div>
+<button id="send" class="btn" hidden>Send</button>
+<p id="status" role="status" tabindex="-1"></p>
+</form></div>
+{{if .Until}}<p class="until">Open until {{.Until}}</p>{{end}}
+</div></main>
+<script>{{.Upload.JS}}</script>
 {{else}}
 <main><div class="card">
 <h1>{{.Name}}</h1>

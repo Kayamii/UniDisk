@@ -131,13 +131,13 @@ const refusedMax = store.MaxUploadChunkMB << 20
 // there's no place, it answers and returns false. It reads the body before that,
 // as in refuseUpload, but no more than refusedMax: a browser sends larger files
 // in parts.
-func (s *Server) uploadSlot(w http.ResponseWriter, r *http.Request, body io.Reader) (release func(), ok bool) {
+func (s *Server) uploadSlot(w http.ResponseWriter, r *http.Request, user int64, body io.Reader) (release func(), ok bool) {
 	set, err := s.store.GetSettings(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not load settings")
 		return nil, false
 	}
-	release, err = s.transfers.acquire(r.Context(), userID(r), set.MaxUploadsPerUser, set.MaxUploads)
+	release, err = s.transfers.acquire(r.Context(), user, set.MaxUploadsPerUser, set.MaxUploads)
 	if r.Context().Err() != nil {
 		if release != nil {
 			release()

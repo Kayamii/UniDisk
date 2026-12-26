@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router";
-import { Files, HardDrive, Plug, Users, Shield, KeyRound, KeySquare, Moon, Sun, LogOut, Menu, Share2, Clock, Star, Trash2, ArrowUpDown, Link2 } from "lucide-react";
+import { Files, HardDrive, Plug, Users, Shield, KeyRound, KeySquare, Moon, Sun, LogOut, Menu, Share2, Clock, Star, Trash2, ArrowUpDown, Link2, Inbox } from "lucide-react";
 import { cn, releaseNotes } from "@/lib/utils";
 import { seesLinks, seesPool, useAuth } from "@/lib/auth";
 import { api, type Privilege } from "@/lib/api";
+import { useWaitingFiles } from "@/lib/requests";
 import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/Logo";
 import { DemoBanner } from "@/components/DemoBanner";
@@ -17,6 +18,7 @@ const nav: { to: string; label: string; icon: typeof Files; end: boolean; priv: 
   { to: "/favorites", label: "Favorites", icon: Star, end: false, priv: "files.view" },
   { to: "/shared", label: "Shared", icon: Share2, end: false, priv: "files.view" },
   { to: "/links", label: "Public links", icon: Link2, end: false, priv: "links" },
+  { to: "/requests", label: "Upload requests", icon: Inbox, end: false, priv: "files.upload" },
   { to: "/transfers", label: "Transfers", icon: ArrowUpDown, end: false, priv: "files.view" },
   { to: "/trash", label: "Recycle bin", icon: Trash2, end: false, priv: "files.delete" },
   { to: "/pool", label: "Storage Pool", icon: HardDrive, end: false, priv: "files.view" },
@@ -86,8 +88,8 @@ function Brand() {
  * SidebarBody is the navigation and the account footer, shared by the
  * desktop sidebar and the phone drawer.
  */
-function SidebarBody({ light, toggle, version, onNavigate }: {
-  light: boolean; toggle: () => void; version: string; onNavigate?: () => void;
+function SidebarBody({ light, toggle, version, waiting, onNavigate }: {
+  light: boolean; toggle: () => void; version: string; waiting: number; onNavigate?: () => void;
 }) {
   const { user, logout, can } = useAuth();
   const navigate = useNavigate();
@@ -134,6 +136,12 @@ function SidebarBody({ light, toggle, version, onNavigate }: {
                   )}
                 />
                 {item.label}
+                {item.to === "/requests" && waiting > 0 && (
+                  <span className="ml-auto rounded-full bg-brand/15 px-2 text-xs leading-5 tabular-nums text-brand" title={`${waiting} to review`}>
+                    {waiting > 99 ? "99+" : waiting}
+                    <span className="sr-only"> to review</span>
+                  </span>
+                )}
               </>
             )}
           </NavLink>
@@ -204,6 +212,7 @@ function Version({ version }: { version: string }) {
 export function AppLayout({ children }: { children: ReactNode }) {
   const { light, toggle } = useTheme();
   const { pathname } = useLocation();
+  const waiting = useWaitingFiles(useAuth().can("files.upload"), pathname);
   const [menuOpen, setMenuOpen] = useState(false);
   const [version, setVersion] = useState("");
   useEffect(() => {
@@ -227,7 +236,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
         <div className="flex h-14 items-center border-b px-5">
           <Brand />
         </div>
-        <SidebarBody light={light} toggle={toggle} version={version} />
+        <SidebarBody light={light} toggle={toggle} version={version} waiting={waiting} />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -235,8 +244,9 @@ export function AppLayout({ children }: { children: ReactNode }) {
         <header className="flex h-14 shrink-0 items-center gap-2 border-b px-2 lg:hidden">
           <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
             <SheetTrigger asChild>
-              <Button variant="ghost" size="icon" aria-label="Open menu">
+              <Button variant="ghost" size="icon" className="relative" aria-label={waiting > 0 ? `Open menu, ${waiting} to review` : "Open menu"}>
                 <Menu className="h-5 w-5" />
+                {waiting > 0 && <span aria-hidden className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-brand" />}
               </Button>
             </SheetTrigger>
             <SheetContent aria-describedby={undefined}>
@@ -244,7 +254,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
               <div className="flex h-14 shrink-0 items-center border-b px-5">
                 <Brand />
               </div>
-              <SidebarBody light={light} toggle={toggle} version={version} onNavigate={() => setMenuOpen(false)} />
+              <SidebarBody light={light} toggle={toggle} version={version} waiting={waiting} onNavigate={() => setMenuOpen(false)} />
             </SheetContent>
           </Sheet>
           <Brand />

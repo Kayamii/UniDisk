@@ -14,8 +14,8 @@ import type {
 } from "../api";
 import type { DemoShare } from "./access";
 import {
-  seedAccounts, seedApiKeys, seedFiles, seedFavorites, seedPresigned, seedRecent, seedRoles,
-  seedScans, seedSettings, seedShares, seedTrash, seedUsers, seedVersions, type DemoLink, type DemoRecent, type DemoTrash, type DemoVersion, type SeedFile,
+  seedAccounts, seedApiKeys, seedFiles, seedFavorites, seedPresigned, seedRecent, seedRequests, seedRoles,
+  seedScans, seedSettings, seedShares, seedTrash, seedUsers, seedVersions, type DemoLink, type DemoRecent, type DemoRequest, type DemoTrash, type DemoVersion, type SeedFile,
 } from "./seed";
 
 // v3: adds owners and sharing. Bumping the key gives returning visitors the
@@ -34,6 +34,7 @@ export interface DemoState {
   favorites: { user_id: number; file_id: number }[];
   apiKeys: APIKey[];
   presigned: DemoLink[];
+  requests: DemoRequest[];
   scans: Scan[];
   settings: Settings;
   /** Highest id handed out so far; new rows take nextId++. */
@@ -55,6 +56,7 @@ function freshState(): DemoState {
     favorites: seedFavorites(),
     apiKeys: seedApiKeys(),
     presigned: seedPresigned(),
+    requests: seedRequests(),
     scans: seedScans(),
     settings: seedSettings(),
     nextId: 1000,

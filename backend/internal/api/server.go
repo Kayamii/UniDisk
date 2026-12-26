@@ -201,6 +201,24 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	handle("GET /s/{token}/f/{id}", s.handlePublicItem)
 	handle("GET /s/{token}/zip", s.handlePublicZip)
 
+	// Upload requests: outsiders send files into a folder. Managing them is for
+	// sessions only (request_handlers.go).
+	handle("GET /api/upload-requests", s.requireSessionPrivilege(store.PrivFilesUpload, s.handleListRequests))
+	handle("POST /api/upload-requests", s.requireSessionPrivilege(store.PrivFilesUpload, s.handleCreateRequest))
+	handle("GET /api/upload-requests/waiting", s.requireSessionPrivilege(store.PrivFilesUpload, s.handleRequestsWaiting))
+	handle("PUT /api/upload-requests/{id}", s.requireSessionPrivilege(store.PrivFilesUpload, s.handleChangeRequest))
+	handle("DELETE /api/upload-requests/{id}", s.requireSessionPrivilege(store.PrivFilesUpload, s.handleCloseRequest))
+	handle("GET /api/upload-requests/{id}/files", s.requireSessionPrivilege(store.PrivFilesUpload, s.handleReceivedFiles))
+	handle("GET /api/upload-requests/{id}/files/{file}/download", s.requireSessionPrivilege(store.PrivFilesDownload, s.handleDownloadReceived))
+	handle("POST /api/upload-requests/{id}/review", s.requireSessionPrivilege(store.PrivFilesUpload, s.handleReview))
+	// Their public side (public_uploads.go): unauthenticated, like /s/.
+	handle("GET /u/{token}", s.handleUploadPage)
+	handle("POST /u/{token}", s.handleRequestPassword)
+	handle("POST /u/{token}/uploads", s.handleStartSending)
+	handle("GET /u/{token}/uploads/{id}", s.handleGetSending)
+	handle("PUT /u/{token}/uploads/{id}", s.handleSendPart)
+	handle("DELETE /u/{token}/uploads/{id}", s.handleCancelSending)
+
 	// SPA fallback for the built frontend (production single-container mode).
 	if spa != nil {
 		mux.Handle("/", spa)

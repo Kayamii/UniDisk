@@ -433,6 +433,27 @@ func TestSpooledUpload(t *testing.T) {
 	if n := left(); n != 0 {
 		t.Errorf("%d files left in the spool", n)
 	}
+	// Upload requests get half of it, and lose what nobody sends to in an hour.
+	q, err := st.CreateUploadRequest(ctx, &store.UploadRequest{Token: "t", CreatedBy: c.UserID, Title: "x", MaxFiles: 5, MaxFileBytes: 1 << 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := func(n int64) store.UploadSession { s := mb(n); s.RequestID = &q.ID; return s }
+	big, more := asked(16), asked(6)
+	if err := svc.StartUpload(ctx, &big); !errors.Is(err, ErrNoSessions) {
+		t.Errorf("more than half for a request: %v", err)
+	}
+	first := start(t, svc, c, asked(10))
+	if err := svc.StartUpload(ctx, &more); !errors.Is(err, ErrNoSessions) {
+		t.Errorf("more than half for all requests: %v", err)
+	}
+	if wait := first.ExpiresAt.Sub(first.CreatedAt); wait != time.Hour {
+		t.Errorf("kept for %v without a part", wait)
+	}
+	svc.cleanUploads(ctx, time.Now().Add(61*time.Minute))
+	if n := left(); n != 0 {
+		t.Errorf("%d files left for a request", n)
+	}
 	// Cancelled; and one whose session is gone with its account.
 	u = start(t, svc, c, mb(20))
 	if err := svc.CancelUpload(ctx, c.UserID, u.ID); err != nil || left() != 0 {

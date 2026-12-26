@@ -124,6 +124,9 @@ func (s *Service) StartPurger() *Purger {
 				if err := s.store.ForgetLinks(p.ctx, time.Now()); err != nil {
 					log.Printf("public links: forget old ones: %v", err)
 				}
+				if err := s.store.ForgetUploadRequests(p.ctx, time.Now()); err != nil {
+					log.Printf("upload requests: forget old ones: %v", err)
+				}
 				next.Reset(purgeEvery)
 			}
 		}

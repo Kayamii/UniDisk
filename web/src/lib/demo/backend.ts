@@ -15,6 +15,7 @@ import { changeShares, directory, fileAccess, grant, listRoot, moveFiles, myUsag
   poolContent, requirePool, seesPool, usageByUser, view } from "./access";
 import { advanceScans, isDiscoveredNode, latestScans, nextSync, startScan, stopScan } from "./discovery";
 import { publicLinks } from "./links";
+import { receivedFile, uploadRequests } from "./requests";
 import { favorites, recent, recordUse, setFavorite } from "./personal";
 import { listing, search as searchFiles } from "./search";
 import { DEMO_PASSWORD } from "./credentials";
@@ -273,7 +274,10 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   if (method === "GET" && path === "/api/providers") return send(PROVIDERS);
   if (method === "GET" && path === "/api/accounts") {
     return send(seesPool(currentUser())
-      ? state.accounts.map((a) => ({ ...a, next_sync_at: nextSync(a, state.scans) }))
+      ? state.accounts.map((a) => ({
+        ...a, next_sync_at: nextSync(a, state.scans),
+        waiting_files: state.requests.flatMap((q) => q.files).filter((f) => f.waiting && f.account_id === a.id).length || undefined,
+      }))
       : state.accounts.map(({ id, provider }) => ({ id, provider })));
   }
 
@@ -315,6 +319,7 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     // Uploads stay listed, on no account.
     state.files = state.files.filter((f) => !(isDiscoveredNode(f) && f.account_id === id))
       .map((f) => (f.account_id === id ? { ...f, account_id: undefined } : f));
+    for (const q of state.requests) q.files = q.files.filter((f) => !(f.waiting && f.account_id === id));
     state.versions = state.versions.filter((v) => v.account_id !== id);
     state.scans = state.scans.filter((s) => s.account_id !== id);
     persist();
@@ -590,6 +595,10 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     return send(publicLinks(currentUser(), method, path, params, (b ?? {}) as Record<string, unknown>));
   }
 
+  if (path === "/api/upload-requests" || path.startsWith("/api/upload-requests/")) {
+    return send(uploadRequests(currentUser(), method, path, (b ?? {}) as Record<string, unknown>));
+  }
+
   throw new ApiError(404, `demo backend has no route for ${method} ${path}`);
 }
 
@@ -758,6 +767,11 @@ export async function demoZip(id: number): Promise<Blob> {
       `These items have no content that can be downloaded, like documents that only exist in Google Drive:\r\n\r\n${skipped.join("\r\n")}\r\n`) });
   }
   return makeZip(entries);
+}
+
+export async function demoReceivedBlob(requestId: number, id: number) {
+  requirePrivilege(currentUser(), "files.download");
+  return contentOf(receivedFile(currentUser(), requestId, id));
 }
 
 export async function demoVersionBlob(id: number, version: number) {

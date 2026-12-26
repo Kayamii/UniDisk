@@ -138,6 +138,9 @@ func (s *Server) handleStartUpload(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) loadUpload(w http.ResponseWriter, r *http.Request) (*store.UploadSession, bool, bool) {
 	u, busy, err := s.pool.UploadSession(r.Context(), userID(r), r.PathValue("id"))
+	if err == nil && u.RequestID != nil { // a visitor's; public_uploads.go
+		err = store.ErrNotFound
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "this upload doesn't exist or has expired")
 		return nil, false, false
@@ -175,11 +178,38 @@ func parseContentRange(h string) (first, last, size int64, ok bool) {
 	return first, last, size, errors.Join(err[:]...) == nil && first <= last && last < size && size < math.MaxInt64
 }
 
-// handleSendChunk stores the next chunk (Content-Range says which, body = its
+// uploadScope is whose upload a chunk is for: a user's, or that of a visitor
+// for an upload request. All but the plain values answer if they return false.
+type uploadScope struct {
+	by      store.Caller // whose file it becomes
+	places  int64        // among whose uploads at a time it counts
+	note    bool         // list the file as recently used
+	load    func() (u *store.UploadSession, busy, ok bool)
+	allowed func(u *store.UploadSession) bool
+	// answer sends the upload. problem, if any, is about this chunk.
+	answer func(status int, u *store.UploadSession, busy bool, problem string)
+}
+
+func (s *Server) handleSendChunk(w http.ResponseWriter, r *http.Request) {
+	s.sendChunk(w, r, uploadScope{by: s.caller(r), places: userID(r), note: !isAPIKeyRequest(r),
+		load: func() (*store.UploadSession, bool, bool) { return s.loadUpload(w, r) },
+		allowed: func(u *store.UploadSession) bool {
+			return u.ReplaceID != nil || s.checkParent(w, r, u.ParentID)
+		},
+		answer: func(status int, u *store.UploadSession, busy bool, problem string) {
+			view := s.viewUpload(r, u, busy)
+			if problem != "" {
+				view.Error = problem
+			}
+			writeJSON(w, status, view)
+		}})
+}
+
+// sendChunk stores the next chunk (Content-Range says which, body = its
 // bytes, Upload-Checksum: sha256=<hex> optional). It answers with the upload:
 // 200, or 202 if storing it takes longer, or 409 if it isn't the next one.
-func (s *Server) handleSendChunk(w http.ResponseWriter, r *http.Request) {
-	u, busy, ok := s.loadUpload(w, r)
+func (s *Server) sendChunk(w http.ResponseWriter, r *http.Request, in uploadScope) {
+	u, busy, ok := in.load()
 	if !ok {
 		return
 	}
@@ -195,18 +225,18 @@ func (s *Server) handleSendChunk(w http.ResponseWriter, r *http.Request) {
 		return
 	case u.Status != store.UploadActive || first != u.Offset:
 		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, u.ChunkSize)) // as in refuseUpload
-		s.answerChunk(w, r, store.ErrUploadOver)
+		answerChunk(r, in, store.ErrUploadOver)
 		return
 	case busy:
 		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, u.ChunkSize))
-		s.answerChunk(w, r, pool.ErrUploadBusy)
+		answerChunk(r, in, pool.ErrUploadBusy)
 		return
 	}
 	// Before waiting for a place, so that a connection that broke off gives
 	// back its own.
 	body, done := s.receiving.receive(w, r, u.ID)
 	defer done()
-	release, ok := s.uploadSlot(w, r, body)
+	release, ok := s.uploadSlot(w, r, in.places, body)
 	if !ok {
 		return
 	}
@@ -233,50 +263,52 @@ func (s *Server) handleSendChunk(w http.ResponseWriter, r *http.Request) {
 	}
 	// Still allowed? The upload may have started a while ago. Not asked before
 	// the body was read, as a browser would only see a broken connection.
-	if u.ReplaceID == nil && !s.checkParent(w, r, u.ParentID) {
+	if !in.allowed(u) {
 		return
 	}
 	passedOn = true
-	err = s.pool.SendChunk(r.Context(), s.caller(r), u.ID, first, chunk.Bytes(), !isAPIKeyRequest(r), release)
-	s.answerChunk(w, r, err)
+	err = s.pool.SendChunk(r.Context(), in.by, u.ID, first, chunk.Bytes(), in.note, release)
+	answerChunk(r, in, err)
 }
 
-func (s *Server) answerChunk(w http.ResponseWriter, r *http.Request, err error) {
+func answerChunk(r *http.Request, in uploadScope, err error) {
 	if r.Context().Err() != nil {
 		return // the client has left
 	}
-	u, busy, ok := s.loadUpload(w, r)
+	u, busy, ok := in.load()
 	if !ok {
 		return
 	}
-	view := s.viewUpload(r, u, busy)
 	switch {
 	case u.Status == store.UploadCompleted, err == nil:
-		writeJSON(w, http.StatusOK, view) // also if this chunk was sent once more
+		in.answer(http.StatusOK, u, busy, "") // also if this chunk was sent once more
 	case u.Status == store.UploadFailed:
 		status := http.StatusConflict // it had failed before
 		if !errors.Is(err, store.ErrUploadOver) {
 			status = uploadStatus(err)
 		}
-		writeJSON(w, status, view)
+		in.answer(status, u, busy, "")
 	case errors.Is(err, pool.ErrUploadBusy) && busy:
-		writeJSON(w, http.StatusAccepted, view)
+		in.answer(http.StatusAccepted, u, busy, "")
 	case errors.Is(err, pool.ErrUploadBusy): // it's done just now
-		writeJSON(w, http.StatusOK, view)
+		in.answer(http.StatusOK, u, busy, "")
 	case errors.Is(err, pool.ErrUploadChunk):
-		view.Error = pool.ErrUploadChunk.Error()
-		writeJSON(w, http.StatusBadRequest, view)
+		in.answer(http.StatusBadRequest, u, busy, pool.ErrUploadChunk.Error())
 	case errors.Is(err, pool.ErrUploadOffset), errors.Is(err, store.ErrUploadOver):
-		view.Error = pool.ErrUploadOffset.Error()
-		writeJSON(w, http.StatusConflict, view)
+		in.answer(http.StatusConflict, u, busy, pool.ErrUploadOffset.Error())
 	default:
-		view.Error = pool.UploadProblem(err)
-		writeJSON(w, http.StatusBadGateway, view)
+		in.answer(http.StatusBadGateway, u, busy, pool.UploadProblem(err))
 	}
 }
 
 func (s *Server) handleCancelUpload(w http.ResponseWriter, r *http.Request) {
-	switch err := s.pool.CancelUpload(r.Context(), userID(r), r.PathValue("id")); {
+	if u, _, ok := s.loadUpload(w, r); ok {
+		s.cancelUpload(w, r, u)
+	}
+}
+
+func (s *Server) cancelUpload(w http.ResponseWriter, r *http.Request, u *store.UploadSession) {
+	switch err := s.pool.CancelUpload(r.Context(), u.UserID, u.ID); {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "this upload doesn't exist or has expired")
 	case errors.Is(err, store.ErrUploadOver):

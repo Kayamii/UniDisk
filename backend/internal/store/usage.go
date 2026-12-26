@@ -38,6 +38,9 @@ type Usage struct {
 	// Versions is the older versions of the user's files, including those in
 	// the recycle bin; the rest leaves them out.
 	Versions Totals `json:"versions"`
+	// Waiting is what was sent for the user's upload requests and wasn't
+	// reviewed yet; the rest leaves it out.
+	Waiting Totals `json:"waiting"`
 }
 
 // ownTreeCTE lists everything in a user's own trees as mine(id). Every item
@@ -71,6 +74,11 @@ func (s *Store) UserUsage(ctx context.Context, c Caller) (*Usage, error) {
 		 WHERE file_id IN (SELECT id FROM mine UNION ALL
 			SELECT f.id FROM trash t JOIN files f ON f.trash_id = t.file_id WHERE t.owner_id = ?)`,
 		c.UserID, c.UserID).Scan(&u.Versions.Files, &u.Versions.Bytes); err != nil {
+		return nil, err
+	}
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*), COALESCE(SUM(r.size_bytes), 0) FROM received_files r JOIN upload_requests q ON q.id = r.request_id
+		 WHERE q.created_by = ? AND r.status = 'waiting'`, c.UserID).Scan(&u.Waiting.Files, &u.Waiting.Bytes); err != nil {
 		return nil, err
 	}
 	err := s.db.QueryRowContext(ctx, ownTreeCTE+`

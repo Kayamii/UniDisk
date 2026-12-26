@@ -1,5 +1,5 @@
-:root{color-scheme:light dark;--bg:#fafafa;--card:#fff;--fg:#09090b;--dim:#63636b;--line:#e4e4e7;--hover:#f4f4f5;--btn:#18181b;--on:#fafafa;--brand:#0e7490;--bad:#b91c1c}
-@media (prefers-color-scheme:dark){:root{--bg:#09090b;--card:#0f0f11;--fg:#fafafa;--dim:#a1a1aa;--line:#27272a;--hover:#18181b;--btn:#fafafa;--on:#18181b;--brand:#22d3ee;--bad:#f87171}}
+:root{color-scheme:light dark;--bg:#fafafa;--card:#fff;--fg:#09090b;--dim:#63636b;--line:#e4e4e7;--hover:#f4f4f5;--btn:#18181b;--on:#fafafa;--brand:#0e7490;--bad:#b91c1c;--good:#15803d}
+@media (prefers-color-scheme:dark){:root{--bg:#09090b;--card:#0f0f11;--fg:#fafafa;--dim:#a1a1aa;--line:#27272a;--hover:#18181b;--btn:#fafafa;--on:#18181b;--brand:#22d3ee;--bad:#f87171;--good:#4ade80}}
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;background:var(--bg);color:var(--fg);font:15px/1.5 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif;display:flex;flex-direction:column}
 main{width:100%;max-width:26rem;margin:auto;padding:1.5rem 1rem}
@@ -33,3 +33,24 @@ li .size{flex:none;font-size:.875rem;color:var(--dim);font-variant-numeric:tabul
 .empty{padding:3rem 1rem;text-align:center;border:1px dashed var(--line);border-radius:.75rem}
 .pages{display:flex;justify-content:space-between;margin-top:1rem}
 .pages a{color:inherit}
+[hidden]{display:none!important}
+main.send{max-width:36rem}
+.message{white-space:pre-line;overflow-wrap:anywhere}
+#drop{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:.75rem;padding:1.75rem 1rem;border:1px dashed var(--dim);border-radius:.625rem;color:var(--dim)}
+#drop.over{border-color:var(--brand);background:var(--hover)}
+.second{background:transparent;color:var(--fg);border:1px solid var(--line)}
+form .second{width:auto;margin:0}
+#limits,#resume,.until{font-size:.875rem}
+#files{margin-top:1rem}
+#files li{color:var(--fg);display:flex;flex-wrap:wrap;align-items:center;gap:.25rem .75rem;padding:.625rem .5rem .625rem 1rem}
+#files li>*{display:block;min-height:0;padding:0}
+#files .name{flex:1 1 10rem}
+#files progress{flex:1 0 100%;height:.375rem;margin-right:.5rem;accent-color:var(--brand)}
+#files button{font:inherit;font-size:.875rem;color:var(--dim);background:none;border:0;border-radius:.375rem;padding:.375rem .5rem;cursor:pointer}
+#files button:hover{color:var(--fg);background:var(--hover)}
+#files .bad .size,#files .failed .size{color:var(--bad)}
+#files .done .size,.good{color:var(--good)}
+#files .done .size{padding-right:.5rem}
+.who{display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:.75rem;margin-top:1.25rem}
+.who label span{font-weight:400;color:var(--dim)}
+@media (hover:none){.drag{display:none}}

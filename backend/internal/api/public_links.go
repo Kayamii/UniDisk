@@ -69,6 +69,7 @@ type linkPage struct {
 	Path           []linkItem // the folders above
 	Items          []linkItem
 	Previous, Next string
+	Upload         *uploadPage // public_uploads.go
 	CSS            template.CSS
 }
 
@@ -85,6 +86,9 @@ func sendPage(w http.ResponseWriter, status int, p linkPage) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Content-Security-Policy", publicCSP)
+	if p.Upload != nil {
+		h.Set("Content-Security-Policy", uploadCSP)
+	}
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer") // the address is a secret
 	h.Set("Cache-Control", "private, no-store")
@@ -114,12 +118,14 @@ func linkUsedUp(w http.ResponseWriter, r *http.Request) {
 }
 
 // linkPath is where a link's pages are. The public URL may have a path.
-func (s *Server) linkPath(r *http.Request, token string) string {
+func (s *Server) linkPath(r *http.Request, token string) string { return s.publicPath(r, "/s/"+token) }
+
+func (s *Server) publicPath(r *http.Request, at string) string {
 	path := ""
 	if u, err := url.Parse(s.baseURL(r)); err == nil {
 		path = strings.TrimRight(u.Path, "/")
 	}
-	return path + "/s/" + token
+	return path + at
 }
 
 // findLink resolves a link that works, whatever its password and limit.
@@ -159,25 +165,27 @@ func (s *Server) openLink(w http.ResponseWriter, r *http.Request) (*store.Presig
 	if !ok {
 		return nil, nil, false
 	}
-	if link.HasPassword && !s.unlocked(r, link) {
+	if link.HasPassword && !s.unlocked(r, link.ID, link.PasswordHash) {
 		if !strings.Contains(r.Header.Get("Accept"), "text/html") {
 			writeError(w, http.StatusUnauthorized, "this link has a password: send it as the form field password in a POST to the link, and keep the cookie")
 			return nil, nil, false
 		}
-		s.askPassword(w, r, http.StatusUnauthorized, "")
+		askPassword(w, http.StatusUnauthorized, s.linkPath(r, link.Token), "")
 		return nil, nil, false
 	}
 	return link, file, true
 }
 
-func (s *Server) unlocked(r *http.Request, link *store.PresignedURL) bool {
+// unlocked reports whether a visitor gave the password of a link or an upload
+// request. The hash tells them apart: no two are the same.
+func (s *Server) unlocked(r *http.Request, id int64, hash string) bool {
 	c, err := r.Cookie(linkCookie)
-	return err == nil && s.tokens.CheckLink(c.Value, link.ID, link.PasswordHash)
+	return err == nil && s.tokens.CheckLink(c.Value, id, hash)
 }
 
-func (s *Server) askPassword(w http.ResponseWriter, r *http.Request, status int, problem string) {
+func askPassword(w http.ResponseWriter, status int, action, problem string) {
 	p := linkPage{Kind: "password", Title: "Password needed", Name: "This link has a password",
-		Text: "Whoever sent you the link can tell you.", Action: s.linkPath(r, r.PathValue("token"))}
+		Text: "Whoever sent you the link can tell you.", Action: action}
 	if problem != "" {
 		p.Title, p.Text, p.Problem = "Wrong password", problem, true
 	}
@@ -187,36 +195,39 @@ func (s *Server) askPassword(w http.ResponseWriter, r *http.Request, status int,
 // handleLinkPassword checks the password of a link, and remembers for a while
 // that this visitor knew it.
 func (s *Server) handleLinkPassword(w http.ResponseWriter, r *http.Request) {
-	link, _, ok := s.findLink(w, r)
-	if !ok {
-		return
+	if link, _, ok := s.findLink(w, r); ok {
+		s.checkPassword(w, r, "link:", link.ID, link.PasswordHash, s.linkPath(r, link.Token))
 	}
-	path := s.linkPath(r, link.Token)
-	if link.HasPassword {
+}
+
+// checkPassword is handleLinkPassword for what's at path. kind and id tell what
+// guesses are counted for.
+func (s *Server) checkPassword(w http.ResponseWriter, r *http.Request, kind string, id int64, hash, path string) {
+	if hash != "" {
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		if err := r.ParseForm(); err != nil {
 			linkProblem(w, r, http.StatusBadRequest, "That didn't work", "open the link again.")
 			return
 		}
-		client, id := s.clientKey(r), strconv.FormatInt(link.ID, 10)
-		mine, from, all := "link:"+client+"|"+id, "client:"+client, "link:"+id
+		client, all := s.clientKey(r), kind+strconv.FormatInt(id, 10)
+		mine, from := all+"|"+client, "client:"+client
 		if ok, wait := s.limiter.admit(map[string]int{mine: maxFailsPerKey, from: maxFailsPerIP, all: maxFailsPerLink}); !ok {
 			minutes := int((wait + time.Minute - 1) / time.Minute)
 			w.Header().Set(retryAfterHeader, strconv.Itoa(int((wait+time.Second-1)/time.Second)))
 			linkProblem(w, r, http.StatusTooManyRequests, "Too many wrong passwords", fmt.Sprintf("try again in %d minute%s.", minutes, plural(minutes)))
 			return
 		}
-		if bcrypt.CompareHashAndPassword([]byte(link.PasswordHash), []byte(r.PostForm.Get("password"))) != nil {
+		if bcrypt.CompareHashAndPassword([]byte(hash), []byte(r.PostForm.Get("password"))) != nil {
 			if !strings.Contains(r.Header.Get("Accept"), "text/html") {
 				writeError(w, http.StatusUnauthorized, "wrong password")
 				return
 			}
-			s.askPassword(w, r, http.StatusUnauthorized, "That’s not the password. Try again.")
+			askPassword(w, http.StatusUnauthorized, path, "That’s not the password. Try again.")
 			return
 		}
 		s.limiter.succeeded(mine, from)
 		s.limiter.succeeded(mine, all)
-		s.setLinkCookie(w, r, link, linkCookie, link.PasswordHash, linkUnlocked)
+		s.setLinkCookie(w, r, path, linkCookie, id, hash, linkUnlocked)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, path, http.StatusSeeOther)
@@ -261,7 +272,7 @@ func (s *Server) handlePublicLink(w http.ResponseWriter, r *http.Request) {
 		}
 		s.noteOpened(r, link, file)
 		sendPage(w, http.StatusOK, linkPage{Kind: "file", Name: file.Name, Text: formatBytes(file.SizeBytes),
-			Until: linkUntil(link), Download: s.linkPath(r, link.Token) + "?download=1"})
+			Until: untilText(link.ExpiresAt), Download: s.linkPath(r, link.Token) + "?download=1"})
 		return
 	}
 	s.linkedFile(w, r, link, file)
@@ -304,11 +315,11 @@ func (s *Server) linkedItem(w http.ResponseWriter, r *http.Request, top *store.F
 	return path, true
 }
 
-func linkUntil(link *store.PresignedURL) string {
-	if link.ExpiresAt == nil {
+func untilText(at *time.Time) string {
+	if at == nil {
 		return ""
 	}
-	return link.ExpiresAt.UTC().Format("2 January 2006, 15:04") + " UTC"
+	return at.UTC().Format("2 January 2006, 15:04") + " UTC"
 }
 
 // formatBytes is as in the app.
@@ -346,7 +357,7 @@ func (s *Server) linkedFolder(w http.ResponseWriter, r *http.Request, link *stor
 		}
 		return base + "/f/" + strconv.FormatInt(f.ID, 10)
 	}
-	p := linkPage{Kind: "folder", Name: folder.Name, Until: linkUntil(link),
+	p := linkPage{Kind: "folder", Name: folder.Name, Until: untilText(link.ExpiresAt),
 		Download: base + "/zip?folder=" + strconv.FormatInt(folder.ID, 10)}
 	for _, f := range path[:len(path)-1] {
 		p.Path = append(p.Path, linkItem{Name: f.Name, Href: href(f)})
@@ -402,7 +413,7 @@ func (s *Server) linkedFile(w http.ResponseWriter, r *http.Request, link *store.
 			return false
 		}
 		if link.MaxDownloads != nil {
-			s.setLinkCookie(w, r, link, resume, resume, resumeWithin)
+			s.setLinkCookie(w, r, s.linkPath(r, link.Token), resume, link.ID, resume, resumeWithin)
 		}
 		return true
 	}, fail)
@@ -410,10 +421,10 @@ func (s *Server) linkedFile(w http.ResponseWriter, r *http.Request, link *store.
 
 // setLinkCookie remembers something about a visitor of a link, which vouches
 // for what (see TokenManager.SignLink).
-func (s *Server) setLinkCookie(w http.ResponseWriter, r *http.Request, link *store.PresignedURL, name, what string, ttl time.Duration) {
+func (s *Server) setLinkCookie(w http.ResponseWriter, r *http.Request, path, name string, id int64, what string, ttl time.Duration) {
 	http.SetCookie(w, &http.Cookie{
-		Name: name, Value: s.tokens.SignLink(link.ID, what, time.Now().Add(ttl)),
-		Path: s.linkPath(r, link.Token), MaxAge: int(ttl / time.Second), HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Name: name, Value: s.tokens.SignLink(id, what, time.Now().Add(ttl)),
+		Path: path, MaxAge: int(ttl / time.Second), HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		// By how they came here, not by the public URL: a browser would drop it.
 		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
 	})

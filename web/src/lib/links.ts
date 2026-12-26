@@ -57,7 +57,7 @@ export function useCopyLink() {
   const [copied, setCopied] = useState<number | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
-  async function copy(l: PresignedURL) {
+  async function copy(l: { id: number; url: string }) {
     try {
       await navigator.clipboard.writeText(l.url);
     } catch {

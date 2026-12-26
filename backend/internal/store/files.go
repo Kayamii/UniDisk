@@ -34,6 +34,17 @@ func (s *Store) CreateUploaded(ctx context.Context, f *File, uploadID string) (*
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	created, err := s.createFile(ctx, tx, f)
+	if err != nil {
+		return nil, err
+	}
+	if err := completeUpload(ctx, tx, uploadID, &created.ID, false); err != nil {
+		return nil, err
+	}
+	return created, tx.Commit()
+}
+
+func (s *Store) createFile(ctx context.Context, tx *sql.Tx, f *File) (*File, error) {
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO files
 			(user_id, parent_id, name, is_dir, size_bytes, mime_type, account_id, remote_id, sha256)
@@ -62,14 +73,7 @@ func (s *Store) CreateUploaded(ctx context.Context, f *File, uploadID string) (*
 	}
 	// Read before the commit: right after it, someone may delete the folder, and
 	// a file that seems not to be recorded loses its bytes (see pool.Upload).
-	created, err := s.scanFile(tx.QueryRowContext(ctx, `SELECT `+fileCols+` FROM files WHERE id = ?`, id))
-	if err != nil {
-		return nil, err
-	}
-	if err := completeUpload(ctx, tx, uploadID, id, false); err != nil {
-		return nil, err
-	}
-	return created, tx.Commit()
+	return s.scanFile(tx.QueryRowContext(ctx, `SELECT `+fileCols+` FROM files WHERE id = ?`, id))
 }
 
 // FileByID fetches one node from the shared pool, unless it's in the recycle

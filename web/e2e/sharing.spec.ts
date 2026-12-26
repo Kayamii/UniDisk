@@ -96,7 +96,7 @@ test("sharing a folder: add someone, let them edit, stop", async ({ page }) => {
   await page.getByRole("link", { name: "Shared" }).click();
   await expect(page.getByRole("row").filter({ hasText: "Documents" })).toContainText("you can edit");
   await menu(page, "Documents").click(); // the shared folder itself isn't theirs
-  await expect(page.getByRole("menuitem")).toHaveText(["Download as ZIP", "Public link", "Add to favorites"]);
+  await expect(page.getByRole("menuitem")).toHaveText(["Download as ZIP", "Public link", "Request files", "Add to favorites"]);
   await page.keyboard.press("Escape");
   await item(page, "Documents").click();
   await expect(page.getByText("You can add things here")).toBeVisible();
