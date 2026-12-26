@@ -10,31 +10,41 @@ for recent files and favorites. Upgrading straight from an older version works
 the same way, but read its sections below too.
 
 **Whoever can rename a file or folder can now also move it**, to any folder they
-can add to. With only *Can edit* on someone's folder, people can rearrange what's
-in it, but not take it away from its owner. What's in a folder belongs to the
-folder's owner and is open to whoever the folder is shared with, so a move can
-change both. The app says so before it happens. Nothing moves at the storage
-provider.
+can add to. What's in a folder belongs to the folder's owner and is open to
+whoever the folder is shared with, so a move can change both. The app says so
+before it happens. Nothing moves at the storage provider.
+
+**This includes people with *Can edit* on someone's folders.** They can't take
+anything away from its owner, but they can move things between that owner's
+folders they can edit, and so change who can open them. Before, only the owner
+and admins could. If that matters, check who has *Can edit* on more than one of
+your folders.
 
 **UniDisk now remembers the last 200 files each person opened, downloaded or
-uploaded**, starting with the upgrade. Only they can see their list, in the app
-and in the API. It is stored in the database, so it's also in your backups.
+uploaded**, starting with the upgrade. Only they can see their list, and what's
+done with an API key isn't in it. It can't be turned off or cleared. It is stored
+in the database, so it's also in your backups.
 
 **API clients:**
 
 - `GET /api/files` answers 400 to a `sort`, `order` or `type` it doesn't know.
   Before, it ignored them. Without them it answers as before.
 - API keys with `files.upload` can now move files too, with
-  `POST /api/files/move`.
+  `POST /api/files/move`. It moves them without asking: send `"dry_run": true`
+  first to see what would change for people.
 - `GET /api/stats` also adds up every file, under `content`. With a million
   files that takes about a second, during which other requests wait. The totals
-  are then kept for up to a minute.
+  are then kept for up to a minute. With `files.all`, the ten largest files are
+  looked up on every request, which is quicker.
 
 ### Rolling back to 1.4.0
 
 1.4.0 refuses to start on the migrated database. Stop UniDisk, restore the copy,
-then start the 1.4.0 image. If there are several `.pre-v7-` copies, because the
-upgrade needed more than one attempt, use the oldest one from this upgrade:
+then start the 1.4.0 image. If you upgraded straight from an older version, this
+is still the copy to restore: start that version's image with it. If there are
+several `.pre-v7-` copies, because the upgrade needed more than one attempt, use
+the oldest one from this upgrade. It replaces the current database, so copy
+`/data` elsewhere first if you may need to look something up in it.
 
 ```bash
 cp /data/unidisk.db.pre-v7-<timestamp>.bak /data/unidisk.db
@@ -49,6 +59,8 @@ Changes made after the upgrade are not in the copy:
   as read-only indexed files. **Whoever the account's folder is shared with can
   see them, even those that were private.**
 - Files deleted since then are listed again, but can't be opened.
+- **Users, API keys and public links you removed since then work again**, and
+  passwords and roles are as they were. Remove them again after rolling back.
 - Box accounts, and possibly OneDrive ones, may have to be reconnected under
   **Providers**, because the copy holds an older sign-in.
 
@@ -107,6 +119,8 @@ Changes made after the upgrade are not in the copy:
   as read-only indexed files. **Whoever the account's folder is shared with can
   see them, even those that were private.**
 - Files deleted since then are listed again, but can't be opened.
+- **Users, API keys and public links you removed since then work again**, and
+  passwords and roles are as they were. Remove them again after rolling back.
 - Box accounts, and possibly OneDrive ones, may have to be reconnected under
   **Providers**, because the copy holds an older sign-in.
 
