@@ -196,14 +196,15 @@ test("the connection breaks off while the last part is stored", async ({ page })
   };
   const handlers = up.handlers();
   const ask = handlers["GET /api/uploads/u1"];
-  let cuts = 3; // the browser tries once more by itself
+  let cut = true;
   handlers["GET /api/uploads/u1"] = (req, res) => {
-    if (--cuts < 0) return ask(req, res);
+    if (!cut) return ask(req, res);
     res.destroy();
   };
   await openApp(page, [], handlers);
   await choose(page);
   await expect(page.getByText("Connection lost, trying again…")).toBeVisible({ timeout: 10_000 });
+  cut = false;
   await expect(page.getByText("Uploaded big.bin")).toBeVisible({ timeout: 20_000 });
   expect(up.chunks).toHaveLength(3);
 });
