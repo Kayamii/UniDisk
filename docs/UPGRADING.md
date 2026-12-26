@@ -1,5 +1,74 @@
 # Upgrading UniDisk
 
+## From 1.5.0 to 1.6.0
+
+1.6.0 changes the database schema. Back up `/data` first (the automatic copy
+doesn't include `unidisk.key`) and make sure there's room for two more copies of
+`unidisk.db`: one stays, the other is only needed during the upgrade. Then
+replace the image and restart: the first start copies the database to
+`/data/unidisk.db.pre-v9-<timestamp>.bak` and migrates it, which takes seconds
+even with a million files. Upgrading straight from an older version works the
+same way, but read its sections below too.
+
+**Deleting a file or folder no longer frees its space right away.** It moves to
+the recycle bin and is deleted for good, also at the storage provider, after 30
+days. If your accounts are nearly full, or something must be gone at once, delete
+it in the **Recycle bin** too. Under **Storage Pool**, choose another number of
+days, or turn the bin off to delete for good as before. That only counts for
+what's deleted from then on.
+
+**Replacing a file keeps what it contained**, up to 10 older versions of each
+file, and each takes up space like a file of its own. You can keep fewer, but at
+least one, under **Storage Pool**. Files get versions only once they're replaced
+in 1.6.0.
+
+**People with *Can edit* on a folder** can now replace the files in it. A public
+link to such a file then serves the new content. They can also open a file's
+older versions, so if something mustn't be seen any more, delete the version in
+**Version history** too. What they delete goes to the bin, from where they or the
+owner can restore it. As long as the bin is on, only the owner and `files.all`
+can delete for good; before, people with *Can edit* could too.
+
+**API clients:**
+
+- `DELETE /api/files/{id}` moves the item to the recycle bin. **A script that
+  deletes files to make room needs `?permanent=true`** to do what it did before.
+  Only the owner or `files.all` can do that while the bin is on; others get 403.
+- API keys with `files.upload` can now replace files too. An upload does so only
+  with `?on_conflict=version`. Without `on_conflict`, a name that's taken in a
+  folder still answers 409, and names can still repeat at the top level.
+
+### Rolling back to 1.5.0
+
+1.5.0 refuses to start on the migrated database. Stop UniDisk, restore the copy,
+then start the 1.5.0 image. If you upgraded straight from an older version, this
+is still the copy to restore: start that version's image with it. If there are
+several `.pre-v9-` copies, because the upgrade needed more than one attempt, use
+the oldest one from this upgrade. It replaces the current database, so copy
+`/data` elsewhere first if you may need to look something up in it.
+
+```bash
+cp /data/unidisk.db.pre-v9-<timestamp>.bak /data/unidisk.db
+rm -f /data/unidisk.db-wal /data/unidisk.db-shm
+```
+
+Changes made after the upgrade are not in the copy:
+
+- Files and folders you deleted since then are listed again, **shared with the
+  same people as before**. Those that were still in the recycle bin can be opened;
+  those already deleted for good can't.
+- Files replaced since then have the content from before the upgrade. If that
+  version was deleted meanwhile, also automatically, they can't be opened.
+- Files uploaded since then, and newer versions of files, are still at the
+  provider, and a scan finds them, but as read-only indexed files. **Whoever the
+  account's folder is shared with can see them, even those that were private.**
+- Files and folders moved since then are back where they were. **Whoever could
+  open them there can open them again.** The same goes for sharing you changed.
+- **Users, API keys and public links you removed since then work again**, and
+  passwords and roles are as they were. Remove them again after rolling back.
+- Box accounts, and possibly OneDrive ones, may have to be reconnected under
+  **Providers**, because the copy holds an older sign-in.
+
 ## From 1.4.0 to 1.5.0
 
 1.5.0 changes the database schema. Back up `/data` first (the automatic copy

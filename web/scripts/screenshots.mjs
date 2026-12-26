@@ -145,6 +145,18 @@ async function main() {
     await page.keyboard.press("Escape");
     await page.waitForTimeout(300);
 
+    // Getting things back: a file's older versions, and the recycle bin
+    await page.getByRole("button", { name: "Actions for quarterly-report.pdf" }).click();
+    await page.getByRole("menuitem", { name: "Version history" }).click();
+    await page.getByRole("list", { name: "Versions" }).waitFor();
+    await shot(page, "version-history");
+    await page.keyboard.press("Escape");
+    await page.getByRole("link", { name: "Recycle bin", exact: true }).click();
+    await page.getByRole("button", { name: "Restore budget-draft.xlsx" }).waitFor();
+    await shot(page, "recycle-bin");
+    await page.getByRole("link", { name: "Files", exact: true }).click();
+    await page.getByRole("button", { name: "Actions for quarterly-report.pdf" }).waitFor();
+
     // 5. Sharing: a file with a public link, a folder, an upload, and the
     // Shared page
     await openShare(page, "quarterly-report.pdf");

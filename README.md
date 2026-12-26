@@ -114,6 +114,15 @@ and their largest files.
 
 ![My storage](docs/screenshots/my-storage.png)
 
+### Mistakes can be undone
+
+Deleted files wait in the recycle bin, and a file you replace keeps what it
+contained as older versions. Both can be restored, with their sharing and links.
+
+| Recycle bin | Version history |
+| --- | --- |
+| ![Recycle bin](docs/screenshots/recycle-bin.png) | ![Version history](docs/screenshots/version-history.png) |
+
 ### In-app preview
 
 Images, PDF, video, audio, and text/code render without downloading first.
