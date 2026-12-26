@@ -148,10 +148,10 @@ type sentView struct {
 
 func answerVisitor(w http.ResponseWriter, status int, u *store.UploadSession, busy bool, problem string) {
 	v := sentView{ID: u.ID, Name: u.Name, SizeBytes: u.SizeBytes, ChunkSize: u.ChunkSize, Offset: u.Offset, Status: u.Status}
-	switch {
-	case u.Status == store.UploadFailed:
+	switch u.Status {
+	case store.UploadFailed:
 		v.Error = "this file couldn't be stored; send it again"
-	case u.Status == store.UploadActive:
+	case store.UploadActive:
 		v.Busy = busy
 		if problem != "" || u.Error != "" {
 			v.Error = "this part wasn't stored; ask for the upload and go on from its offset"
