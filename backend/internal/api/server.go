@@ -120,6 +120,10 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	handle("POST /api/files/upload", s.requirePrivilege(store.PrivFilesUpload, s.handleUpload))
 	handle("POST /api/files/move", s.requirePrivilege(store.PrivFilesUpload, s.handleMoveFiles))
 	handle("GET /api/files/{id}/download", s.requirePrivilege(store.PrivFilesDownload, s.handleDownload))
+	// Playing video and audio: a session makes an address that holds its own
+	// token, because a player can't send the session's.
+	handle("POST /api/files/{id}/stream", s.requireSessionPrivilege(store.PrivFilesDownload, s.handleCreateStream))
+	handle("GET /api/stream/{token}", s.handleStream)
 	handle("PUT /api/files/{id}", s.requirePrivilege(store.PrivFilesUpload, s.handleRenameFile))
 	handle("DELETE /api/files/{id}", s.requirePrivilege(store.PrivFilesDelete, s.handleDeleteFile))
 

@@ -41,6 +41,7 @@ type Fake struct {
 	listCalls int
 	uploads   []string
 	deletes   []string
+	ranges    []string
 }
 
 // New returns an empty fake named name (its provider identifier).
@@ -211,6 +212,28 @@ func (f *Fake) Download(_ context.Context, _ map[string]string, remoteID string)
 		return nil, errors.New("fake: no such object")
 	}
 	return io.NopCloser(bytes.NewReader(b)), nil
+}
+
+// DownloadRange implements provider.RangeReader.
+func (f *Fake) DownloadRange(_ context.Context, _ map[string]string, remoteID string, offset, length int64) (io.ReadCloser, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.content[remoteID]
+	if !ok {
+		return nil, errors.New("fake: no such object")
+	}
+	f.ranges = append(f.ranges, provider.RangeHeader(offset, length))
+	if offset+length > int64(len(b)) {
+		return nil, provider.ErrContentChanged
+	}
+	return io.NopCloser(bytes.NewReader(b[offset : offset+length])), nil
+}
+
+// Ranges returns the parts asked for with DownloadRange, in order.
+func (f *Fake) Ranges() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.ranges...)
 }
 
 func (f *Fake) Delete(_ context.Context, _ map[string]string, remoteID string) error {

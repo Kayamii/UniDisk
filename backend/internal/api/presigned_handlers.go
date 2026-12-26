@@ -5,9 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"time"
 
@@ -181,23 +179,12 @@ func (s *Server) handlePublicDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "link not found or expired")
 		return
 	}
-	s.store.CountPresignedDownload(r.Context(), link.ID)
-
-	_, rc, err := s.pool.Download(r.Context(), file.ID)
+	content, err := s.pool.FileContent(file)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "could not fetch file")
+		downloadFailed(w, file.Name, err)
 		return
 	}
-	defer rc.Close()
-
-	setDownloadHeaders(w)
-	w.Header().Set("Content-Type", file.MimeType)
-	w.Header().Set("Content-Disposition",
-		fmt.Sprintf("attachment; filename*=UTF-8''%s", url.PathEscape(file.Name)))
-	if file.SizeBytes > 0 {
-		w.Header().Set("Content-Length", strconv.FormatInt(file.SizeBytes, 10))
-	}
-	_, _ = io.Copy(w, rc)
+	serveContent(w, r, file.Name, false, content, func() { s.store.CountPresignedDownload(r.Context(), link.ID) })
 }
 
 // shareURL builds the absolute shareable URL using the request's base URL, so

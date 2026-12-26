@@ -6,10 +6,12 @@ package pool
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -227,35 +229,77 @@ func (s *Service) upload(ctx context.Context, name string, size int64, mimeType 
 	return f, nil
 }
 
-// Download opens a streaming reader for a stored file. The caller closes it.
-func (s *Service) Download(ctx context.Context, fileID int64) (*store.File, io.ReadCloser, error) {
-	f, err := s.store.FileByID(ctx, fileID)
+// Content is what a file, or an older version of it, consists of: an object at
+// a provider.
+type Content struct {
+	Size     int64
+	MimeType string
+	// ETag is a strong HTTP entity tag for uploaded content: replacing it makes
+	// a new object. For content found by a scan it's a weak one, as that can
+	// change at the provider without UniDisk knowing.
+	ETag string
+
+	accountID int64
+	remoteID  string
+	pool      *Service
+}
+
+// FileContent returns the current content of a file.
+func (s *Service) FileContent(f *store.File) (*Content, error) {
+	if f.IsDir {
+		return nil, errors.New("cannot download a folder")
+	}
+	if f.AccountID == nil || f.RemoteID == nil {
+		return nil, errors.New("file has no backing storage")
+	}
+	if !f.Downloadable {
+		return nil, ErrNotDownloadable
+	}
+	c := s.content(*f.AccountID, *f.RemoteID, f.SizeBytes, f.MimeType)
+	if f.Discovered() {
+		c.ETag = "W/" + c.ETag
+		if f.ProviderModifiedAt != nil {
+			c.ETag = fmt.Sprintf(`%s-%x"`, strings.TrimSuffix(c.ETag, `"`), f.ProviderModifiedAt.Unix())
+		}
+	}
+	return c, nil
+}
+
+func (s *Service) content(accountID int64, remoteID string, size int64, mimeType string) *Content {
+	id := sha256.Sum256(fmt.Appendf(nil, "%d %d %s", accountID, size, remoteID))
+	return &Content{Size: size, MimeType: mimeType, ETag: fmt.Sprintf(`"%x"`, id[:12]),
+		accountID: accountID, remoteID: remoteID, pool: s}
+}
+
+// Open streams the whole content. The caller closes it.
+func (c *Content) Open(ctx context.Context) (io.ReadCloser, error) {
+	p, creds, err := c.provider(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return p.Download(ctx, creds, c.remoteID)
+}
+
+// OpenRange streams length bytes from offset on, which must be within Size.
+// The caller closes it.
+func (c *Content) OpenRange(ctx context.Context, offset, length int64) (io.ReadCloser, error) {
+	p, creds, err := c.provider(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rr, ok := p.(provider.RangeReader)
+	if !ok {
+		return nil, fmt.Errorf("%s can't send parts of files", p.Name())
+	}
+	return rr.DownloadRange(ctx, creds, c.remoteID, offset, length)
+}
+
+func (c *Content) provider(ctx context.Context) (provider.Provider, map[string]string, error) {
+	acct, err := c.pool.store.AccountByID(ctx, c.accountID)
 	if err != nil {
 		return nil, nil, err
 	}
-	if f.IsDir {
-		return nil, nil, errors.New("cannot download a folder")
-	}
-	if f.AccountID == nil || f.RemoteID == nil {
-		return nil, nil, errors.New("file has no backing storage")
-	}
-	if !f.Downloadable {
-		return nil, nil, ErrNotDownloadable
-	}
-	rc, err := s.open(ctx, *f.AccountID, *f.RemoteID)
-	return f, rc, err
-}
-
-func (s *Service) open(ctx context.Context, accountID int64, remoteID string) (io.ReadCloser, error) {
-	acct, err := s.store.AccountByID(ctx, accountID)
-	if err != nil {
-		return nil, err
-	}
-	p, creds, err := s.providerFor(ctx, acct)
-	if err != nil {
-		return nil, err
-	}
-	return p.Download(ctx, creds, remoteID)
+	return c.pool.providerFor(ctx, acct)
 }
 
 func (s *Service) refreshUsage(ctx context.Context, a *store.Account, p provider.Provider, creds map[string]string) {

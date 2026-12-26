@@ -64,14 +64,13 @@ func (s *Service) RestoreVersion(ctx context.Context, by store.Caller, fileID, v
 	})
 }
 
-// DownloadVersion opens an older version of a file. The caller closes it.
-func (s *Service) DownloadVersion(ctx context.Context, fileID, version int64) (*store.Version, io.ReadCloser, error) {
+// VersionContent returns what an older version of a file contained.
+func (s *Service) VersionContent(ctx context.Context, fileID, version int64) (*Content, error) {
 	v, err := s.store.VersionByID(ctx, fileID, version)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	rc, err := s.open(ctx, v.AccountID, v.RemoteID)
-	return v, rc, err
+	return s.content(v.AccountID, v.RemoteID, v.SizeBytes, v.MimeType), nil
 }
 
 // DeleteVersion deletes an older version of a file for good.

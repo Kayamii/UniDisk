@@ -544,7 +544,8 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `GET` | `/api/files/{id}/versions/{version}/download` | Download an older version (add `?inline=1` to preview) |
 | `POST` | `/api/files/{id}/versions/{version}/restore` | Make an older version the current content; answers with the file |
 | `DELETE` | `/api/files/{id}/versions/{version}` | Delete an older version for good; the owner or `files.all` |
-| `GET` | `/api/files/{id}/download` | Download (add `?inline=1` to preview) |
+| `GET` | `/api/files/{id}/download` | Download (add `?inline=1` to preview). A `Range` header gets a part of it (`206`; one range at a time), and `If-Range` with the `ETag` makes sure it's still the same content. The same goes for older versions and public links |
+| `POST` | `/api/files/{id}/stream` | An address for playing a video or audio file: `{"url":"/api/stream/…","expires_at":…}`. Whoever has it can play the file for 6 hours, as long as the person who asked for it still can. Signed-in sessions only |
 | `GET` | `/api/files/search?q=<words>` | Search by name, [with filters](#search) |
 | `POST` | `/api/files/folder` | Create a folder |
 | `POST` | `/api/files/move` | Move up to 1000 items to a folder, or to the top level with `null`: `{"ids":[4,7],"parent_id":12}`. All of them move, or none. With `"dry_run":true` nothing moves and the answer says what would change: `owner_changes` (how many items), `new_owner`, `audience_changes` and `changes`, who could and will be able to do what with how many (names only if you manage both the items and the folder). Needs `files.upload`; [who may move what](#moving-files-and-folders) |

@@ -126,18 +126,16 @@ func (s *Server) handleDownloadVersion(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	v, content, err := s.pool.DownloadVersion(r.Context(), f.ID, version)
+	content, err := s.pool.VersionContent(r.Context(), f.ID, version)
 	if errors.Is(err, store.ErrNotFound) {
 		noVersion(w)
 		return
 	}
 	if err != nil {
-		log.Printf("download of version %d of file %d failed: %v", version, f.ID, err)
-		writeError(w, http.StatusBadGateway, "download failed: the storage provider returned an error")
+		downloadFailed(w, f.Name, err)
 		return
 	}
-	defer func() { _ = content.Close() }()
-	serveContent(w, r, f, v.MimeType, v.SizeBytes, content)
+	serveContent(w, r, f.Name, inline(r), content, nil)
 }
 
 // handleRestoreVersion makes a version the file's current content again. What

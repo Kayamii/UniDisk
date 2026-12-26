@@ -80,6 +80,16 @@ sequenceDiagram
 Downloads run the same path in reverse: look up which account holds the file,
 open a stream from that provider, pipe it to the client.
 
+A `Range` request is passed on: every provider can send part of an object
+(`provider.RangeReader`), so skipping through a video fetches only what's played.
+Uploaded content gets a strong `ETag` made from where it's stored, because new
+content is always a new object. What a scan found gets a weak one, as it can
+change at the provider unnoticed: parts of it can be read, but a broken download
+of it starts over. A `<video>` element can't send the session token, so the app
+asks for an address with a token of its own, for one file, one person and six
+hours. What that person may open is checked again on every request
+(`backend/internal/api/content.go`).
+
 Deleting moves an item to the **recycle bin**, unless that's turned off. Its rows
 stay, with their ids, shares, links and favorites. The item and everything below
 it are marked with the item's id in `files.trash_id`, and every query on `files`

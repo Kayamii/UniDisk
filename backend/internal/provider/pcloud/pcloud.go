@@ -205,6 +205,25 @@ func (p *Provider) Upload(ctx context.Context, creds map[string]string, name str
 }
 
 func (p *Provider) Download(ctx context.Context, creds map[string]string, remoteID string) (io.ReadCloser, error) {
+	resp, err := p.get(ctx, creds, remoteID, "")
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
+}
+
+// DownloadRange implements provider.RangeReader.
+func (p *Provider) DownloadRange(ctx context.Context, creds map[string]string, remoteID string, offset, length int64) (io.ReadCloser, error) {
+	resp, err := p.get(ctx, creds, remoteID, provider.RangeHeader(offset, length))
+	if err != nil {
+		return nil, err
+	}
+	return provider.RangeBody(resp, offset, length)
+}
+
+// get requests an object, or the part of it that the Range header names. An
+// answer that the part doesn't exist isn't an error here.
+func (p *Provider) get(ctx context.Context, creds map[string]string, remoteID, byteRange string) (*http.Response, error) {
 	// getfilelink returns hosts + a path; we then GET the file from a host.
 	var link struct {
 		Result int      `json:"result"`
@@ -225,15 +244,18 @@ func (p *Provider) Download(ctx context.Context, creds map[string]string, remote
 	if err != nil {
 		return nil, err
 	}
+	if byteRange != "" {
+		req.Header.Set("Range", byteRange)
+	}
 	resp, err := httpClient(ctx).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("download from pcloud: %w", redactURLError(err))
 	}
-	if resp.StatusCode/100 != 2 {
+	if resp.StatusCode/100 != 2 && resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
 		resp.Body.Close()
 		return nil, fmt.Errorf("download from pcloud: %s", resp.Status)
 	}
-	return resp.Body, nil
+	return resp, nil
 }
 
 func (p *Provider) Delete(ctx context.Context, creds map[string]string, remoteID string) error {
