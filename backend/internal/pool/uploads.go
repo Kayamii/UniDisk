@@ -90,6 +90,9 @@ func (s *Service) chunkUploader(p provider.Provider, id string) provider.ChunkUp
 func (s *Service) StartUpload(ctx context.Context, u *store.UploadSession) error {
 	now := time.Now()
 	if u.RequestID != nil {
+		if found, err := s.resume(ctx, u, now); found || err != nil {
+			return err
+		}
 		if err := s.roomFor(ctx, u, now); err != nil {
 			return err
 		}
@@ -111,6 +114,9 @@ func (s *Service) StartUpload(ctx context.Context, u *store.UploadSession) error
 		return err
 	}
 	u.ID = rand.Text()
+	if u.RequestID != nil {
+		u.ID = requestPrefix + u.ID
+	}
 	up := s.chunkUploader(p, u.ID)
 	state, chunk, err := up.StartUpload(ctx, creds, u.Name, u.SizeBytes, int64(set.UploadChunkMB)<<20)
 	if errors.Is(err, provider.ErrTooLarge) {
@@ -121,6 +127,9 @@ func (s *Service) StartUpload(ctx context.Context, u *store.UploadSession) error
 	}
 	u.AccountID, u.ChunkSize, u.Status = target.ID, chunk, store.UploadActive
 	u.CreatedAt, u.ExpiresAt = now, now.Add(time.Duration(set.UploadTTLHours)*time.Hour)
+	if u.RequestID != nil {
+		u.ExpiresAt = now.Add(startWithin)
+	}
 	if u.State, err = s.sealState(state, sha256.New()); err == nil {
 		err = s.store.CreateUpload(ctx, u)
 	}
@@ -128,6 +137,17 @@ func (s *Service) StartUpload(ctx context.Context, u *store.UploadSession) error
 		undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), deleteTimeout)
 		defer cancel()
 		_ = up.AbortUpload(undo, creds, state)
+		if u.RequestID != nil {
+			// Others may have begun meanwhile, or this client itself.
+			if found, rerr := s.resume(undo, u, now); found || rerr != nil {
+				return rerr
+			}
+			if errors.Is(err, store.ErrRequestFull) {
+				if why := s.roomFor(undo, u, now); why != nil {
+					return why
+				}
+			}
+		}
 	}
 	return err
 }

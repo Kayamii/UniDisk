@@ -113,12 +113,13 @@ func migrateUploadRequests(ctx context.Context, tx *sql.Tx) error {
 		`CREATE INDEX idx_upload_requests_folder ON upload_requests(folder_id)`,
 		// Those that wait hold bytes at a provider that nothing in files knows;
 		// where file_versions are looked at, these are too. The others are
-		// only the history: file_id would say too much, as files come and go.
+		// only the history, which outlives their account: file_id would say too
+		// much, as files come and go.
 		`CREATE TABLE received_files (
 			id           INTEGER PRIMARY KEY AUTOINCREMENT,
 			request_id   INTEGER NOT NULL REFERENCES upload_requests(id) ON DELETE CASCADE,
 			status       TEXT    NOT NULL CHECK (status IN ('waiting', 'added')),
-			account_id   INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+			account_id   INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
 			remote_id    TEXT    NOT NULL,
 			name         TEXT    NOT NULL,
 			size_bytes   INTEGER NOT NULL,
@@ -126,15 +127,18 @@ func migrateUploadRequests(ctx context.Context, tx *sql.Tx) error {
 			sha256       TEXT    NOT NULL,
 			sender_name  TEXT    NOT NULL,
 			sender_email TEXT    NOT NULL,
-			received_at  INTEGER NOT NULL
+			received_at  INTEGER NOT NULL,
+			CHECK (status <> 'waiting' OR account_id IS NOT NULL)
 		)`,
 		`CREATE INDEX idx_received_files_request ON received_files(request_id, id)`,
 		`CREATE INDEX idx_received_files_remote ON received_files(account_id, remote_id) WHERE status = 'waiting'`,
 		`ALTER TABLE upload_sessions ADD COLUMN request_id INTEGER REFERENCES upload_requests(id) ON DELETE SET NULL`,
 		`ALTER TABLE upload_sessions ADD COLUMN visitor TEXT NOT NULL DEFAULT ''`, // hashed, as in link_events
+		`ALTER TABLE upload_sessions ADD COLUMN client_key TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE upload_sessions ADD COLUMN sender_name TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE upload_sessions ADD COLUMN sender_email TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX idx_upload_sessions_request ON upload_sessions(request_id) WHERE request_id IS NOT NULL`,
+		`CREATE UNIQUE INDEX ux_upload_sessions_key ON upload_sessions(request_id, client_key) WHERE client_key <> '' AND status = 'active'`,
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return err
@@ -255,11 +259,53 @@ func (s *Store) WaitingForReview(ctx context.Context, userID int64) (int, error)
 	return n, err
 }
 
-// RevokeUploadRequest closes a request for good. What was received stays.
-func (s *Store) RevokeUploadRequest(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE upload_requests SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, time.Now().Unix(), id)
-	return affected(res, err)
+// WaitingByAccount counts the files that wait for review on each account that
+// has any.
+func (s *Store) WaitingByAccount(ctx context.Context) (map[int64]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT account_id, COUNT(*) FROM received_files WHERE status = 'waiting' GROUP BY account_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[int64]int64{}
+	for rows.Next() {
+		var id, n int64
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
 }
+
+// RevokeUploadRequest closes a request for good, and cancels what's being sent.
+// What was received stays.
+func (s *Store) RevokeUploadRequest(ctx context.Context, id int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := time.Now().Unix()
+	res, err := tx.ExecContext(ctx, `UPDATE upload_requests SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now, id)
+	if err := affected(res, err); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE upload_sessions SET status = 'cancelled', updated_at = ?
+		WHERE request_id = ? AND status = 'active'`, now, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// MaxUnfinishedPerVisitor is how many unfinished uploads one visitor can have
+// for a request, so that they can't take all its places without sending
+// anything.
+const MaxUnfinishedPerVisitor = 10
+
+// visitorUploads counts a visitor's unfinished uploads for a request (alias q),
+// as an SQL expression with the visitor and the time as its parameters.
+const visitorUploads = `(SELECT COUNT(*) FROM upload_sessions u WHERE u.request_id = q.id AND u.visitor = ? AND u.status = 'active' AND u.expires_at > ?)`
 
 // requestPlaces is how many files a request (alias q) still takes, as an SQL
 // expression with the time as its parameter: those being sent have theirs.
@@ -269,8 +315,7 @@ const requestPlaces = `(q.max_files - q.received -
 // RequestPlaces returns how many files a request still takes, and how many
 // unfinished uploads a visitor has.
 func (s *Store) RequestPlaces(ctx context.Context, id int64, visitor string, now time.Time) (places, unfinished int64, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT `+requestPlaces+`,
-		(SELECT COUNT(*) FROM upload_sessions u WHERE u.request_id = q.id AND u.visitor = ? AND u.status = 'active' AND u.expires_at > ?)
+	err = s.db.QueryRowContext(ctx, `SELECT `+requestPlaces+`, `+visitorUploads+`
 		FROM upload_requests q WHERE q.id = ?`, now.Unix(), visitor, now.Unix(), id).Scan(&places, &unfinished)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
@@ -318,7 +363,7 @@ func addReceived(ctx context.Context, db interface {
 }
 
 const receivedSelect = `SELECT id, request_id, name, size_bytes, mime_type, sha256, status = 'waiting', received_at,
-	sender_name, sender_email, account_id, remote_id FROM received_files `
+	sender_name, sender_email, COALESCE(account_id, 0), remote_id FROM received_files `
 
 func scanReceived(row interface{ Scan(...any) error }) (*ReceivedFile, error) {
 	var r ReceivedFile

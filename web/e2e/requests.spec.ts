@@ -119,3 +119,29 @@ test("the requests page fits a phone", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Accept scan 0012.pdf" })).toBeVisible();
   expect(await wide()).toBe(false);
 });
+
+test("files that wait take up space, and disconnecting their account says that they're lost", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("link", { name: "Storage Pool" }).click();
+  await expect(page.getByText(/^2 files sent for upload requests wait for review and take up/)).toBeVisible();
+  await page.getByRole("link", { name: "Providers" }).click();
+  await page.getByRole("button", { name: /^Disconnect / }).first().click();
+  await expect(page.getByRole("dialog")).toContainText("2 files that were sent for upload requests and wait for review there will be lost");
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await expect(page.getByText("Account disconnected")).toBeVisible();
+  await page.getByRole("link", { name: "Upload requests" }).click();
+  await expect(row(page, "Signed contracts")).not.toContainText("review");
+});
+
+test("what waits for you is in My storage", async ({ page }) => {
+  await signIn(page, "devbot@unidisk.local");
+  await page.evaluate(() => { // the demo's request is the admin's
+    for (const key of Object.keys(localStorage)) {
+      const value = localStorage.getItem(key)!;
+      localStorage.setItem(key, value.replaceAll('"created_by":"admin@unidisk.local"', '"created_by":"devbot@unidisk.local"'));
+    }
+  });
+  await page.reload();
+  await page.getByRole("link", { name: "My storage" }).click();
+  await expect(page.getByText(/^2 files sent to you wait under Upload requests and take up/)).toBeVisible();
+});

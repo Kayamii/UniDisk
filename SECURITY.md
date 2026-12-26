@@ -39,7 +39,9 @@ Repeated failed password checks are throttled:
 - **Public links with a password:** 5 wrong ones per client and link, 30 per
   client, and 100 per link from everywhere. So many clients together can keep
   others from entering a link's password until the window ends; whoever
-  entered it already isn't affected.
+  entered it already isn't affected. The same goes for upload requests.
+- **Upload requests:** one client can start 600 files in 15 minutes, and have 10
+  unfinished ones for a request.
 - The window starts at a key's first failure, so up to about twice the limit
   can happen around a window boundary.
 - Counters live in memory (up to 100,000 keys; beyond that new clients are

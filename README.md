@@ -647,20 +647,23 @@ folder without an account. They see what you wrote and the limits, not the folde
   folder. You can download it to have a look; UniDisk doesn't show a preview before that. Rejecting
   deletes it at the storage provider too. Without review, files go straight into the folder. A name that's
   taken gets a number, so nothing is replaced.
-- **Limits:** 50 files of up to 1 GB, open for 7 days, unless you choose otherwise. You can also allow
+- **Limits:** 50 files of up to 1 GB, open for 7 days, unless you choose otherwise (over the API, a
+  request without `expires_in_hours` stays open until you close it). You can also allow
   only some file types, by their endings: that keeps out mistakes, not somebody who renames a file.
 - **Password** and **time** work as for public links.
 
 Large files are sent in parts. When the connection drops, the page goes on by itself. After closing the
 page, choosing the same file again in that browser continues it, for as long as unfinished uploads are kept
-(24 hours by default). One visitor can have 10 unfinished files for a request, and can start 600 files in 15 minutes.
-All visitors of a request together count as one user for the uploads at a time.
+(24 hours by default, but an hour if nothing of it arrived yet). One visitor can have 10 unfinished files for a request, and can start 600 files in 15 minutes.
+All visitors of a request together count as one user for the uploads at a time. For pCloud, files for
+requests get at most half of `UNIDISK_UPLOAD_SPOOL_GB`, so with the default none can be larger than 5 GB.
 
 A request works while whoever made it can add to the folder. Its maker, whoever owns the folder and people with
-`files.all` can change it, close it and review what came. Files that wait take up space, and those you
+`files.all` can change it, close it and review what came. Closing it also ends what's still being sent. Files that wait take up space, and those you
 accept become yours, like an upload. If the folder was deleted for good, what you accept goes to your
 top level. Closed requests and the list of what was sent are kept for 90 days, but nothing
-that still waits is ever deleted by itself. Making and reviewing requests needs `files.upload`.
+that still waits is deleted by itself. Disconnecting a storage account does lose what waits there, and
+UniDisk says how much before you confirm. Making and reviewing requests needs `files.upload`.
 
 ---
 
@@ -720,7 +723,7 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `PUT` | `/api/accounts/{id}` | Scan the account again every `sync_interval_minutes`: 60 to 43200, or 0 for off |
 | `GET` | `/api/version` | The running version, for signed-in users and API keys |
 | `GET` | `/api/scans` | Latest scan per account: status, progress, items added, updated and removed, error |
-| `GET` / `POST` | `/api/upload-requests` | [Upload requests](#upload-requests) that you manage (signed in, not with an API key, like the next three), or a new one: `{"folder_id":12,"title":"Your documents"}`, optionally with `message`, `max_files`, `max_file_bytes`, `allowed_ext` (a list), `require_review`, `password` and `expires_in_hours` |
+| `GET` / `POST` | `/api/upload-requests` | [Upload requests](#upload-requests) that you manage (signed in, not with an API key, like the next three), or a new one: `{"folder_id":12,"title":"Your documents"}`, optionally with `message`, `max_files`, `max_file_bytes`, `allowed_ext` (a list), `require_review`, `password` and `expires_in_hours` (without it, it stays open until you close it) |
 | `PUT` / `DELETE` | `/api/upload-requests/{id}` | Change one (send only what changes), or close it |
 | `GET` | `/api/upload-requests/{id}/files` | What was sent, the last 500, what waits first; `/files/{file}/download` gets one that waits |
 | `POST` | `/api/upload-requests/{id}/review` | `{"accept":[1,2],"reject":[3]}`. Answers with how many were `added`, `rejected` and `failed` to be deleted |

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -292,6 +294,111 @@ func TestUnfinishedSending(t *testing.T) {
 	}
 }
 
+// Many at a time can't get past the limit for one visitor, and what was begun at
+// the provider for the others is given back.
+func TestSendingAtOnce(t *testing.T) {
+	e := newMatrixEnv(t)
+	_, at := e.request("owner", nil)
+	codes := make([]int, 30)
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i] = e.visitor("198.51.100.1").begin(at, fmt.Sprintf("%d.txt", i), 5).Code
+		}()
+	}
+	wg.Wait()
+	n := map[int]int{}
+	for _, c := range codes {
+		n[c]++
+	}
+	if n[201] != store.MaxUnfinishedPerVisitor || n[409] != len(codes)-store.MaxUnfinishedPerVisitor || e.prov.Sessions() != n[201] {
+		t.Errorf("answers: %v, %d uploads at the provider", n, e.prov.Sessions())
+	}
+}
+
+// Whose answer got lost begins again with the same key, which doesn't take a
+// second place.
+func TestBeginningAgain(t *testing.T) {
+	e := newMatrixEnv(t)
+	_, at := e.request("owner", map[string]any{"max_files": 1})
+	begin := func(ip, key string) *httptest.ResponseRecorder {
+		return e.visitor(ip).do("POST", at+"/uploads", `{"name":"a.txt","size":4,"key":"`+key+`"}`, "Content-Type", "application/json", "Accept", "*/*")
+	}
+	u := decode[sentView](t, begin("198.51.100.1", "one"))
+	if r := begin("198.51.100.2", "one"); r.Code != 201 || decode[sentView](t, r).ID != u.ID || e.prov.Sessions() != 1 {
+		t.Errorf("again, from another address: %d %s", r.Code, r.Body)
+	}
+	if r := begin("198.51.100.1", "two"); r.Code != 410 {
+		t.Errorf("another file: %d %s", r.Code, r.Body)
+	}
+	if r := begin("198.51.100.1", strings.Repeat("x", 65)); r.Code != 400 {
+		t.Errorf("a long key: %d", r.Code)
+	}
+	e.visitor("198.51.100.1").do("DELETE", at+"/uploads/"+u.ID, "", "Accept", "*/*")
+	if r := begin("198.51.100.1", "one"); r.Code != 201 || decode[sentView](t, r).ID == u.ID {
+		t.Errorf("after cancelling: %d %s", r.Code, r.Body)
+	}
+}
+
+// Closing a request while the last part of a file is being stored.
+func TestCloseWhileSending(t *testing.T) {
+	e := newMatrixEnv(t)
+	q, at := e.request("owner", nil)
+	v := e.visitor("198.51.100.1")
+	before := len(e.prov.Uploads())
+	u := decode[sentView](t, v.begin(at, "a.txt", 4))
+	e.prov.SendHook = func(int64) error {
+		if r := e.as("owner", "DELETE", "/api/upload-requests/"+itoa(q.ID), nil, nil); r.Code != 204 {
+			t.Errorf("close: %d", r.Code)
+		}
+		return nil
+	}
+	if r := v.part(at, u.ID, 0, "aaaa", 4); r.Code == 200 {
+		t.Errorf("stored after all: %s", r.Body)
+	}
+	stored := e.prov.Uploads()[before:]
+	if got := e.received("owner", q); len(got) != 0 || len(stored) != 1 || !slices.Equal(stored, e.prov.Deletes()) {
+		t.Errorf("received %+v, stored %v, deleted %v", got, stored, e.prov.Deletes())
+	}
+}
+
+// Disconnecting an account says how many files it loses, and they count as
+// storage until then.
+func TestWaitingOnAnAccount(t *testing.T) {
+	e := newMatrixEnv(t)
+	q, at := e.request("owner", nil)
+	v := e.visitor("198.51.100.1")
+	v.send(at, "a.txt", "aaaa")
+	v.send(at, "b.txt", "bbbb")
+	e.review("owner", q, fmt.Sprintf(`{"accept":[%d]}`, e.received("owner", q)[0].ID))
+	accounts := decode[[]struct {
+		ID           int64 `json:"id"`
+		WaitingFiles int64 `json:"waiting_files"`
+	}](t, e.as("admin", "GET", "/api/accounts", nil, nil))
+	if len(accounts) != 1 || accounts[0].WaitingFiles != 1 {
+		t.Fatalf("accounts: %+v", accounts)
+	}
+	ctx := context.Background()
+	usage, err := e.store.UserUsage(ctx, store.Caller{UserID: e.ids["owner"]})
+	if err != nil || usage.Waiting != (store.Totals{Files: 1, Bytes: 4}) {
+		t.Errorf("usage: %+v %v", usage, err)
+	}
+	if c, err := e.store.PoolContent(ctx); err != nil || c.Waiting != usage.Waiting {
+		t.Errorf("content: %+v %v", c, err)
+	}
+	if r := e.as("admin", "DELETE", "/api/accounts/"+itoa(accounts[0].ID), nil, nil); r.Code != 204 {
+		t.Fatalf("disconnect: %d %s", r.Code, r.Body)
+	}
+	if got := e.received("owner", q); len(got) != 1 || got[0].Waiting {
+		t.Errorf("the history: %+v", got)
+	}
+	if got := e.requests("owner"); len(got) != 1 || got[0].Waiting != 0 {
+		t.Errorf("the request: %+v", got)
+	}
+}
+
 func TestUploadRequestPassword(t *testing.T) {
 	e := newMatrixEnv(t)
 	q, at := e.request("owner", map[string]any{"password": "open sesame"})
@@ -360,6 +467,17 @@ func TestUploadRequestsThatEnd(t *testing.T) {
 			} {
 				if r.Code != 404 {
 					t.Errorf("%s: %d %s", what, r.Code, r.Body)
+				}
+			}
+			switch name {
+			case "closed": // what it took up at the provider is freed
+				e.srv.pool.WaitForUploads(context.Background())
+				if n := e.prov.Sessions(); n != 0 {
+					t.Errorf("%d uploads left", n)
+				}
+			case "expired": // the hourly cleanup does that
+				if left, err := e.store.ExpiredUploads(context.Background(), time.Now()); err != nil || len(left) != 1 {
+					t.Errorf("to clean up: %v %v", left, err)
 				}
 			}
 			if name == "no longer shared" {

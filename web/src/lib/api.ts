@@ -50,6 +50,8 @@ export interface Account {
   sync_interval_minutes?: number;
   /** When it's scanned again by itself, if it is. */
   next_sync_at?: string;
+  /** Files sent for upload requests that wait there for review. */
+  waiting_files?: number;
 }
 
 export interface FileNode {
@@ -475,6 +477,8 @@ export interface PoolContent {
   trash: Totals;
   /** Older versions of all files, not counted above. */
   versions: Totals;
+  /** Sent for upload requests and not reviewed yet, not counted above. */
+  waiting: Totals;
   /** The 10 largest files; only for those who may see all files. */
   largest?: LargeFile[];
 }
@@ -502,6 +506,8 @@ export interface MyUsage {
   trash: Totals;
   /** Older versions of their files, not counted above. */
   versions: Totals;
+  /** Sent for their upload requests and not reviewed yet, not counted above. */
+  waiting: Totals;
   /** Free space for everyone together. */
   available_bytes: number;
   /** Some of the storage has no known size limit. */

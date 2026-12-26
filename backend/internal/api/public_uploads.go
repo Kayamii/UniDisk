@@ -39,6 +39,7 @@ const (
 	maxStartsPerClient = 600
 	maxSenderName      = 100
 	maxSenderEmail     = 200
+	maxClientKey       = 64
 )
 
 // uploadPage is what the page of a request says, and its script needs.
@@ -183,6 +184,9 @@ func (s *Server) handleStartSending(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name string `json:"name"`
 		Size int64  `json:"size"`
+		// Key is random, and the same when a client tries again: then it gets
+		// the upload it began, if there is one.
+		Key string `json:"key"`
 		store.Sender
 	}
 	if !decodeJSON(w, r, &body) {
@@ -199,6 +203,8 @@ func (s *Server) handleStartSending(w http.ResponseWriter, r *http.Request) {
 	case !plainText(body.Sender.Name) || !plainText(body.Email) ||
 		utf8.RuneCountInString(body.Sender.Name) > maxSenderName || len(body.Email) > maxSenderEmail:
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("sender_name can have up to %d characters, and sender_email %d", maxSenderName, maxSenderEmail))
+	case len(body.Key) > maxClientKey:
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("key can have up to %d characters", maxClientKey))
 	case body.Size < 1:
 		writeError(w, http.StatusBadRequest, "this file is empty")
 	case body.Size > q.MaxFileBytes:
@@ -207,7 +213,7 @@ func (s *Server) handleStartSending(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnsupportedMediaType, "files of this type aren't taken: only ."+strings.Join(q.AllowedExt, ", ."))
 	default:
 		s.startSending(w, r, &store.UploadSession{UserID: q.CreatedBy, RequestID: &q.ID, ParentID: q.FolderID,
-			Name: body.Name, SizeBytes: body.Size, MimeType: fileType(body.Name, ""), Sender: body.Sender,
+			Name: body.Name, SizeBytes: body.Size, MimeType: fileType(body.Name, ""), Sender: body.Sender, ClientKey: body.Key,
 			Visitor: s.tokens.Fingerprint("sender", strconv.FormatInt(q.ID, 10), client)[:16]})
 	}
 }

@@ -52,9 +52,15 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 	for _, sc := range scans {
 		latest[sc.AccountID] = sc
 	}
+	waiting, err := s.store.WaitingByAccount(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not list accounts")
+		return
+	}
 	views := make([]accountView, len(accounts))
 	for i, a := range accounts {
 		views[i].Account = a
+		views[i].WaitingFiles = waiting[a.ID]
 		if at, ok := discovery.NextSync(a, latest[a.ID]); ok {
 			views[i].NextSyncAt = &at
 		}
@@ -67,6 +73,9 @@ type accountView struct {
 	*store.Account
 	// NextSyncAt is when it's scanned again by itself, if it is.
 	NextSyncAt *time.Time `json:"next_sync_at,omitempty"`
+	// WaitingFiles is how many files sent for upload requests wait there for
+	// review. Disconnecting the account loses them.
+	WaitingFiles int64 `json:"waiting_files,omitempty"`
 }
 
 // Limits of sync_interval_minutes: an hour, so that scans don't use up a

@@ -102,6 +102,14 @@ export function MyStoragePage() {
               {usage.versions.files === 1 ? "takes" : "take"} up {formatBytes(usage.versions.bytes)} more.
             </p>
           )}
+
+          {usage.waiting.files > 0 && (
+            <p className="text-sm text-muted-foreground">
+              {count(usage.waiting.files, "file", "files")} sent to you {usage.waiting.files === 1 ? "waits" : "wait"} under{" "}
+              <Link to="/requests" className="underline underline-offset-4 hover:text-foreground">Upload requests</Link>{" "}
+              and {usage.waiting.files === 1 ? "takes" : "take"} up {formatBytes(usage.waiting.bytes)} more.
+            </p>
+          )}
         </>
       )}
 

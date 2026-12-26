@@ -93,7 +93,8 @@ func (s *Store) SetAccountStatus(ctx context.Context, id int64, status string) e
 // have account_id set to NULL by the foreign-key constraint (the metadata row
 // remains but is flagged orphaned by the missing account). The account's
 // discovered index is removed with it, in the same transaction: those rows
-// only mirror the provider and mean nothing without the account. Nothing is
+// only mirror the provider and mean nothing without the account. So are files
+// that wait for review there: nobody could accept them. Nothing is
 // deleted in the provider itself.
 func (s *Store) DeleteAccount(ctx context.Context, id int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -106,6 +107,10 @@ func (s *Store) DeleteAccount(ctx context.Context, id int64) error {
 	// discovered row of the account covers the whole tree.
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM files WHERE account_id = ? AND origin = 'discovered'`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM received_files WHERE account_id = ? AND status = 'waiting'`, id); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM accounts WHERE id = ?`, id)

@@ -131,11 +131,99 @@ test("a refused file says why, and can be sent again", async ({ page }) => {
   await choose(page, text("a.txt", "aaa"), text("b.txt", "bbb"));
   await page.getByRole("button", { name: "Send 2 files" }).click();
   await expect(row(page, "a.txt")).toContainText("No more files can be sent with this link");
+  await expect(page.getByRole("status")).toBeFocused();
   await expect(page.getByRole("status")).toHaveText("2 files couldn’t be sent.");
   full = false;
   await page.getByRole("button", { name: "Remove a.txt" }).click();
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(row(page, "b.txt")).toContainText("Sent");
+});
+
+test("a slow server isn't a lost connection", async ({ page }) => {
+  // Every part is answered before it's stored, more often than failures are allowed.
+  let busy = false;
+  await page.clock.install();
+  const sent = await serve(page, async (route, method, u) => {
+    if (!u || (method !== "PUT" && method !== "GET")) return false;
+    const view = { id: "up1", name: u.name, size_bytes: u.size, chunk_size: 10, status: "active" };
+    if (method === "PUT") {
+      busy = true;
+      await route.fulfill({ status: 202, json: { ...view, offset: u.data.length, busy } });
+      u.data += route.request().postData();
+      u.chunks++;
+      return true;
+    }
+    busy = false;
+    if (u.data.length === u.size) u.status = "completed";
+    return false;
+  });
+  await choose(page, text("a.txt", LONG.repeat(5)));
+  await page.getByRole("button", { name: "Send 1 file" }).click();
+  await expect(async () => {
+    await page.clock.runFor(2000);
+    await expect(page.getByRole("status")).toHaveText("Thank you. 1 file was sent.", { timeout: 50 });
+  }).toPass({ timeout: 20_000 });
+  expect(sent.get("up1")).toMatchObject({ data: LONG.repeat(5), chunks: 13 });
+});
+
+test("waiting for its turn ends when the file is removed", async ({ page }) => {
+  await serve(page, async (route, method, u) => {
+    if (method !== "PUT" || u?.name !== "a.txt") return false;
+    await route.fulfill({ status: 429, headers: { "Retry-After": "900" }, json: { error: "too many uploads at a time" } });
+    return true;
+  });
+  await choose(page, text("a.txt", LONG), text("b.txt", "bbb"));
+  await page.getByRole("button", { name: "Send 2 files" }).click();
+  await expect(row(page, "a.txt")).toContainText("Waiting for its turn");
+  await page.getByRole("button", { name: "Cancel a.txt" }).click();
+  await expect(page.getByRole("status")).toHaveText("Thank you. 1 file was sent.");
+});
+
+test("beginning again after a lost answer uses the same key", async ({ page }) => {
+  const keys: string[] = [];
+  await serve(page, async (route, method) => {
+    if (method !== "POST") return false;
+    keys.push(route.request().postDataJSON().key);
+    if (keys.length > 1) return false;
+    await route.abort();
+    return true;
+  });
+  await choose(page, text("a.txt", "aaa"));
+  await page.getByRole("button", { name: "Send 1 file" }).click();
+  await expect(page.getByRole("status")).toHaveText("Thank you. 1 file was sent.", { timeout: 10_000 });
+  expect(keys[0]).toMatch(/^[0-9a-f]{32}$/);
+  expect(keys).toEqual([keys[0], keys[0]]);
+});
+
+test("a connection that stalls is given up, and the upload goes on", async ({ page }) => {
+  await page.clock.install();
+  let stuck = false;
+  const sent = await serve(page, (_, method) => {
+    if (method !== "PUT" || stuck) return false;
+    return (stuck = true); // no answer
+  });
+  await choose(page, text("a.txt", LONG));
+  await page.getByRole("button", { name: "Send 1 file" }).click();
+  await expect.poll(() => stuck).toBe(true);
+  await page.clock.runFor(61_000);
+  await expect(row(page, "a.txt")).toContainText("Waiting for the connection");
+  await page.clock.runFor(3000);
+  await expect(page.getByRole("status")).toHaveText("Thank you. 1 file was sent.");
+  expect(sent.get("up1")?.data).toBe(LONG);
+});
+
+test("an unfinished file is forgotten when it can't go on any more", async ({ page }) => {
+  await serve(page);
+  const visit = async (days: number) => {
+    await page.evaluate((at) => localStorage.setItem("unidisk-sent:/u/token", JSON.stringify({ "a.txt|3|5": { id: "up1", at } })),
+      Date.now() - days * 86_400_000);
+    await page.reload();
+  };
+  await visit(5);
+  await expect(page.getByText("You have an unfinished file here")).toBeVisible();
+  await visit(7);
+  await expect(page.getByRole("button", { name: "Choose files" })).toBeVisible();
+  await expect(page.getByText("You have an unfinished file here")).toBeHidden();
 });
 
 test("cancelling one gives its place back, and the next one goes on", async ({ page }) => {
