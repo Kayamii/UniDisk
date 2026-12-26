@@ -185,14 +185,21 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	handle("DELETE /api/keys/{id}", s.requireSession(s.handleDeleteAPIKey))
 
 	// Presigned public download links — session-only management; creating one
-	// needs files.download.
-	handle("GET /api/presigned", s.requireSessionPrivilege(store.PrivFilesDownload, s.handleListPresigned))
+	// needs files.download, and everyone's are seen and revoked with
+	// shares.manage.
+	handle("GET /api/presigned", s.requireLinks(s.handleListPresigned))
 	handle("POST /api/presigned", s.requireSessionPrivilege(store.PrivFilesDownload, s.handleCreatePresigned))
-	handle("DELETE /api/presigned/{id}", s.requireSessionPrivilege(store.PrivFilesDownload, s.handleDeletePresigned))
+	handle("PUT /api/presigned/{id}", s.requireSessionPrivilege(store.PrivFilesDownload, s.handleChangePresigned))
+	handle("GET /api/presigned/{id}/activity", s.requireSessionPrivilege(store.PrivFilesDownload, s.handleLinkActivity))
+	handle("DELETE /api/presigned/{id}", s.requireLinks(s.handleDeletePresigned))
 
-	// Public, unauthenticated download via presigned token. The token is the
-	// credential; this must NOT be behind auth middleware.
-	handle("GET /s/{token}", s.handlePublicDownload)
+	// Public links (public_links.go): unauthenticated. The token is the
+	// credential, with the link's password if it has one; these must NOT be
+	// behind auth middleware.
+	handle("GET /s/{token}", s.handlePublicLink)
+	handle("POST /s/{token}", s.handleLinkPassword)
+	handle("GET /s/{token}/f/{id}", s.handlePublicItem)
+	handle("GET /s/{token}/zip", s.handlePublicZip)
 
 	// SPA fallback for the built frontend (production single-container mode).
 	if spa != nil {

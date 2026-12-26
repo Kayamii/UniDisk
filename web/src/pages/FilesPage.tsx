@@ -685,7 +685,7 @@ export function FilesPage({ scope }: { scope: Scope }) {
               Download as ZIP
             </DropdownMenuItem>
           )}
-          {(shareable || fetchable) && (
+          {(shareable || fetchable || (canDownload && node.is_dir)) && (
             <DropdownMenuItem onSelect={() => setShareFile(node)}>
               {shareable ? <Share2 className="h-4 w-4" /> : <Link2 className="h-4 w-4" />}
               {shareable ? "Share" : "Public link"}

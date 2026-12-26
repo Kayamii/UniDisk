@@ -46,6 +46,7 @@ var migrations = []migration{
 	{version: 10, name: "upload sessions and checksums", up: migrateUploads},
 	{version: 11, name: "upload limits", up: migrateUploadLimits},
 	{version: 12, name: "limits for folder downloads", up: migrateZipLimits},
+	{version: 13, name: "public link options and history", up: migrateLinkOptions},
 }
 
 // SchemaVersion is the schema version this binary expects.

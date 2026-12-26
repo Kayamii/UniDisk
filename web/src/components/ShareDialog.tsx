@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy, Globe, Link2, Loader2, Lock, X } from "lucide-react";
+import { Check, Copy, Globe, Link2, Loader2, Lock, Pencil, SlidersHorizontal, X } from "lucide-react";
 import { toast } from "sonner";
 import {
   api, ApiError, isDiscovered, isDownloadable,
   type FileAccess, type FileNode, type Permission, type PresignedURL, type Principal, type ShareEntry,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { LIFETIMES, linkDownloads, linkState, useCopyLink } from "@/lib/links";
+import { LinkDialog, LinkFields, linkOptions, NO_OPTIONS, type LinkDraft } from "@/components/LinkDialog";
 import { PrincipalIcon, PrincipalPicker, samePrincipal } from "@/components/PrincipalPicker";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -19,8 +21,8 @@ const message = (e: unknown, fallback: string) => (e instanceof ApiError ? e.mes
 
 /**
  * ShareDialog is the one place for who can open an item: people and roles,
- * everyone, and (for files) public links. Changes save as they're made.
- * Someone who can only view a file gets just the public link part.
+ * everyone, and public links. Changes save as they're made.
+ * Someone who can only view an item gets just the public link part.
  */
 export function ShareDialog({
   file, onClose, onChanged,
@@ -32,7 +34,7 @@ export function ShareDialog({
 }) {
   const { can } = useAuth();
   const manage = file.access === "full" && can("files.upload");
-  const link = can("files.download") && isDownloadable(file);
+  const link = can("files.download") && (file.is_dir || isDownloadable(file));
   // Whether a link works depends on who its maker is shared with.
   const [changes, setChanges] = useState(0);
   return (
@@ -296,21 +298,17 @@ function LevelSelect({ label, value, options, onChange }: {
   );
 }
 
-const LIFETIMES = [
-  { hours: "24", label: "For 1 day" },
-  { hours: "168", label: "For 7 days" },
-  { hours: "720", label: "For 30 days" },
-  { hours: "0", label: "Until I remove it" },
-];
-
 /** PublicLinks makes and removes links that work without an account. */
 function PublicLinks({ file, changes }: { file: FileNode; changes: number }) {
   const { user } = useAuth();
   const [links, setLinks] = useState<PresignedURL[]>([]);
   const [loaded, setLoaded] = useState<"loading" | "yes" | "failed">("loading");
   const [hours, setHours] = useState("168");
+  const [draft, setDraft] = useState<LinkDraft | null>(null); // null: no options
+  const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState<number | null>(null);
+  const [editing, setEditing] = useState<PresignedURL | null>(null);
+  const { copied, copy } = useCopyLink();
 
   const removed = useRef(new Set<number>());
 
@@ -319,8 +317,7 @@ function PublicLinks({ file, changes }: { file: FileNode; changes: number }) {
     api.presigned(file.id)
       .then((all) => {
         if (stale) return;
-        const current = all.filter((l) => !removed.current.has(l.id)
-          && (!l.expires_at || Date.parse(l.expires_at) > Date.now()));
+        const current = all.filter((l) => !removed.current.has(l.id) && l.status !== "expired");
         // One made while the list was loading may not be in it.
         setLinks((made) => [...made.filter((m) => !current.some((l) => l.id === m.id)), ...current]);
         setLoaded("yes");
@@ -330,22 +327,14 @@ function PublicLinks({ file, changes }: { file: FileNode; changes: number }) {
   }, [file.id]);
   useEffect(() => load(), [load, changes]);
 
-  async function copy(l: PresignedURL) {
-    try {
-      await navigator.clipboard.writeText(l.url);
-      setCopied(l.id);
-      setTimeout(() => setCopied((c) => (c === l.id ? null : c)), 2000);
-    } catch {
-      // Browsers block the clipboard on plain http: the link is selectable.
-      toast.info("Select the link to copy it.");
-    }
-  }
-
   async function create() {
+    const options = draft ? linkOptions(draft) : {};
+    if (typeof options === "string") return setProblem(options);
     setBusy(true);
     try {
-      const l = await api.createPresigned(file.id, Number(hours));
+      const l = await api.createPresigned(file.id, { ...options, expires_in_hours: Number(hours) });
       setLinks((all) => [l, ...all]);
+      setDraft(null);
       await copy(l);
     } catch (e) {
       toast.error(message(e, "Could not create the link"));
@@ -371,7 +360,11 @@ function PublicLinks({ file, changes }: { file: FileNode; changes: number }) {
     <section className="space-y-3 border-t pt-5">
       <div>
         <h3 className="flex items-center gap-1.5 text-sm font-medium"><Link2 className="h-4 w-4" /> Public link</h3>
-        <p className="text-xs text-muted-foreground">Anyone with the link can download it, no account needed.</p>
+        <p className="text-xs text-muted-foreground">
+          {file.is_dir
+            ? "Anyone with the link can look at what’s in this folder and download it, also what’s added later. No account needed."
+            : "Anyone with the link can download it, no account needed."}
+        </p>
       </div>
       {loaded === "loading" && links.length === 0 && <Skeleton className="h-11" />}
       {loaded === "failed" && (
@@ -381,39 +374,62 @@ function PublicLinks({ file, changes }: { file: FileNode; changes: number }) {
         </div>
       )}
       {links.map((l) => (
-        <div key={l.id} className="flex items-center gap-1 rounded-md border py-1 pl-3 pr-1">
-          <span className="min-w-0 flex-1">
+        <div key={l.id} className="flex flex-wrap items-center justify-end gap-1 rounded-md border py-1 pl-3 pr-1 sm:flex-nowrap">
+          <span className="min-w-0 basis-full pt-1 sm:flex-1 sm:basis-0 sm:pt-0">
+            {l.label && <span className="block truncate text-sm" title={l.label}>{l.label}</span>}
             <span className="block select-all truncate font-mono text-xs" title={l.url}>{l.url}</span>
             <span className="block text-xs text-muted-foreground">
-              {!l.working ? "Not working: whoever made it can’t open the file now"
-                : l.expires_at ? `Works until ${new Date(l.expires_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : "Never expires"}
-              {l.downloads > 0 && ` · ${l.downloads} ${l.downloads === 1 ? "download" : "downloads"}`}
-              {l.created_by && l.created_by !== user?.email && ` · made by ${l.created_by}`}
+              {[linkState(l), l.has_password && "password", linkDownloads(l),
+                l.created_by && l.created_by !== user?.email && `made by ${l.created_by}`].filter(Boolean).join(" · ")}
             </span>
           </span>
-          {l.working && (
+          {l.status === "working" && (
             <Button variant="ghost" size="sm" className="h-10 sm:h-8" onClick={() => copy(l)}>
               {copied === l.id ? <Check /> : <Copy />}
               {copied === l.id ? "Copied" : "Copy"}
             </Button>
           )}
+          <Button variant="ghost" size="icon" className="h-10 w-10 sm:h-8 sm:w-8"
+            aria-label="Change this link" title="Change this link" onClick={() => setEditing(l)}>
+            <Pencil className="h-4 w-4" />
+          </Button>
           <Button variant="ghost" size="icon" className="h-10 w-10 sm:h-8 sm:w-8" disabled={busy}
             aria-label="Remove this link" title="Remove this link" onClick={() => remove(l)}>
             <X className="h-4 w-4" />
           </Button>
         </div>
       ))}
+      {draft && (
+        <div className="rounded-md border p-3">
+          <LinkFields draft={draft} onChange={(d) => { setDraft(d); setProblem(""); }} />
+          {problem && <p role="alert" className="mt-3 text-sm text-destructive">{problem}</p>}
+        </div>
+      )}
       <div className="flex gap-2">
         <Select value={hours} onValueChange={setHours}>
-          <SelectTrigger aria-label="How long the link works" className="flex-1"><SelectValue /></SelectTrigger>
+          <SelectTrigger aria-label="How long the link works" className="min-w-0 flex-1"><SelectValue /></SelectTrigger>
           <SelectContent>
-            {LIFETIMES.map((l) => <SelectItem key={l.hours} value={l.hours}>{l.label}</SelectItem>)}
+            {LIFETIMES.map((l) => <SelectItem key={l.hours} value={String(l.hours)}>{l.label}</SelectItem>)}
           </SelectContent>
         </Select>
-        <Button variant="outline" onClick={create} disabled={busy}>
+        <Button variant={draft ? "default" : "outline"} onClick={create} disabled={busy}>
           {links.length > 0 ? "Create another" : "Create link"}
         </Button>
       </div>
+      <Button
+        variant="ghost" size="sm" className="-ml-2 h-10 text-muted-foreground sm:h-8" aria-expanded={!!draft}
+        onClick={() => { setDraft(draft ? null : NO_OPTIONS); setProblem(""); }}
+      >
+        <SlidersHorizontal className="h-4 w-4" />
+        {draft ? "Without password, limit and note" : "Password, limit and note"}
+      </Button>
+      {editing && (
+        <LinkDialog
+          link={editing}
+          onClose={() => setEditing(null)}
+          onSaved={(l) => setLinks((all) => all.map((x) => (x.id === l.id ? { ...l, created_by: x.created_by } : x)))}
+        />
+      )}
     </section>
   );
 }

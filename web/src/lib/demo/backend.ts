@@ -7,13 +7,14 @@
 //   - OAuth redirects are simulated locally instead of leaving the page
 //   - file bytes live in the tab, not in a cloud account
 
-import { ApiError, type Account, type APIKey, type FileNode, type PresignedURL, type RecentItem,
+import { ApiError, type Account, type APIKey, type FileNode, type RecentItem,
   type Principal, type Privilege, type ProviderDescriptor, type Role, type Settings,
   type UploadChoice, type User, type Visibility } from "../api";
-import { canSee, changeShares, directory, fileAccess, grant, listRoot, moveFiles, myUsage, ownsFile,
+import { changeShares, directory, fileAccess, grant, listRoot, moveFiles, myUsage, ownsFile,
   requireModifiable, requirePrivilege, requireVisible, requireWritableFolder, sharedByMe, sharedWithMe,
   poolContent, requirePool, seesPool, usageByUser, view } from "./access";
 import { advanceScans, isDiscoveredNode, latestScans, nextSync, startScan, stopScan } from "./discovery";
+import { publicLinks } from "./links";
 import { favorites, recent, recordUse, setFavorite } from "./personal";
 import { listing, search as searchFiles } from "./search";
 import { DEMO_PASSWORD } from "./credentials";
@@ -584,57 +585,9 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     return send(undefined);
   }
 
-  // --- Presigned links ----------------------------------------------------
-  if (method === "GET" && path === "/api/presigned") {
-    const me = currentUser();
-    requirePrivilege(me, "files.download");
-    const fileId = params.has("file_id") ? Number(params.get("file_id")) : null;
-    if (fileId != null) requireVisible(me, fileId);
-    // A link works only while whoever made it can still see the file. The
-    // file's owner is also told about those that don't.
-    const works = (l: PresignedURL) => {
-      const maker = state.users.find((u) => u.email === l.created_by);
-      const file = state.files.find((f) => f.id === l.file_id);
-      return !!maker && !!file && canSee(maker, file);
-    };
-    return send(state.presigned
-      .filter((l) => (fileId == null ? l.created_by === me.email
-        : l.file_id === fileId && (l.created_by === me.email || ownsFile(me, fileId))))
-      .map((l) => ({ ...l, working: works(l) }))
-      .filter((l) => l.working || (fileId != null && ownsFile(me, fileId)))
-      .sort((a, b) => b.id - a.id));
-  }
-  if (method === "POST" && path === "/api/presigned") {
-    const id = Number((b as Record<string, unknown>).file_id);
-    const me = currentUser();
-    requirePrivilege(me, "files.download");
-    const file = requireVisible(me, id);
-    if (file.is_dir) throw new ApiError(400, "presigned links support single files only");
-    if (file.downloadable === false) throw new ApiError(409, "this item cannot be downloaded from its provider");
-    const hours = Number((b as Record<string, unknown>).expires_in_hours) || 0;
-    const t = token(12);
-    const link: PresignedURL = {
-      id: nextId(), token: t, file_id: file.id, file_name: file.name,
-      created_at: now(),
-      expires_at: hours > 0 ? new Date(Date.now() + hours * 3_600_000).toISOString() : null,
-      downloads: 0, created_by: me.email, working: true,
-      url: `${location.origin}${import.meta.env.BASE_URL}s/${t}`,
-    };
-    state.presigned.push(link);
-    persist();
-    return send(link);
-  }
-  const presignedId = path.match(/^\/api\/presigned\/(\d+)$/);
-  if (method === "DELETE" && presignedId) {
-    const me = currentUser();
-    requirePrivilege(me, "files.download");
-    const link = state.presigned.find((p) => p.id === Number(presignedId[1]));
-    if (!link || (link.created_by !== me.email && !ownsFile(me, link.file_id))) {
-      throw new ApiError(404, "link not found");
-    }
-    state.presigned = state.presigned.filter((p) => p !== link);
-    persist();
-    return send(undefined);
+  // --- Public links -------------------------------------------------------
+  if (path === "/api/presigned" || path.startsWith("/api/presigned/")) {
+    return send(publicLinks(currentUser(), method, path, params, (b ?? {}) as Record<string, unknown>));
   }
 
   throw new ApiError(404, `demo backend has no route for ${method} ${path}`);

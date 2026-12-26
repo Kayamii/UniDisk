@@ -12,6 +12,19 @@ All notable changes to UniDisk are documented here. The format is based on
   Docs, is listed in a file in the archive. Admins choose how large a folder can be
   under Storage Pool (20 GB and 10,000 files and folders by default). API: `GET
   /api/files/{id}/zip`.
+- **Public links to folders**: visitors look around in the folder and download files,
+  or all of it as a ZIP, without an account.
+- **Public links can have a password, a download limit and a note**, and can be
+  changed later. A new page, **Public links**, lists yours with how they were
+  used, to change or revoke them.
+- `shares.manage`, a privilege to see and revoke everyone's public links. Admins have it.
+
+### Changed
+- Removing a public link now keeps it in the list for 90 days, as revoked.
+- A public link stops working when whoever made it loses the privilege to download files.
+- API: `GET /api/presigned` lists your links also when they're revoked or the item can't be
+  opened now. `status` says whether one works; `working` is only about who made it.
+- A public link that doesn't work shows people a page that says so. Programs still get JSON.
 
 ## [1.7.0] — 2026-12-26
 

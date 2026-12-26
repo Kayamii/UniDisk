@@ -75,8 +75,8 @@ without caring where each file physically lives.
   change. No open sign-up.
 - **API keys** — generate scoped keys (file permissions only, never exceeding
   yours) to use UniDisk as storage from apps, scripts, and web servers.
-- **Presigned share links** — create public, expiring, direct-download URLs for
-  a file (S3-style), via the UI or the API.
+- **Public links** — for files and folders, with an expiry, a password and a
+  download limit if you like, via the UI or the API. See and revoke them in one place.
 - **Encryption at rest** — provider credentials/tokens are AES-256-GCM encrypted
   in the database.
 - **Single binary, single container** — Go backend + React SPA, SQLite storage.
@@ -236,7 +236,7 @@ Everything is optional except the bootstrap admin on first run.
 | `UNIDISK_JWT_SECRET` | random each boot | Signs session tokens. **Set a fixed value in production** or users are logged out on restart. |
 | `UNIDISK_ENCRYPTION_KEY` | auto-generated, persisted | Encrypts provider credentials at rest. Leave empty to auto-manage. |
 | `UNIDISK_PUBLIC_URL` | auto-detected | Force a fixed base URL for share links / OAuth redirects. Empty = detect from the request (works by IP, DNS, or behind a proxy). |
-| `UNIDISK_TRUSTED_PROXIES` | empty | Reverse proxies (IPs or CIDR ranges, comma-separated) whose `X-Forwarded-For` identifies the client, for throttling failed sign-ins. Set it behind a proxy, to the proxy's own address (e.g. `172.18.0.5`) rather than a wide range, and publish UniDisk's port on `127.0.0.1` only. |
+| `UNIDISK_TRUSTED_PROXIES` | empty | Reverse proxies (IPs or CIDR ranges, comma-separated) whose `X-Forwarded-For` identifies the client: for throttling failed sign-ins and wrong passwords of public links, and to tell a link's visitors apart. Set it behind a proxy, to the proxy's own address (e.g. `172.18.0.5`) rather than a wide range, and publish UniDisk's port on `127.0.0.1` only. |
 | `UNIDISK_ADDR` | `:8080` | Listen address inside the container. |
 | `UNIDISK_DATA_DIR` | `/data` | Where the SQLite DB and key file live (mount a volume here). |
 | `UNIDISK_UPLOAD_SPOOL_GB` | `10` | How much disk space in the data directory [large uploads to pCloud](#large-uploads) may use while their parts come in. `0` turns that off; they're then sent in one request. |
@@ -296,7 +296,7 @@ The first admin is seeded from env. Admins create users under **Users**, assign 
 role, and set a temporary password (the user must change it at first login).
 Define custom roles under **Roles** by ticking privileges:
 `files.view`, `files.upload`, `files.download`, `files.delete`, `files.all`,
-`providers.manage`, `users.manage`, `roles.manage`, `settings.manage`.
+`providers.manage`, `users.manage`, `roles.manage`, `settings.manage`, `shares.manage`.
 
 **Sharing.** Uploading at the top level asks who can see the files: only you,
 everyone, or specific people and roles. Later, choose **Share** in an item's
@@ -327,8 +327,8 @@ what's inside it, but not the shared folder itself. The role's privileges
 still apply on top: a Viewer can't upload even with an edit share. Content
 indexed from a provider is visible to `files.all` users until it's shared.
 Anything else answers 404, so private files can't be discovered by id.
-A public link works only while the person who created it can still see the
-file. Deleting a user keeps their files and connected accounts: they move to
+A [public link](#public-links) works only while the person who created it can still see
+the item, and may download files. Deleting a user keeps their files and connected accounts: they move to
 whoever deleted them. Note that whoever can manage roles or users can
 give themselves `files.all`, so treat those privileges as full access to
 files.
@@ -594,14 +594,36 @@ Each user can download 3 folders at a time. A folder can hold up to 20 GB and 10
 **Storage Pool**; a larger one has to be downloaded folder by folder. If a proxy in front
 of UniDisk limits how long a request takes, allow enough for the largest one.
 
-### Presigned share links
-From a file's menu → **Share** (**Public link** for a file shared with you),
-choose how long it works and get a public URL like
-`https://your-unidisk/s/<token>` that anyone can download from — no login. The
-same dialog lists the file's active links and removes them; the file's owner
-also sees and can remove links made by people it's shared with. All of this
-needs `files.download`. Also available
-via `POST /api/presigned`.
+### Public links
+From the menu of a file or folder → **Share** (**Public link** for something shared with
+you), choose how long it works and get an address like `https://your-unidisk/s/<token>`.
+Whoever has it needs no account. A link to a file downloads it. A link to a folder opens a
+page to look around in it, also in what's added later, and to download files or
+all of it as a ZIP.
+
+**Password, limit and note** has more choices:
+- a **password** of 4 to 72 characters. Visitors enter it once in 12 hours. It can be
+  changed but not shown again;
+- a **limit** of downloads, after which the link answers `410 Gone`. A ZIP counts as
+  one download, and so does each file downloaded from a folder. Looking doesn't count.
+  A browser that started a download can go on with it for a day if it broke off;
+- a **note** that only you, the item's owner and whoever manages links see.
+
+With a password or a limit, the link opens a page with a download button first. Programs add
+`?download=1` to a link to a file; for a password they send it as the form field
+`password` in a `POST` to the link, and keep the cookie. With a limit, a cookie from the
+download also lets them get the rest of it without counting again.
+
+**Public links** in the menu lists yours, with how often they were downloaded and when they
+were last used, also those that don't work now because the item was deleted or isn't shared with
+you any more. There you change them, see the last 50 uses, or revoke them, which works at once.
+Revoked links stay in the list for 90 days, and uses are remembered as long.
+UniDisk doesn't store visitors' addresses, only a code that tells one link's visitors
+apart; people behind the same connection count as one.
+
+Making links needs `files.download`. An item's owner sees and can change or remove every
+link to it. With `shares.manage` (Admins have it) you see and can revoke everyone's,
+but only get the address if you can manage the item as well.
 
 ---
 
@@ -646,9 +668,11 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `GET` | `/api/files/favorites` | Your favorites, with the folders they're in (`&type=&sort=&order=` as for a folder); signed-in sessions only |
 | `PUT` / `DELETE` | `/api/files/{id}/favorite` | Add an item to your favorites / remove it; signed-in sessions only. Listings mark favorites with `favorite` |
 | `GET` | `/api/directory?q=<email>` | Users (searches of 2+ characters, at most 10) and roles to share with; signed-in sessions only, not API keys |
-| `POST` | `/api/presigned` | Create a public share link |
-| `GET` | `/api/presigned?file_id=<id>` | A file's public links: all of them for its owner (`working` is false while whoever made one can't open the file), otherwise your own. Without `file_id`, all links you made |
-| `DELETE` | `/api/presigned/{id}` | Remove a link you made, or any link to a file you own |
+| `POST` | `/api/presigned` | Create a [public link](#public-links) to a file or folder: `{"file_id":7}`, optionally with `expires_in_hours`, `password` (4 to 72 characters), `max_downloads` and `label`. Answers with its `url`. All of `/api/presigned` is for signed-in sessions only |
+| `GET` | `/api/presigned?file_id=<id>` | An item's public links that aren't revoked: all of them for its owner (`working` is false while whoever made one can't open the item), otherwise your own. Without `file_id`, all links you made, and with `?all=1` and `shares.manage` everyone's. `status` is `working`, `unavailable`, `used_up`, `expired` or `revoked` |
+| `PUT` | `/api/presigned/{id}` | Change a link you made, or any to an item you own: the options above, and what you leave out stays. `""` removes the password, and `0` the limit or the expiry. `409` if it's revoked |
+| `GET` | `/api/presigned/{id}/activity` | The last 50 uses of a link: `at`, `kind` (`opened` or `downloaded`), `client`, `name` and `visitor`, a number |
+| `DELETE` | `/api/presigned/{id}` | Revoke a link you made, any to an item you own, or with `shares.manage` any at all |
 | `GET` | `/api/me/usage` | What you store: total, by type, 10 largest files, items shared, what `trash` and `versions` take on top, and the free space for everyone |
 | `GET` | `/api/stats` | Pool capacity, accounts, and under `content` what's stored: files and bytes in total, `by_origin`, `by_account` and `by_type` (up to a minute old in a large pool), what `trash` and `versions` take on top, and with `files.all` the 10 `largest` files. Needs `files.all` or `providers.manage` as well as `files.view` |
 | `GET` | `/api/stats/users` | Files and bytes per user; same access as `/api/stats` |
@@ -659,7 +683,9 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `PUT` | `/api/accounts/{id}` | Scan the account again every `sync_interval_minutes`: 60 to 43200, or 0 for off |
 | `GET` | `/api/version` | The running version, for signed-in users and API keys |
 | `GET` | `/api/scans` | Latest scan per account: status, progress, items added, updated and removed, error |
-| `GET` | `/s/{token}` | Public download (no auth) |
+| `GET` | `/s/{token}` | A public link (no auth): the file, or a page for a folder, a password or a limited download. `404` if it doesn't work, `401` without the password, `410` when it's used up |
+| `POST` | `/s/{token}` | Enter a link's password (form field `password`); `429` after too many wrong ones |
+| `GET` | `/s/{token}/f/{id}`, `/s/{token}/zip?folder=<id>` | A file or folder in a linked folder, and a folder as a ZIP (without `folder`, all of it) |
 
 ---
 

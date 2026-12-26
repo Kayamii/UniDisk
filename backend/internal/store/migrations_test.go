@@ -104,6 +104,10 @@ func TestMigrateV100DatabasePreservesData(t *testing.T) {
 		t.Fatalf("presigned link lost: %d, %v", links, err)
 	}
 
+	if l, _, err := st.ResolvePresigned(ctx, "tok"); err != nil || l.HasPassword || l.MaxDownloads != nil || l.ExpiresAt != nil || l.RevokedAt != nil || l.IsDir {
+		t.Fatalf("an old link: %+v, %v", l, err)
+	}
+
 	// Names are untouched, duplicates at the root included.
 	names := map[int64]string{}
 	rows, err := st.db.Query(`SELECT id, name FROM files WHERE parent_id IS NULL`)

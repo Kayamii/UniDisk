@@ -2,7 +2,7 @@
 // to make the public demo look like a real, lived-in UniDisk instance.
 
 import type {
-  Account, APIKey, FileNode, PresignedURL, Privilege, RecentItem, Role, Scan, Settings, User,
+  Account, APIKey, FileNode, LinkEvent, PresignedURL, Privilege, RecentItem, Role, Scan, Settings, User,
 } from "../api";
 import type { DemoShare } from "./access";
 import { buildIndex, templateTotals } from "./discovery";
@@ -17,7 +17,7 @@ function daysAgo(n: number): string {
 
 export const ALL_PRIVILEGES: Privilege[] = [
   "files.view", "files.upload", "files.download", "files.delete", "files.all",
-  "providers.manage", "users.manage", "roles.manage", "settings.manage",
+  "providers.manage", "users.manage", "roles.manage", "settings.manage", "shares.manage",
 ];
 
 export const DEMO_ADMIN: User = {
@@ -111,13 +111,26 @@ export function seedApiKeys(): APIKey[] {
   ];
 }
 
-export function seedPresigned(): PresignedURL[] {
+/** A public link as stored: what depends on who asks, or when, isn't. */
+export type DemoLink = Omit<PresignedURL, "file_name" | "is_dir" | "url" | "working" | "status" | "can_change" | "created_by"> & {
+  created_by: string;
+  events: LinkEvent[];
+};
+
+export function seedPresigned(): DemoLink[] {
+  const link = (id: number, token: string, file_id: number, more: Partial<DemoLink>): DemoLink => ({
+    id, token, file_id, created_at: daysAgo(3), expires_at: null, downloads: 0, label: "", has_password: false, max_downloads: null,
+    last_used_at: null, revoked_at: null, visitors: 0, created_by: DEMO_ADMIN.email, events: [], ...more,
+  });
   return [
-    {
-      id: 1, token: "kR3xN8pQ2vLm", file_id: 21, file_name: "quarterly-report.pdf",
-      created_at: daysAgo(3), expires_at: daysAgo(-4), downloads: 12, created_by: DEMO_ADMIN.email, working: true,
-      url: `${location.origin}${import.meta.env.BASE_URL}s/kR3xN8pQ2vLm`,
-    },
+    link(1, "kR3xN8pQ2vLm", 21, {
+      expires_at: daysAgo(-4), downloads: 12, last_used_at: daysAgo(0.1), visitors: 3, label: "Board members",
+      events: [
+        { at: daysAgo(0.1), kind: "downloaded", client: "phone", name: "quarterly-report.pdf", visitor: 3 },
+        { at: daysAgo(1), kind: "downloaded", client: "computer", name: "quarterly-report.pdf", visitor: 1 },
+        { at: daysAgo(2), kind: "downloaded", client: "program", name: "quarterly-report.pdf", visitor: 2 },
+      ],
+    }),
   ];
 }
 

@@ -57,6 +57,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 }
 
+/** Whether someone can make public links, or manage everyone's. */
+export const seesLinks = (can: AuthState["can"]) => can("files.download") || can("shares.manage");
 /** Who sees the connected accounts and how full they are; as on the server. */
 export const seesPool = (can: AuthState["can"]) => can("files.all") || can("providers.manage");
 

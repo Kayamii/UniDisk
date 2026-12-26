@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
-import { seesPool, useAuth } from "./lib/auth";
+import { seesLinks, seesPool, useAuth } from "./lib/auth";
 import { FavoritesProvider } from "./lib/favorites";
 import { UploadsProvider } from "./lib/uploads";
 import { AppLayout } from "./components/AppLayout";
@@ -9,6 +9,7 @@ import { ChangePasswordPage } from "./pages/ChangePasswordPage";
 import { FilesPage } from "./pages/FilesPage";
 import { PoolPage } from "./pages/PoolPage";
 import { MyStoragePage } from "./pages/MyStoragePage";
+import { LinksPage } from "./pages/LinksPage";
 import { ProvidersPage } from "./pages/ProvidersPage";
 import { TransfersPage } from "./pages/TransfersPage";
 import { TrashPage } from "./pages/TrashPage";
@@ -60,11 +61,12 @@ export default function App() {
           {can("files.view") && <Route path="/transfers" element={<TransfersPage />} />}
           {can("files.delete") && <Route path="/trash" element={<TrashPage key={key} />} />}
           {can("files.view") && <Route path="/pool" element={seesPool(can) ? <PoolPage /> : <MyStoragePage />} />}
+          {seesLinks(can) && <Route path="/links" element={<LinksPage />} />}
           {can("files.view") && <Route path="/keys" element={<ApiKeysPage />} />}
           {can("providers.manage") && <Route path="/providers" element={<ProvidersPage />} />}
           {can("users.manage") && <Route path="/users" element={<UsersPage />} />}
           {can("roles.manage") && <Route path="/roles" element={<RolesPage />} />}
-          <Route path="*" element={<Navigate to={can("files.view") ? "/" : "/account"} replace />} />
+          <Route path="*" element={<Navigate to={can("files.view") ? "/" : seesLinks(can) ? "/links" : "/account"} replace />} />
           <Route path="/account" element={<ChangePasswordPage />} />
         </Routes>
       </AppLayout>

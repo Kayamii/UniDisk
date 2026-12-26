@@ -121,6 +121,9 @@ func (s *Service) StartPurger() *Purger {
 				s.purgeExpired(p.ctx, time.Now())
 				s.pruneVersions(p.ctx, time.Now())
 				s.cleanUploads(p.ctx, time.Now())
+				if err := s.store.ForgetLinks(p.ctx, time.Now()); err != nil {
+					log.Printf("public links: forget old ones: %v", err)
+				}
 				next.Reset(purgeEvery)
 			}
 		}

@@ -100,12 +100,17 @@ var otherRoutes = map[string]string{
 	"POST /api/keys":                                  "the caller's own keys",
 	"DELETE /api/keys/{id}":                           "the caller's own keys",
 	"GET /api/presigned":                              "the caller's own links; all of a file's for its owner",
-	"DELETE /api/presigned/{id}":                      "the caller's own links; any of a file's for its owner",
+	"DELETE /api/presigned/{id}":                      "the caller's own links; any of a file's for its owner; any with shares.manage",
 	"POST /api/files/{id}/stream":                     "session only, and who can open the file; see content_range_test.go",
 	"POST /api/files/{id}/zip":                        "session only, and who can open the folder; see zip_test.go",
 	"GET /api/files/{id}/zip":                         "who can open the folder; see zip_test.go",
 	"GET /api/zip/{token}":                            "the token's user while they can open the folder; see zip_test.go",
 	"GET /api/stream/{token}":                         "the token's user while they can open the file, media only; see content_range_test.go",
+	"PUT /api/presigned/{id}":                         "the caller's own links; any of a file's for its owner",
+	"GET /api/presigned/{id}/activity":                "the caller's own links; any of a file's for its owner",
+	"POST /s/{token}":                                 "public link: its password; see links_test.go",
+	"GET /s/{token}/f/{id}":                           "public link to a folder: what's in it; see links_test.go",
+	"GET /s/{token}/zip":                              "public link to a folder: what's in it; see links_test.go",
 	"GET /s/{token}":                                  "public link: anyone with the token, by design",
 }
 

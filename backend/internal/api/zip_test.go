@@ -241,7 +241,7 @@ func TestZipConnections(t *testing.T) {
 		e.handler.ServeHTTP(httptest.NewRecorder(), req)
 	}()
 	e.prov.ReadHook = nil
-	if n := e.srv.transfers.zipping(e.ids["owner"]); n != 0 || len(e.transfers("owner").Downloads) != 0 {
+	if n := e.srv.transfers.zipping(zipper(e.ids["owner"])); n != 0 || len(e.transfers("owner").Downloads) != 0 {
 		t.Errorf("%d still count", n)
 	}
 

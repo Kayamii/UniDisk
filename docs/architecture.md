@@ -187,7 +187,7 @@ pool, and new uploads start landing there without any migration.
 | Users, roles, privileges | SQLite | Admin-managed; no open sign-up |
 | Provider credentials & OAuth tokens | SQLite, **AES-256-GCM encrypted** | Key auto-generated and persisted in `/data` |
 | API keys | SQLite, hashed | Shown once at creation |
-| Share links | SQLite | Token, target file, expiry, download count |
+| Public links | SQLite | Token, file or folder, options (the password hashed), and 90 days of uses without addresses |
 
 Because `/data` holds both the database and the encryption key, it is the one
 thing to back up — and the one thing to protect.
@@ -256,7 +256,7 @@ Three layers guard every request:
    (`X-API-Key: udk_…`).
 2. **Privilege** — each endpoint requires one of `files.view`, `files.upload`,
    `files.download`, `files.delete`, `files.all`, `providers.manage`,
-   `users.manage`, `roles.manage`, `settings.manage`.
+   `users.manage`, `roles.manage`, `settings.manage`, `shares.manage`.
 3. **Access to the item** — on top of the privilege, every file route resolves
    what the caller can do with that item: *full* for the owner of its top-level
    folder and for `files.all`; *view* or *edit* when it, or a folder above it,
@@ -282,8 +282,14 @@ composed by ticking boxes. An API key can never hold a privilege its creator
 lacks, so a key is always a narrowing of its owner's access — never an
 escalation.
 
-Presigned share links are the one unauthenticated path: `GET /s/{token}` serves
-a single file until its expiry, and can be revoked at any time.
+Public links are the one unauthenticated path to stored content. `/s/{token}` serves a
+file or a folder, as long as the link isn't expired, revoked or used up, and only while
+whoever made it can see the item. What isn't in the linked folder doesn't exist there. The
+pages are Go templates with their own strict Content Security Policy: no scripts, nothing
+loaded, and not the app. A password is stored as a bcrypt hash; knowing it gives a
+signed cookie for that link's path only, and changing it makes the cookie worthless.
+Downloads are counted in the same statement that checks the limit, so two visitors can't
+both have the last one.
 
 ## Deployment shape
 
