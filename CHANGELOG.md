@@ -6,6 +6,13 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Folders can be downloaded** as a ZIP archive, from the folder's menu. It's made
+  while it's sent, so it needs no disk space. What can't be downloaded, like Google
+  Docs, is listed in a file in the archive. Admins choose how large a folder can be
+  under Storage Pool (20 GB and 10,000 files by default). API: `GET
+  /api/files/{id}/zip`.
+
 ## [1.7.0] — 2026-12-26
 
 Large files survive a bad connection: uploads and downloads go on where they broke
@@ -17,11 +24,6 @@ backup. Read
 first.
 
 ### Added
-- **Folders can be downloaded** as a ZIP archive, from the folder's menu. It's made
-  while it's sent, so it needs no disk space. What can't be downloaded, like Google
-  Docs, is listed in a file in the archive. Admins choose how large a folder can be
-  under Storage Pool (20 GB and 10,000 files by default). API: `GET
-  /api/files/{id}/zip`.
 - **Videos and sound start playing at once** in the preview and can be skipped
   through, instead of being loaded whole first. API: `POST
   /api/files/{id}/stream` makes an address for a player (signed-in sessions only).
