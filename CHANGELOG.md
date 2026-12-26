@@ -19,7 +19,9 @@ All notable changes to UniDisk are documented here. The format is based on
   in its menu lists them to download, restore or delete. The last 10 of each file
   are kept; admins choose how many, and for how long, under Storage Pool. API:
   `?on_conflict=version|rename` for uploads, `POST /api/files/conflicts`,
-  `PUT /api/files/{id}/content`, and `/api/files/{id}/versions`.
+  `PUT /api/files/{id}/content`, `/api/files/{id}/versions`, and in
+  `PUT /api/settings` `versions_keep` (1 to 100) and `versions_max_age_days` (0
+  for no limit, up to 3650).
 - Storage Pool and My storage say how much the recycle bin and older versions
   take. API: `trash` and `versions` in `GET /api/me/usage` and in `content` of
   `GET /api/stats`.

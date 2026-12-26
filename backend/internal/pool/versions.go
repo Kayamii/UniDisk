@@ -14,16 +14,51 @@ import (
 // at a provider, like the file it was, so this works the same on all of them.
 
 // Replace streams new content into a file. What it had becomes a version.
-func (s *Service) Replace(ctx context.Context, by int64, f *store.File, size int64, mimeType string, r io.Reader) (*store.File, error) {
+func (s *Service) Replace(ctx context.Context, by store.Caller, f *store.File, size int64, mimeType string, r io.Reader) (*store.File, error) {
 	return s.upload(ctx, f.Name, size, mimeType, r, func(c store.FileContent) (*store.File, error) {
-		return s.store.ReplaceContent(ctx, f.ID, by, c, time.Now(), s.isDeleting)
+		return s.store.ReplaceContent(ctx, by, f.ID, c, time.Now(), s.isDeleting)
 	})
+}
+
+// UploadOver is Upload for a name that may be taken, also only once the bytes
+// are sent. With replace, they become that file's new content (replaced is
+// true then), else the file gets a free name.
+func (s *Service) UploadOver(ctx context.Context, by store.Caller, parentID *int64, name string, size int64, mimeType string, replace bool, r io.Reader) (f *store.File, replaced bool, err error) {
+	f, err = s.upload(ctx, name, size, mimeType, r, func(c store.FileContent) (*store.File, error) {
+		for {
+			try := name
+			taken, err := s.store.NameConflicts(ctx, by.UserID, parentID, []string{name})
+			if err != nil {
+				return nil, err
+			}
+			if len(taken) > 0 && replace && !taken[0].IsDir {
+				f, err := s.store.ReplaceContent(ctx, by, taken[0].ID, c, time.Now(), s.isDeleting)
+				if errors.Is(err, store.ErrNotFound) {
+					continue // deleted just now
+				}
+				replaced = err == nil
+				return f, err
+			}
+			if !replace {
+				if try, err = s.store.FreeName(ctx, by.UserID, parentID, name); err != nil {
+					return nil, err
+				}
+			}
+			f, err := s.createUploaded(ctx, by.UserID, parentID, try, c)
+			// Taken since the look above: look again, unless it's by a folder.
+			if errors.Is(err, store.ErrNameTaken) && (!replace || len(taken) == 0) {
+				continue
+			}
+			return f, err
+		}
+	})
+	return f, replaced, err
 }
 
 // RestoreVersion brings an older version of a file back; see
 // store.RestoreVersion.
-func (s *Service) RestoreVersion(ctx context.Context, fileID, version int64) (*store.File, error) {
-	return s.store.RestoreVersion(ctx, fileID, version, time.Now(), s.isDeleting, func(id int64) bool {
+func (s *Service) RestoreVersion(ctx context.Context, by store.Caller, fileID, version int64) (*store.File, error) {
+	return s.store.RestoreVersion(ctx, by, fileID, version, time.Now(), s.isDeleting, func(id int64) bool {
 		_, busy := s.deletingVersions.Load(id)
 		return busy
 	})
@@ -48,35 +83,41 @@ func (s *Service) DeleteVersion(ctx context.Context, fileID, version int64) erro
 	if _, busy := s.deletingVersions.Load(version); busy {
 		return ErrDeleting
 	}
-	return s.deleteVersions(ctx, []store.StoredObject{{FileID: fileID, AccountID: v.AccountID, RemoteID: v.RemoteID, VersionID: v.ID}})
+	deleted, err := s.deleteVersions(ctx, []store.StoredObject{{FileID: fileID, AccountID: v.AccountID, RemoteID: v.RemoteID, VersionID: v.ID}})
+	if err == nil && deleted == 0 {
+		return store.ErrNotFound // restored, or deleted by someone else, just now
+	}
+	return err
 }
 
-// deleteVersions deletes versions from their providers and then from UniDisk.
+// deleteVersions deletes versions from their providers and then from UniDisk,
+// and returns how many; those restored or being deleted meanwhile are left out.
 // What a provider won't delete is kept and counted in the *DeleteError. It
 // stops between two batches when ctx ends.
-func (s *Service) deleteVersions(ctx context.Context, versions []store.StoredObject) error {
+func (s *Service) deleteVersions(ctx context.Context, versions []store.StoredObject) (deleted int, err error) {
 	run := s.newDeletion()
 	defer run.refreshUsage()
 	sum := &DeleteError{Total: len(versions)}
 	for len(versions) > 0 {
 		if err := ctx.Err(); err != nil {
-			return err
+			return deleted, err
 		}
 		batch := versions[:min(deleteBatch, len(versions))]
 		versions = versions[len(batch):]
-		failed, err := run.versions(context.WithoutCancel(ctx), batch)
+		done, failed, err := run.versions(context.WithoutCancel(ctx), batch)
 		if err != nil {
-			return err
+			return deleted, err
 		}
+		deleted += done
 		sum.Failed += failed
 	}
 	if sum.Failed > 0 {
-		return sum
+		return deleted, sum
 	}
-	return nil
+	return deleted, nil
 }
 
-func (d *deletion) versions(ctx context.Context, batch []store.StoredObject) (failed int, err error) {
+func (d *deletion) versions(ctx context.Context, batch []store.StoredObject) (done, failed int, err error) {
 	var ids []int64
 	for _, v := range batch {
 		if _, busy := d.deletingVersions.LoadOrStore(v.VersionID, true); !busy {
@@ -88,7 +129,7 @@ func (d *deletion) versions(ctx context.Context, batch []store.StoredObject) (fa
 	// current content.
 	left, err := d.store.VersionsLeft(ctx, ids)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	mine := make([]store.StoredObject, 0, len(ids))
 	for _, v := range batch {
@@ -98,7 +139,7 @@ func (d *deletion) versions(ctx context.Context, batch []store.StoredObject) (fa
 		}
 	}
 	deleted := d.batch(ctx, mine)
-	return len(mine) - len(deleted), d.store.Forget(ctx, deleted)
+	return len(deleted), len(mine) - len(deleted), d.store.Forget(ctx, deleted)
 }
 
 // pruneVersions deletes the versions that the settings say not to keep.
@@ -111,7 +152,7 @@ func (s *Service) pruneVersions(ctx context.Context, now time.Time) {
 	if len(versions) == 0 {
 		return
 	}
-	err = s.deleteVersions(ctx, versions)
+	deleted, err := s.deleteVersions(ctx, versions)
 	var failed *DeleteError
 	switch {
 	case errors.As(err, &failed):
@@ -121,6 +162,6 @@ func (s *Service) pruneVersions(ctx context.Context, now time.Time) {
 			log.Printf("file versions: %v; trying again in an hour", err)
 		}
 	default:
-		log.Printf("file versions: deleted %d older versions", len(versions))
+		log.Printf("file versions: deleted %d older versions", deleted)
 	}
 }

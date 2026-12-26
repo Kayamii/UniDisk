@@ -95,37 +95,38 @@ type Version struct {
 // old one as a version. Nothing changes, and the new bytes aren't needed, if
 // the file is gone or in the recycle bin (ErrNotFound) or being deleted for
 // good (ErrBeingDeleted; deleting says which items are).
-func (s *Store) ReplaceContent(ctx context.Context, id, by int64, c FileContent, now time.Time, deleting func(id int64) bool) (*File, error) {
-	return s.changeContent(ctx, id, now, deleting, func(*sql.Tx) (*FileContent, *int64, int64, error) {
-		return &c, &by, now.Unix(), nil
+func (s *Store) ReplaceContent(ctx context.Context, by Caller, id int64, c FileContent, now time.Time, deleting func(id int64) bool) (*File, error) {
+	return s.changeContent(ctx, by, id, now, deleting, func(*sql.Tx) (*FileContent, *int64, int64, error) {
+		return &c, &by.UserID, now.Unix(), nil
 	})
 }
 
 // RestoreVersion makes a version a file's current content again. What it
 // replaces becomes a version itself. versionDeleting says which versions are
 // being deleted at their provider: those are gone (ErrNotFound).
-func (s *Store) RestoreVersion(ctx context.Context, id, version int64, now time.Time, deleting, versionDeleting func(id int64) bool) (*File, error) {
-	return s.changeContent(ctx, id, now, deleting, func(tx *sql.Tx) (*FileContent, *int64, int64, error) {
+func (s *Store) RestoreVersion(ctx context.Context, by Caller, id, version int64, now time.Time, deleting, versionDeleting func(id int64) bool) (*File, error) {
+	return s.changeContent(ctx, by, id, now, deleting, func(tx *sql.Tx) (*FileContent, *int64, int64, error) {
 		if versionDeleting(version) {
 			return nil, nil, 0, ErrNotFound
 		}
 		var c FileContent
-		var by *int64
+		var uploader *int64
 		var at int64
 		err := tx.QueryRowContext(ctx,
 			`DELETE FROM file_versions WHERE id = ? AND file_id = ?
 			 RETURNING account_id, remote_id, size_bytes, mime_type, uploaded_by, uploaded_at`, version, id).
-			Scan(&c.AccountID, &c.RemoteID, &c.SizeBytes, &c.MimeType, &by, &at)
+			Scan(&c.AccountID, &c.RemoteID, &c.SizeBytes, &c.MimeType, &uploader, &at)
 		if errors.Is(err, sql.ErrNoRows) {
 			err = ErrNotFound
 		}
-		return &c, by, at, err
+		return &c, uploader, at, err
 	})
 }
 
 // changeContent keeps the current content as a version and puts what next
-// returns in its place: the content, who uploaded it and when.
-func (s *Store) changeContent(ctx context.Context, id int64, now time.Time, deleting func(id int64) bool,
+// returns in its place: the content, who uploaded it and when. The caller must
+// be able to change the file now, however long ago their upload began.
+func (s *Store) changeContent(ctx context.Context, c Caller, id int64, now time.Time, deleting func(id int64) bool,
 	next func(tx *sql.Tx) (*FileContent, *int64, int64, error)) (*File, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -141,6 +142,9 @@ func (s *Store) changeContent(ctx context.Context, id int64, now time.Time, dele
 	case f.IsDir:
 		return nil, ErrNotAFile
 	}
+	if err := checkCanChange(ctx, tx, c, f); err != nil {
+		return nil, err
+	}
 	chain, err := ancestorIDs(ctx, tx, id)
 	if err != nil {
 		return nil, err
@@ -150,7 +154,7 @@ func (s *Store) changeContent(ctx context.Context, id int64, now time.Time, dele
 			return nil, ErrBeingDeleted
 		}
 	}
-	c, by, at, err := next(tx)
+	content, uploader, at, err := next(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -164,12 +168,12 @@ func (s *Store) changeContent(ctx context.Context, id int64, now time.Time, dele
 			return nil, err
 		}
 	}
-	if err := forgetIndexed(ctx, tx, c.AccountID, c.RemoteID); err != nil {
+	if err := forgetIndexed(ctx, tx, content.AccountID, content.RemoteID); err != nil {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE files SET account_id = ?, remote_id = ?, size_bytes = ?, mime_type = ?, content_by = ?, content_at = ?, updated_at = ?
-		  WHERE id = ?`, c.AccountID, c.RemoteID, c.SizeBytes, c.MimeType, by, at, now.UTC(), id); err != nil {
+		  WHERE id = ?`, content.AccountID, content.RemoteID, content.SizeBytes, content.MimeType, uploader, at, now.UTC(), id); err != nil {
 		return nil, err
 	}
 	f, err = s.scanFile(tx.QueryRowContext(ctx, `SELECT `+fileCols+` FROM files WHERE id = ?`, id))
@@ -177,6 +181,33 @@ func (s *Store) changeContent(ctx context.Context, id int64, now time.Time, dele
 		return nil, err
 	}
 	return f, tx.Commit()
+}
+
+// checkCanChange returns ErrNotFound or ErrCantChange unless the caller owns the
+// item or can edit the folder it's in.
+func checkCanChange(ctx context.Context, tx *sql.Tx, c Caller, f *File) error {
+	level, err := accessTo(ctx, tx, c, f.ID)
+	if err != nil || level == AccessFull {
+		return err
+	}
+	if level == AccessNone {
+		return ErrNotFound
+	}
+	if f.ParentID != nil {
+		if level, err = accessTo(ctx, tx, c, *f.ParentID); err != nil || level >= AccessEdit {
+			return err
+		}
+	}
+	return ErrCantChange
+}
+
+// keepUploader writes down who uploaded files that still have their first
+// content, before their user_id, which says that until then, changes.
+func keepUploader(ctx context.Context, tx *sql.Tx, where string, args ...any) error {
+	_, err := tx.ExecContext(ctx,
+		`UPDATE files SET content_by = user_id, content_at = CAST(strftime('%s', created_at) AS INTEGER)
+		  WHERE content_at IS NULL AND is_dir = 0 AND origin = 'managed' AND `+where, args...)
+	return err
 }
 
 // forgetIndexed removes what a scan recorded for an object that is UniDisk's:
@@ -243,7 +274,9 @@ func (s *Store) VersionByID(ctx context.Context, fileID, id int64) (*Version, er
 }
 
 // ExcessVersions lists the versions that the settings say not to keep. Those of
-// files in the recycle bin all stay, so that a file comes back as it was.
+// files in the recycle bin all stay, so that a file comes back as it was. The
+// order differs each time: some that a provider never deletes, always first,
+// would use up the failures after which its account is left alone.
 func (s *Store) ExcessVersions(ctx context.Context, now time.Time) ([]StoredObject, error) {
 	return s.storedObjects(ctx, `
 		SELECT v.file_id, v.account_id, v.remote_id, v.id
@@ -252,7 +285,7 @@ func (s *Store) ExcessVersions(ctx context.Context, now time.Time) ([]StoredObje
 		  JOIN settings s ON s.id = 1
 		 WHERE v.n > s.versions_keep
 		    OR (s.versions_max_age_days > 0 AND v.replaced_at < ? - s.versions_max_age_days * 86400)
-		 ORDER BY v.id`, now.Unix())
+		 ORDER BY RANDOM()`, now.Unix())
 }
 
 // VersionsLeft returns which of these versions still exist.

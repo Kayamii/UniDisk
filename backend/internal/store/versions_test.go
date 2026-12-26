@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +30,7 @@ func newVersionFixture(t *testing.T) *versionFixture {
 func (f *versionFixture) replace(t *testing.T, id int64, by Caller, remote string, size int64) {
 	t.Helper()
 	f.now = f.now.Add(time.Minute)
-	n, err := f.st.ReplaceContent(context.Background(), id, by.UserID, FileContent{f.acct.ID, remote, size, "text/plain"}, f.now, noneDeleting)
+	n, err := f.st.ReplaceContent(context.Background(), by, id, FileContent{f.acct.ID, remote, size, "text/plain"}, f.now, noneDeleting)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +74,7 @@ func TestReplaceAndRestoreContent(t *testing.T) {
 	ctx := context.Background()
 	id := f.plan
 	first := fmt.Sprintf("first%d", id)
+	f.share(t, f.plans, "user", f.bob.UserID, "edit")
 	f.want(t, "at first", id, first+" by alice@x")
 	f.replace(t, id, f.bob, "two", 20)
 	f.replace(t, id, f.alice, "three", 300)
@@ -83,19 +85,19 @@ func TestReplaceAndRestoreContent(t *testing.T) {
 		t.Errorf("the second content: %+v", v)
 	}
 	gone := vs[1].ID
-	if _, err := f.st.RestoreVersion(ctx, f.bobNotes, gone, f.now, noneDeleting, noneDeleting); !errors.Is(err, ErrNotFound) {
+	if _, err := f.st.RestoreVersion(ctx, f.bob, f.bobNotes, gone, f.now, noneDeleting, noneDeleting); !errors.Is(err, ErrNotFound) {
 		t.Errorf("another file's version: %v", err)
 	}
-	if _, err := f.st.RestoreVersion(ctx, id, gone, f.now, noneDeleting, func(v int64) bool { return v == gone }); !errors.Is(err, ErrNotFound) {
+	if _, err := f.st.RestoreVersion(ctx, f.alice, id, gone, f.now, noneDeleting, func(v int64) bool { return v == gone }); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a version whose bytes are being deleted: %v", err)
 	}
 	f.want(t, "nothing restored", id, "three by alice@x < two by bob@x < "+first+" by alice@x")
-	n, err := f.st.RestoreVersion(ctx, id, gone, f.now, noneDeleting, noneDeleting)
+	n, err := f.st.RestoreVersion(ctx, f.alice, id, gone, f.now, noneDeleting, noneDeleting)
 	if err != nil || n.SizeBytes != 1 || n.Name != "plan.txt" {
 		t.Fatalf("restore: %+v, %v", n, err)
 	}
 	f.want(t, "the first one restored", id, first+" by alice@x < three by alice@x < two by bob@x")
-	if _, err := f.st.RestoreVersion(ctx, id, gone, f.now, noneDeleting, noneDeleting); !errors.Is(err, ErrNotFound) {
+	if _, err := f.st.RestoreVersion(ctx, f.alice, id, gone, f.now, noneDeleting, noneDeleting); !errors.Is(err, ErrNotFound) {
 		t.Errorf("restored twice: %v", err)
 	}
 
@@ -104,6 +106,55 @@ func TestReplaceAndRestoreContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.want(t, "Alice is gone", id, first+" by  < three by  < two by bob@x")
+}
+
+// A file that never got new content has its uploader in user_id, which says
+// whose it is and can change.
+func TestTheFirstUploaderIsRemembered(t *testing.T) {
+	f := newVersionFixture(t)
+	ctx := context.Background()
+	first := func(id int64, by string) string { return fmt.Sprintf("first%d by %s", id, by) }
+	created, err := f.st.FileByID(ctx, f.bobNotes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.move(f.alice, nil, f.bobNotes); err != nil {
+		t.Fatal(err)
+	}
+	f.want(t, "Bob's, now at Alice's top level", f.bobNotes, first(f.bobNotes, "bob@x"))
+	if v, err := f.st.CurrentVersion(ctx, created); err != nil || !v.UploadedAt.Equal(created.CreatedAt.Truncate(time.Second)) {
+		t.Errorf("uploaded at %v (%v), want %v", v.UploadedAt, err, created.CreatedAt)
+	}
+	if err := f.st.DeleteUser(ctx, f.alice.UserID, f.carol.UserID); err != nil {
+		t.Fatal(err)
+	}
+	f.want(t, "Alice is gone", f.aliceRoot, first(f.aliceRoot, ""))
+	f.want(t, "Alice is gone, Bob isn't", f.bobNotes, first(f.bobNotes, "bob@x"))
+}
+
+// Access may be gone by the time an upload is through.
+func TestReplaceNeedsAccess(t *testing.T) {
+	f := newVersionFixture(t)
+	ctx := context.Background()
+	try := func(c Caller) error {
+		_, err := f.st.ReplaceContent(ctx, c, f.plan, FileContent{f.acct.ID, "x", 1, "text/plain"}, f.now, noneDeleting)
+		return err
+	}
+	if err := try(f.bob); !errors.Is(err, ErrNotFound) {
+		t.Errorf("without access: %v", err)
+	}
+	f.share(t, f.plan, "user", f.bob.UserID, "edit")
+	if err := try(f.bob); !errors.Is(err, ErrCantChange) {
+		t.Errorf("the file itself shared to edit: %v", err) // as for renaming
+	}
+	f.share(t, f.plans, "user", f.bob.UserID, "view")
+	if err := try(f.bob); !errors.Is(err, ErrCantChange) {
+		t.Errorf("the folder shared to view: %v", err)
+	}
+	f.share(t, f.plans, "user", f.bob.UserID, "edit")
+	if err := try(f.bob); err != nil {
+		t.Errorf("the folder shared to edit: %v", err)
+	}
 }
 
 func TestReplaceIsRefused(t *testing.T) {
@@ -122,12 +173,12 @@ func TestReplaceIsRefused(t *testing.T) {
 		{"nothing", 9999, noneDeleting, ErrNotFound},
 		{"in a folder being deleted", f.plan, inFolder, ErrBeingDeleted},
 	} {
-		if _, err := f.st.ReplaceContent(ctx, tc.id, f.alice.UserID, c, f.now, tc.deleting); !errors.Is(err, tc.want) {
+		if _, err := f.st.ReplaceContent(ctx, f.alice, tc.id, c, f.now, tc.deleting); !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v, want %v", tc.what, err, tc.want)
 		}
 	}
 	f.trash(t, f.alice, f.projects)
-	if _, err := f.st.ReplaceContent(ctx, f.plan, f.alice.UserID, c, f.now, noneDeleting); !errors.Is(err, ErrNotFound) {
+	if _, err := f.st.ReplaceContent(ctx, f.alice, f.plan, c, f.now, noneDeleting); !errors.Is(err, ErrNotFound) {
 		t.Errorf("in the recycle bin: %v", err)
 	}
 	var n int
@@ -155,6 +206,7 @@ func TestVersionsToDrop(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		slices.SortFunc(list, func(a, b StoredObject) int { return int(a.VersionID - b.VersionID) })
 		var out []string
 		for _, o := range list {
 			if o.VersionID == 0 || o.AccountID != f.acct.ID {
@@ -201,7 +253,7 @@ func TestVersionsAreStoredAndCounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.replace(t, f.plan, f.alice, "two", 20)
-	if _, err := f.st.ReplaceContent(ctx, f.plan, f.alice.UserID, FileContent{other.ID, "three", 300, "text/plain"}, f.now, noneDeleting); err != nil {
+	if _, err := f.st.ReplaceContent(ctx, f.alice, f.plan, FileContent{other.ID, "three", 300, "text/plain"}, f.now, noneDeleting); err != nil {
 		t.Fatal(err)
 	}
 	stored := func() string {

@@ -136,6 +136,7 @@ export function FilesPage({ scope }: { scope: Scope }) {
   const [clash, setClash] = useState<Clash | null>(null);
   // Whether the names of files to upload are being checked.
   const [checking, setChecking] = useState(false);
+  const checkingRef = useRef(false);
   const left = useRef(false);
   useEffect(() => {
     left.current = false;
@@ -309,9 +310,18 @@ export function FilesPage({ scope }: { scope: Scope }) {
 
   async function startUpload(files: File[]) {
     const folder = current.id;
-    // If it can't be checked, the upload itself says what's wrong.
+    if (checkingRef.current) { // dropped, as the button is off
+      toast.error("These files weren’t added", { description: "The ones before them were still being checked. Drop them again." });
+      return;
+    }
+    checkingRef.current = true;
     setChecking(true);
-    const taken = await api.conflicts(folder, files.map((f) => f.name)).catch(() => []);
+    let failed: string | null = null;
+    const taken = await api.conflicts(folder, files.map((f) => f.name)).catch((e) => {
+      failed = e instanceof ApiError ? e.message : "The server couldn’t be reached.";
+      return [];
+    });
+    checkingRef.current = false;
     if (left.current) {
       // Nobody to ask any more.
       if (folder != null) upload(files, folder);
@@ -319,7 +329,10 @@ export function FilesPage({ scope }: { scope: Scope }) {
       return;
     }
     setChecking(false);
-    if (taken.length > 0) setClash({ files, folder, taken });
+    // In a folder, the upload itself says if a name is taken. At the top level
+    // it would add a second item of that name.
+    if (failed != null && folder == null) toast.error("Nothing was uploaded", { description: failed });
+    else if (taken.length > 0) setClash({ files, folder, taken });
     else send(files, folder);
   }
 
@@ -336,12 +349,14 @@ export function FilesPage({ scope }: { scope: Scope }) {
 
   /** At the top level, new files first ask who can see them. */
   function send(files: File[], folder: number | null, how?: Map<File, UploadChoice>) {
-    if (folder != null || files.every((f) => how?.get(f)?.replace != null)) {
-      upload(files, folder, undefined, how);
-      return;
+    // Replaced ones aren't asked about: they stay shared as they are.
+    const asked = files.filter((f) => folder == null && how?.get(f)?.replace == null);
+    const rest = files.filter((f) => !asked.includes(f));
+    if (rest.length > 0) upload(rest, folder, undefined, how);
+    if (asked.length > 0) {
+      setChoices(how);
+      setNewItem({ files: asked });
     }
-    setChoices(how);
-    setNewItem({ files });
   }
 
   function onPick(e: React.ChangeEvent<HTMLInputElement>) {

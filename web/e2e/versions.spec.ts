@@ -110,8 +110,11 @@ test("at the top level, replacing doesn't ask who can see it, and a new file doe
   await pick(page, file("README.md", "newer"), file("other.txt", "x"));
   await page.getByRole("button", { name: /^Replace/ }).click();
   const dialog = page.getByRole("dialog");
+  // Only about the new one: the other stays shared as it is.
+  await expect(dialog).toContainText("Upload 1 file");
+  await expect(dialog).not.toContainText("README.md");
   await dialog.getByRole("button", { name: "Upload" }).click();
-  await expect(page.getByText("Uploaded 2 files")).toBeVisible();
+  await expect(page.getByText("Uploaded other.txt")).toBeVisible();
   await expect(row(page, "README.md")).toHaveCount(1);
   await expect(row(page, "README.md")).toContainText("5 B");
 });
@@ -215,6 +218,21 @@ test("files picked just before leaving the page aren't silently dropped", async 
   await pickAndLeave();
   await expect(page.getByText("Uploaded fresh.txt")).toBeVisible();
   await expect(page.getByText("Couldn’t upload onboarding.txt")).toBeVisible();
+});
+
+test("files dropped while others are being checked aren't silently dropped", async ({ page }) => {
+  await signIn(page);
+  await open(page, "Documents");
+  await expect(row(page, "onboarding.txt")).toBeVisible();
+  await page.evaluate(() => {
+    for (const name of ["first.txt", "second.txt"]) {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File(["x"], name));
+      document.querySelector("table")!.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }));
+    }
+  });
+  await expect(page.getByText("These files weren’t added")).toBeVisible();
+  await expect(page.getByText("Uploaded first.txt")).toBeVisible();
 });
 
 test("both dialogs fit on a phone", async ({ page }) => {

@@ -145,15 +145,19 @@ func (s *Service) saveCreds(ctx context.Context, accountID int64, creds map[stri
 // uploading user.
 func (s *Service) Upload(ctx context.Context, createdBy int64, parentID *int64, name string, size int64, mimeType string, r io.Reader) (*store.File, error) {
 	return s.upload(ctx, name, size, mimeType, r, func(c store.FileContent) (*store.File, error) {
-		return s.store.CreateFile(ctx, &store.File{
-			UserID:    createdBy,
-			ParentID:  parentID,
-			Name:      name,
-			SizeBytes: c.SizeBytes,
-			MimeType:  c.MimeType,
-			AccountID: &c.AccountID,
-			RemoteID:  &c.RemoteID,
-		})
+		return s.createUploaded(ctx, createdBy, parentID, name, c)
+	})
+}
+
+func (s *Service) createUploaded(ctx context.Context, createdBy int64, parentID *int64, name string, c store.FileContent) (*store.File, error) {
+	return s.store.CreateFile(ctx, &store.File{
+		UserID:    createdBy,
+		ParentID:  parentID,
+		Name:      name,
+		SizeBytes: c.SizeBytes,
+		MimeType:  c.MimeType,
+		AccountID: &c.AccountID,
+		RemoteID:  &c.RemoteID,
 	})
 }
 

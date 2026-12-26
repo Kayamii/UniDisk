@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -102,13 +103,15 @@ func (s *Server) handleReplaceContent(w http.ResponseWriter, r *http.Request) {
 func (s *Server) replaceContent(w http.ResponseWriter, r *http.Request, id int64) {
 	f, _, ok := s.loadMutable(w, r, id)
 	if !ok {
+		// As in refuseUpload; an answer this short isn't sent before returning.
+		_, _ = io.Copy(io.Discard, r.Body)
 		return
 	}
 	if f.IsDir {
 		refuseUpload(w, r, http.StatusBadRequest, store.ErrNotAFile.Error())
 		return
 	}
-	updated, err := s.pool.Replace(r.Context(), userID(r), f, uploadSize(r), uploadType(r, f.Name), r.Body)
+	updated, err := s.pool.Replace(r.Context(), s.caller(r), f, uploadSize(r), uploadType(r, f.Name), r.Body)
 	if err != nil {
 		uploadFailed(w, f.Name, err)
 		return
@@ -144,12 +147,14 @@ func (s *Server) handleRestoreVersion(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	updated, err := s.pool.RestoreVersion(r.Context(), f.ID, version)
+	updated, err := s.pool.RestoreVersion(r.Context(), s.caller(r), f.ID, version)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		noVersion(w)
 	case errors.Is(err, store.ErrBeingDeleted):
 		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, store.ErrCantChange):
+		writeError(w, http.StatusForbidden, err.Error())
 	case err != nil:
 		log.Printf("restore version %d of file %d: %v", version, f.ID, err)
 		writeError(w, http.StatusInternalServerError, "could not restore this version")

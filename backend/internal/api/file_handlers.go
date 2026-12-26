@@ -322,7 +322,8 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	switch onConflict := r.URL.Query().Get("on_conflict"); onConflict {
+	onConflict := r.URL.Query().Get("on_conflict")
+	switch onConflict {
 	case "", "error":
 		if parent == nil {
 			break
@@ -343,6 +344,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(taken) > 0 && !taken[0].IsDir {
+			// Which also checks that they may change it.
 			s.replaceContent(w, r, taken[0].ID)
 			return
 		}
@@ -351,18 +353,25 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "rename":
-		if name, err = s.store.FreeName(r.Context(), userID(r), parent, name); err != nil {
-			writeError(w, http.StatusInternalServerError, "could not check the name")
-			return
-		}
 	default:
 		writeError(w, http.StatusBadRequest, "on_conflict must be error, version or rename")
 		return
 	}
 
-	f, err := s.pool.Upload(r.Context(), userID(r), parent, name, uploadSize(r), uploadType(r, name), r.Body)
+	var f *store.File
+	var replaced bool
+	if onConflict == "version" || onConflict == "rename" {
+		f, replaced, err = s.pool.UploadOver(r.Context(), s.caller(r), parent, name, uploadSize(r), uploadType(r, name), onConflict == "version", r.Body)
+	} else {
+		f, err = s.pool.Upload(r.Context(), userID(r), parent, name, uploadSize(r), uploadType(r, name), r.Body)
+	}
 	if err != nil {
 		uploadFailed(w, name, err)
+		return
+	}
+	if replaced { // by a file uploaded in the meantime
+		s.recordUse(r, f.ID, store.UsedUploaded)
+		writeJSON(w, http.StatusOK, f)
 		return
 	}
 	s.applyVisibility(r, f, shares)
@@ -412,6 +421,8 @@ func uploadFailed(w http.ResponseWriter, name string, err error) {
 		writeError(w, http.StatusConflict, "the folder was deleted during the upload")
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrBeingDeleted): // the file to replace
 		writeError(w, http.StatusConflict, "the file was deleted during the upload")
+	case errors.Is(err, store.ErrCantChange): // no longer shared to edit
+		writeError(w, http.StatusForbidden, noEditAccess)
 	default:
 		// Provider errors can include upstream response bodies and request
 		// details; keep them in the server log rather than the response.

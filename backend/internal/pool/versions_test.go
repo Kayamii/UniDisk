@@ -28,7 +28,7 @@ func versionsFixture(t *testing.T) (*Service, *store.Store, *providertest.Fake, 
 		t.Fatal(err)
 	}
 	for _, s := range []string{"2", "3", "4", "5"} {
-		if f, err = svc.Replace(ctx, c.UserID, f, -1, "text/plain", strings.NewReader(s)); err != nil {
+		if f, err = svc.Replace(ctx, c, f, -1, "text/plain", strings.NewReader(s)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -95,19 +95,20 @@ func TestVersionsArePruned(t *testing.T) {
 
 // Bringing a version back while the purger is at work never loses bytes.
 func TestPruneAndRestoreDontMix(t *testing.T) {
-	svc, st, fake, f, _ := versionsFixture(t)
+	svc, st, fake, f, c := versionsFixture(t)
 	ctx := context.Background()
 	keepVersions(t, st, 2)
 	excess, err := st.ExcessVersions(ctx, time.Now())
 	if err != nil || len(excess) != 2 {
 		t.Fatalf("%v %v", excess, err)
 	}
+	slices.SortFunc(excess, func(a, b store.StoredObject) int { return int(a.VersionID - b.VersionID) })
 	// Brought back after the list was made.
-	if _, err := svc.RestoreVersion(ctx, f.ID, excess[0].VersionID); err != nil {
+	if _, err := svc.RestoreVersion(ctx, c, f.ID, excess[0].VersionID); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.deleteVersions(ctx, excess); err != nil {
-		t.Fatal(err)
+	if n, err := svc.deleteVersions(ctx, excess); n != 1 || err != nil {
+		t.Fatalf("deleted %d: %v", n, err) // DeleteVersion reports 0 as "not found"
 	}
 	if got := contents(t, svc, f.ID); got != "1543" {
 		t.Errorf("after the restore: %q", got)
@@ -120,7 +121,7 @@ func TestPruneAndRestoreDontMix(t *testing.T) {
 	done := make(chan error)
 	go func() { done <- svc.DeleteVersion(ctx, f.ID, vs[0].ID) }()
 	<-deleting
-	if _, err := svc.RestoreVersion(ctx, f.ID, vs[0].ID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := svc.RestoreVersion(ctx, c, f.ID, vs[0].ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("restore of a version being deleted: %v", err)
 	}
 	if err := svc.DeleteVersion(ctx, f.ID, vs[0].ID); !errors.Is(err, ErrDeleting) {
@@ -132,6 +133,53 @@ func TestPruneAndRestoreDontMix(t *testing.T) {
 	}
 	if got := contents(t, svc, f.ID); got != "143" {
 		t.Errorf("after deleting one: %q", got)
+	}
+}
+
+// during calls do while the content is being sent.
+type during struct {
+	io.Reader
+	do func()
+}
+
+func (d *during) Read(p []byte) (int, error) {
+	if d.do != nil {
+		do := d.do
+		d.do = nil
+		do()
+	}
+	return d.Reader.Read(p)
+}
+
+// The name was free when the upload began, and isn't when it's through.
+func TestUploadOverANameTakenMeanwhile(t *testing.T) {
+	svc, st, _, f, c := versionsFixture(t)
+	ctx := context.Background()
+	over := func(name, content string, replace bool) (*store.File, bool) {
+		t.Helper()
+		body := &during{strings.NewReader(content), func() {
+			if _, err := svc.Upload(ctx, c.UserID, f.ParentID, name, 5, "text/plain", strings.NewReader("other")); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		got, replaced, err := svc.UploadOver(ctx, c, f.ParentID, name, int64(len(content)), "text/plain", replace, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got, replaced
+	}
+	if got, replaced := over("b.txt", "mine", false); got.Name != "b (2).txt" || replaced {
+		t.Errorf("keep both: %q, replaced %v", got.Name, replaced)
+	}
+	got, replaced := over("c.txt", "mine", true)
+	if got.Name != "c.txt" || !replaced || contents(t, svc, got.ID) != "mineother" {
+		t.Errorf("replace: %q, replaced %v, %q", got.Name, replaced, contents(t, svc, got.ID))
+	}
+	if _, err := st.CreateFile(ctx, &store.File{UserID: c.UserID, ParentID: f.ParentID, Name: "dir", IsDir: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.UploadOver(ctx, c, f.ParentID, "dir", 1, "text/plain", true, strings.NewReader("x")); !errors.Is(err, store.ErrNameTaken) {
+		t.Errorf("over a folder: %v", err)
 	}
 }
 
@@ -195,7 +243,7 @@ func TestReplaceWhileDeleting(t *testing.T) {
 	done := make(chan error)
 	go func() { done <- svc.Delete(ctx, *f.ParentID) }()
 	<-deleting
-	if _, err := svc.Replace(ctx, c.UserID, f, 1, "text/plain", strings.NewReader("6")); !errors.Is(err, store.ErrBeingDeleted) {
+	if _, err := svc.Replace(ctx, c, f, 1, "text/plain", strings.NewReader("6")); !errors.Is(err, store.ErrBeingDeleted) {
 		t.Errorf("replace in a folder being deleted: %v", err)
 	}
 	close(carryOn)

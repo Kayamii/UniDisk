@@ -355,6 +355,9 @@ func (s *Store) RestoreFile(ctx context.Context, c Caller, id int64, deleting fu
 		return nil, err
 	}
 	// At the top level, user_id says whose it is.
+	if err := keepUploader(ctx, tx, `id = ?`, id); err != nil {
+		return nil, err
+	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE files SET parent_id = ?, name = ?, user_id = CASE WHEN ? THEN ? ELSE user_id END WHERE id = ?`,
 		t.FolderID, t.Name, t.FolderID == nil, t.ownerID, id); err != nil {

@@ -158,7 +158,7 @@ export function ProvidersPage() {
     const ok = await confirm({
       title: "Disconnect this account?",
       description:
-        "Files uploaded to it through UniDisk become unavailable in the pool, and its indexed files are removed from UniDisk. Nothing is deleted in the provider.",
+        "Files uploaded to it through UniDisk become unavailable in the pool, and its indexed files and any older versions of files stored on it are removed from UniDisk. Nothing is deleted in the provider.",
       confirmLabel: "Disconnect",
       destructive: true,
     });
