@@ -120,6 +120,16 @@ asks for an address with a token of its own, for one file, one person and six
 hours. What that person may open is checked again on every request
 (`backend/internal/api/content.go`).
 
+A folder is sent as a ZIP archive that's made on the way (`backend/internal/pool/zip.go`).
+Entries are stored uncompressed, one after another. Only files up to 1 MiB are fetched
+ahead, eight at a time, since with many small files nearly all the time goes into waiting
+for providers. The answer has begun by the time a file fails, so what's missing is listed
+in the archive; if the archive itself can't be finished, the connection is broken off so
+that it doesn't look complete. Who can open a folder can open everything in it, so one
+check covers all of it. The browser saves the archive by itself, from an address with a
+token like the one for players, valid for ten minutes: held in the page first, a large one
+would use up its memory.
+
 Deleting moves an item to the **recycle bin**, unless that's turned off. Its rows
 stay, with their ids, shares, links and favorites. The item and everything below
 it are marked with the item's id in `files.trash_id`, and every query on `files`

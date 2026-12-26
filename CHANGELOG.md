@@ -6,6 +6,13 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Folders can be downloaded** as a ZIP archive, from the folder's menu. It's made
+  while it's sent, so it needs no disk space. What can't be downloaded, like Google
+  Docs, is listed in a file in the archive. Admins choose how large a folder can be
+  under Storage Pool (20 GB and 10,000 files and folders by default). API: `GET
+  /api/files/{id}/zip`.
+
 ## [1.7.0] — 2026-12-26
 
 Large files survive a bad connection: uploads and downloads go on where they broke

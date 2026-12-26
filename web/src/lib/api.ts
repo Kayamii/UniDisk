@@ -223,6 +223,9 @@ export interface Settings {
   /** How many uploads can be on their way at a time: one person's, and all. */
   max_concurrent_uploads_per_user: number;
   max_concurrent_uploads: number;
+  /** The most a folder can hold to be downloaded as a ZIP: files and folders, and their size. */
+  zip_max_files: number;
+  zip_max_gb: number;
 }
 
 /** A large file that's being sent in chunks. */
@@ -791,6 +794,16 @@ export const api = {
     saveBlob((await fetchContent(`/api/files/${id}/download`, onProgress)).blob, name);
   },
 
+  /**
+   * downloadFolder has the browser save a folder as a ZIP archive, by itself:
+   * it can be too large to hold here first.
+   */
+  async downloadFolder(id: number, name: string): Promise<void> {
+    if (isDemo) return saveBlob(await (await demo()).demoZip(id), `${name}.zip`);
+    const { url } = await request<{ url: string }>("POST", `/api/files/${id}/zip`);
+    saveFrom(url, `${name}.zip`);
+  },
+
   /** Saves an older version of a file. */
   async downloadVersion(id: number, version: number, name: string): Promise<void> {
     const { blob } = isDemo ? await (await demo()).demoVersionBlob(id, version)
@@ -863,11 +876,15 @@ async function errorOf(res: Response): Promise<string> {
 /** saveBlob triggers a browser download of an in-memory blob. */
 function saveBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
+  saveFrom(url, name);
+  URL.revokeObjectURL(url);
+}
+
+function saveFrom(url: string, name: string) {
   const a = document.createElement("a");
   a.href = url;
   a.download = name;
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
 }

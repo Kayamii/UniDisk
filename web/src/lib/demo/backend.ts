@@ -21,6 +21,7 @@ import { deleteForGood, emptyTrash, purge, restore, trash, trashFile } from "./t
 import { ALL_PRIVILEGES, DEMO_ADMIN, GB, type SeedFile } from "./seed";
 import { db, getBlob, nextId, persist, putBlob } from "./store";
 import { conflicts, deleteVersion, freeName, pruneVersions, replaceContent, restoreVersion, versionContent, versions } from "./versions";
+import { makeZip, type ZipEntry } from "./zip";
 
 /** Simulated latency, so loading states and skeletons are actually visible. */
 function delay<T>(value: T, ms = 180): Promise<T> {
@@ -547,6 +548,9 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     const { max_concurrent_uploads_per_user: mine = 4, max_concurrent_uploads: all = 32 } = change;
     if (!Number.isInteger(mine) || mine < 1 || mine > 64) throw new ApiError(400, "max_concurrent_uploads_per_user must be 1 to 64");
     if (!Number.isInteger(all) || all < 1 || all > 512) throw new ApiError(400, "max_concurrent_uploads must be 1 to 512");
+    const { zip_max_files: files = 1, zip_max_gb: gb = 1 } = change;
+    if (!Number.isInteger(files) || files < 1 || files > 100_000) throw new ApiError(400, "zip_max_files must be 1 to 100000");
+    if (!Number.isInteger(gb) || gb < 1 || gb > 1000) throw new ApiError(400, "zip_max_gb must be 1 to 1000");
     state.settings = { ...state.settings, ...change };
     state.settings.fill_threshold_pct = Math.min(100, Math.max(1, state.settings.fill_threshold_pct));
     pruneVersions();
@@ -758,6 +762,49 @@ export async function demoBlob(id: number, used: RecentItem["used"]): Promise<{ 
   requirePrivilege(currentUser(), "files.download");
   if (requireVisible(currentUser(), id).downloadable !== false) recordUse(currentUser(), id, used);
   return contentOf(requireVisible(currentUser(), id));
+}
+
+/** demoZip is a folder with everything in it, as the server sends it. */
+export async function demoZip(id: number): Promise<Blob> {
+  requirePrivilege(currentUser(), "files.download");
+  const folder = requireVisible(currentUser(), id);
+  if (!folder.is_dir) throw new ApiError(400, "only folders can be downloaded as a ZIP archive");
+  const { zip_max_files: most, zip_max_gb: gb } = db().settings;
+  const entries: ZipEntry[] = [{ path: `${folder.name}/`, at: new Date(folder.updated_at) }];
+  const skipped: string[] = [];
+  let size = 0;
+  const used = new Set<string>();
+  // As store.Names on the server: safe on every system, and each only once.
+  const place = (path: string, name: string, isDir: boolean) => {
+    const plain = name.replace(/[/\\:*?"<>|]/g, "_").replace(/[. ]+$/, "_").replace(/^(con|prn|aux|nul|com\d|lpt\d)(?=\.|$)/i, "_$1");
+    const dot = isDir ? 0 : plain.lastIndexOf(".");
+    let free = path + plain;
+    for (let n = 2; used.has(free.toLowerCase()); n++) {
+      free = path + (dot > 0 ? `${plain.slice(0, dot)} (${n})${plain.slice(dot)}` : `${plain} (${n})`);
+    }
+    used.add(free.toLowerCase());
+    return free;
+  };
+  const add = async (parent: number, path: string) => {
+    for (const f of db().files.filter((c) => c.parent_id === parent).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const at = new Date(f.updated_at);
+      size += f.is_dir ? 0 : f.size_bytes;
+      if (entries.length + skipped.length > most) throw new ApiError(413, `this folder holds more than ${most} files and folders; download its folders one by one`);
+      if (size > gb * GB) throw new ApiError(413, `this folder holds more than ${gb} GB; download its folders one by one`);
+      if (f.is_dir) {
+        const inside = `${place(path, f.name, true)}/`;
+        entries.push({ path: inside, at });
+        await add(f.id, inside);
+      } else if (f.downloadable === false) skipped.push(place(path, f.name, false));
+      else entries.push({ path: place(path, f.name, false), at, content: new Uint8Array(await contentOf(f).blob.arrayBuffer()) });
+    }
+  };
+  await add(id, `${folder.name}/`);
+  if (skipped.length > 0) {
+    entries.push({ path: place(`${folder.name}/`, "SKIPPED.txt", false), at: new Date(), content: new TextEncoder().encode(
+      `These items have no content that can be downloaded, like documents that only exist in Google Drive:\r\n\r\n${skipped.join("\r\n")}\r\n`) });
+  }
+  return makeZip(entries);
 }
 
 export async function demoVersionBlob(id: number, version: number) {

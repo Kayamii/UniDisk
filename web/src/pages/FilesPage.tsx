@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import {
-  Upload, FolderPlus, MoreVertical, Download, Pencil, Trash2, ChevronRight,
+  Upload, FolderPlus, FolderDown, MoreVertical, Download, Pencil, Trash2, ChevronRight,
   Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users, Lock, SlidersHorizontal, FolderInput, ArrowDown, ArrowUp, Clock, Star, History,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -423,6 +423,18 @@ export function FilesPage({ scope }: { scope: Scope }) {
     }
   }
 
+  async function downloadFolder(node: FileNode) {
+    setDownloading((d) => ({ ...d, [node.id]: "Preparing…" }));
+    try {
+      await api.downloadFolder(node.id, node.name);
+      toast.success(`Downloading ${node.name}.zip`, { description: "Your browser shows how far it is." });
+    } catch (e) {
+      toast.error(`Couldn’t download ${node.name}`, { description: e instanceof ApiError ? e.message : undefined });
+    } finally {
+      setDownloading(({ [node.id]: _, ...others }) => others);
+    }
+  }
+
   async function createFolder(name: string, visibility?: Visibility) {
     try {
       await api.createFolder(name, current.id, visibility);
@@ -665,6 +677,12 @@ export function FilesPage({ scope }: { scope: Scope }) {
             <DropdownMenuItem onSelect={() => download(node)}>
               <Download className="h-4 w-4" />
               Download
+            </DropdownMenuItem>
+          )}
+          {canDownload && node.is_dir && (
+            <DropdownMenuItem onSelect={() => downloadFolder(node)}>
+              <FolderDown className="h-4 w-4" />
+              Download as ZIP
             </DropdownMenuItem>
           )}
           {(shareable || fetchable) && (
