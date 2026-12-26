@@ -36,8 +36,10 @@ type Service struct {
 	// refresh token (the loser would invalidate the account).
 	credLocks sync.Map
 
-	// deleting holds the ids of nodes being deleted right now.
-	deleting sync.Map
+	// deleting holds the ids of nodes being deleted right now, and
+	// deletingVersions those of older versions of files.
+	deleting         sync.Map
+	deletingVersions sync.Map
 }
 
 // refreshTimeout bounds a token refresh, which holds the account's lock.
@@ -139,10 +141,31 @@ func (s *Service) saveCreds(ctx context.Context, accountID int64, creds map[stri
 	return s.store.UpdateAccountCredentials(ctx, accountID, encrypted)
 }
 
-// Upload streams r into the pool: it routes to an account, pushes the bytes to
-// that provider, and records the file's metadata. createdBy records the
-// uploading user. The reader is consumed streaming — no full-body buffering.
+// Upload streams r into the pool as a new file. createdBy records the
+// uploading user.
 func (s *Service) Upload(ctx context.Context, createdBy int64, parentID *int64, name string, size int64, mimeType string, r io.Reader) (*store.File, error) {
+	return s.upload(ctx, name, size, mimeType, r, func(c store.FileContent) (*store.File, error) {
+		return s.createUploaded(ctx, createdBy, parentID, name, c)
+	})
+}
+
+func (s *Service) createUploaded(ctx context.Context, createdBy int64, parentID *int64, name string, c store.FileContent) (*store.File, error) {
+	return s.store.CreateFile(ctx, &store.File{
+		UserID:    createdBy,
+		ParentID:  parentID,
+		Name:      name,
+		SizeBytes: c.SizeBytes,
+		MimeType:  c.MimeType,
+		AccountID: &c.AccountID,
+		RemoteID:  &c.RemoteID,
+	})
+}
+
+// upload streams r into the pool: it routes to an account, pushes the bytes to
+// that provider, and calls record with where they are. If that fails, they're
+// deleted again. The reader is consumed streaming — no full-body buffering.
+func (s *Service) upload(ctx context.Context, name string, size int64, mimeType string, r io.Reader,
+	record func(store.FileContent) (*store.File, error)) (*store.File, error) {
 	accounts, err := s.store.ListAccounts(ctx)
 	if err != nil {
 		return nil, err
@@ -182,19 +205,13 @@ func (s *Service) Upload(ctx context.Context, createdBy int64, parentID *int64, 
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
-	f, err := s.store.CreateFile(ctx, &store.File{
-		UserID:    createdBy,
-		ParentID:  parentID,
-		Name:      name,
-		IsDir:     false,
-		SizeBytes: max0(size),
-		MimeType:  mimeType,
-		AccountID: &target.ID,
-		RemoteID:  &remoteID,
-	})
+	f, err := record(store.FileContent{AccountID: target.ID, RemoteID: remoteID, SizeBytes: max0(size), MimeType: mimeType})
 	if err != nil {
-		// Roll back the orphaned remote object so we don't leak storage.
-		_ = p.Delete(ctx, creds, remoteID)
+		// Roll back the orphaned remote object so we don't leak storage, also
+		// if the client has left.
+		undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), deleteTimeout)
+		defer cancel()
+		_ = p.Delete(undo, creds, remoteID)
 		return nil, fmt.Errorf("record file metadata: %w", err)
 	}
 
@@ -225,19 +242,20 @@ func (s *Service) Download(ctx context.Context, fileID int64) (*store.File, io.R
 	if !f.Downloadable {
 		return nil, nil, ErrNotDownloadable
 	}
-	acct, err := s.store.AccountByID(ctx, *f.AccountID)
+	rc, err := s.open(ctx, *f.AccountID, *f.RemoteID)
+	return f, rc, err
+}
+
+func (s *Service) open(ctx context.Context, accountID int64, remoteID string) (io.ReadCloser, error) {
+	acct, err := s.store.AccountByID(ctx, accountID)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	p, creds, err := s.providerFor(ctx, acct)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	rc, err := p.Download(ctx, creds, *f.RemoteID)
-	if err != nil {
-		return nil, nil, err
-	}
-	return f, rc, nil
+	return p.Download(ctx, creds, remoteID)
 }
 
 func (s *Service) refreshUsage(ctx context.Context, a *store.Account, p provider.Provider, creds map[string]string) {

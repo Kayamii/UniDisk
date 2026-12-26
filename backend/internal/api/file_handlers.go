@@ -132,24 +132,30 @@ func setDownloadHeaders(w http.ResponseWriter) {
 // may change (403; see canModify). It writes the error response and returns
 // false otherwise.
 func (s *Server) checkMutable(w http.ResponseWriter, r *http.Request, id int64) bool {
+	_, _, ok := s.loadMutable(w, r, id)
+	return ok
+}
+
+// loadMutable is checkMutable that returns the item and the caller's access.
+func (s *Server) loadMutable(w http.ResponseWriter, r *http.Request, id int64) (*store.File, store.AccessLevel, bool) {
 	f, level, ok := s.loadVisible(w, r, id)
 	if !ok {
-		return false
+		return nil, level, false
 	}
 	if f.Discovered() {
 		writeError(w, http.StatusForbidden, readOnlyMessage)
-		return false
+		return nil, level, false
 	}
 	allowed, err := s.canModify(r, f, level)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not check access")
-		return false
+		return nil, level, false
 	}
 	if !allowed {
 		writeError(w, http.StatusForbidden, noEditAccess)
-		return false
+		return nil, level, false
 	}
-	return true
+	return f, level, true
 }
 
 // parseParentID reads an optional ?parent= query param. Absent/empty = root.
@@ -279,6 +285,11 @@ func (s *Server) handleCreateFolder(w http.ResponseWriter, r *http.Request) {
 // The filename comes from the X-Filename header (URL-encoded) and the optional
 // ?parent= query places it in a folder. Content-Length, if present, feeds the
 // router's capacity check.
+//
+// ?on_conflict= says what to do if the name is taken: "error" (409, the
+// default; at the top level names may repeat, so there it adds another item),
+// "version" (it becomes that file's new content, and the old one a version),
+// or "rename" ("name (2)").
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	parent, ok := parseParentID(r)
 	if !ok {
@@ -311,30 +322,84 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if parent != nil {
+	onConflict := r.URL.Query().Get("on_conflict")
+	switch onConflict {
+	case "", "error":
+		if parent == nil {
+			break
+		}
 		taken, err := s.store.NameTaken(r.Context(), *parent, name)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "could not check the name")
 			return
 		}
 		if taken {
-			// Read what's being sent first: answering while a browser is
-			// still sending shows up there as a network error instead.
-			_, _ = io.Copy(io.Discard, r.Body)
-			writeError(w, http.StatusConflict, store.ErrNameTaken.Error())
+			refuseUpload(w, r, http.StatusConflict, store.ErrNameTaken.Error())
 			return
 		}
+	case "version":
+		taken, err := s.store.NameConflicts(r.Context(), userID(r), parent, []string{name})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not check the name")
+			return
+		}
+		if len(taken) > 0 && !taken[0].IsDir {
+			// Which also checks that they may change it.
+			s.replaceContent(w, r, taken[0].ID)
+			return
+		}
+		if len(taken) > 0 && parent != nil {
+			refuseUpload(w, r, http.StatusConflict, "a folder with that name already exists here")
+			return
+		}
+	case "rename":
+	default:
+		writeError(w, http.StatusBadRequest, "on_conflict must be error, version or rename")
+		return
 	}
 
-	size := int64(-1)
+	var f *store.File
+	var replaced bool
+	if onConflict == "version" || onConflict == "rename" {
+		f, replaced, err = s.pool.UploadOver(r.Context(), s.caller(r), parent, name, uploadSize(r), uploadType(r, name), onConflict == "version", r.Body)
+	} else {
+		f, err = s.pool.Upload(r.Context(), userID(r), parent, name, uploadSize(r), uploadType(r, name), r.Body)
+	}
+	if err != nil {
+		uploadFailed(w, name, err)
+		return
+	}
+	if replaced { // by a file uploaded in the meantime
+		s.recordUse(r, f.ID, store.UsedUploaded)
+		writeJSON(w, http.StatusOK, f)
+		return
+	}
+	s.applyVisibility(r, f, shares)
+	s.recordUse(r, f.ID, store.UsedUploaded)
+	writeJSON(w, http.StatusCreated, f)
+}
+
+// refuseUpload answers an upload that won't happen. It reads what's being sent
+// first: answering while a browser is still sending shows up there as a
+// network error instead.
+func refuseUpload(w http.ResponseWriter, r *http.Request, status int, msg string) {
+	_, _ = io.Copy(io.Discard, r.Body)
+	writeError(w, status, msg)
+}
+
+// uploadSize is how much is being sent, or -1 if that's unknown.
+func uploadSize(r *http.Request) int64 {
 	if r.ContentLength > 0 {
-		size = r.ContentLength
+		return r.ContentLength
 	}
+	return -1
+}
 
-	// Prefer the filename's extension for the MIME type — it's more reliable
-	// than the request Content-Type, which clients often omit or set to a
-	// generic value (e.g. application/x-www-form-urlencoded). Fall back to the
-	// request header, then to a generic binary type.
+// uploadType prefers the filename's extension for the MIME type — it's more
+// reliable than the request Content-Type, which clients often omit or set to a
+// generic value (e.g. application/x-www-form-urlencoded). It falls back to the
+// request header, then to a generic binary type.
+func uploadType(r *http.Request, name string) string {
 	mime := provider.MimeByExtension(name)
 	if mime == "" {
 		mime = r.Header.Get("Content-Type")
@@ -342,30 +407,28 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	if mime == "" || mime == "application/x-www-form-urlencoded" {
 		mime = "application/octet-stream"
 	}
+	return mime
+}
 
-	f, err := s.pool.Upload(r.Context(), userID(r), parent, name, size, mime, r.Body)
-	if err != nil {
-		if errors.Is(err, pool.ErrNoCapacity) {
-			writeError(w, http.StatusInsufficientStorage, "no storage account has enough free space")
-			return
-		}
-		if errors.Is(err, store.ErrNameTaken) { // taken during the upload
-			writeError(w, http.StatusConflict, store.ErrNameTaken.Error())
-			return
-		}
-		if errors.Is(err, store.ErrFolderNotFound) { // deleted during the upload
-			writeError(w, http.StatusConflict, "the folder was deleted during the upload")
-			return
-		}
+// uploadFailed answers an upload that failed.
+func uploadFailed(w http.ResponseWriter, name string, err error) {
+	switch {
+	case errors.Is(err, pool.ErrNoCapacity):
+		writeError(w, http.StatusInsufficientStorage, "no storage account has enough free space")
+	case errors.Is(err, store.ErrNameTaken): // taken during the upload
+		writeError(w, http.StatusConflict, store.ErrNameTaken.Error())
+	case errors.Is(err, store.ErrFolderNotFound): // deleted during the upload
+		writeError(w, http.StatusConflict, "the folder was deleted during the upload")
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrBeingDeleted): // the file to replace
+		writeError(w, http.StatusConflict, "the file was deleted during the upload")
+	case errors.Is(err, store.ErrCantChange): // no longer shared to edit
+		writeError(w, http.StatusForbidden, noEditAccess)
+	default:
 		// Provider errors can include upstream response bodies and request
 		// details; keep them in the server log rather than the response.
 		log.Printf("upload %q failed: %v", name, err)
 		writeError(w, http.StatusBadGateway, "upload failed: the storage provider returned an error")
-		return
 	}
-	s.applyVisibility(r, f, shares)
-	s.recordUse(r, f.ID, store.UsedUploaded)
-	writeJSON(w, http.StatusCreated, f)
 }
 
 // handleDownload streams a stored file back to the client.
@@ -393,22 +456,34 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = rc.Close() }()
 
-	// ?inline=1 serves the file for in-browser preview rather than forcing a
-	// save. The bytes are identical; only Content-Disposition differs.
-	disposition, used := "attachment", store.UsedDownloaded
-	if r.URL.Query().Get("inline") == "1" {
-		disposition, used = "inline", store.UsedOpened
+	used := store.UsedDownloaded
+	if inline(r) {
+		used = store.UsedOpened
 	}
 	s.recordUse(r, id, used)
-	setDownloadHeaders(w)
-	w.Header().Set("Content-Type", f.MimeType)
-	w.Header().Set("Content-Disposition", fmt.Sprintf("%s; filename*=UTF-8''%s", disposition, url.PathEscape(f.Name)))
-	if f.SizeBytes > 0 {
-		w.Header().Set("Content-Length", strconv.FormatInt(f.SizeBytes, 10))
+	serveContent(w, r, f, f.MimeType, f.SizeBytes, rc)
+}
+
+// inline reads ?inline=1, which serves a file for in-browser preview rather
+// than forcing a save. The bytes are identical; only Content-Disposition
+// differs.
+func inline(r *http.Request) bool { return r.URL.Query().Get("inline") == "1" }
+
+// serveContent sends the content of a file, or of an older version of it.
+func serveContent(w http.ResponseWriter, r *http.Request, f *store.File, mime string, size int64, content io.Reader) {
+	disposition := "attachment"
+	if inline(r) {
+		disposition = "inline"
 	}
-	if _, err := io.Copy(w, rc); err != nil {
+	setDownloadHeaders(w)
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("%s; filename*=UTF-8''%s", disposition, url.PathEscape(f.Name)))
+	if size > 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	}
+	if _, err := io.Copy(w, content); err != nil {
 		// Headers are already sent; just log it (client likely disconnected).
-		log.Printf("download stream interrupted for file %d: %v", id, err)
+		log.Printf("download stream interrupted for file %d: %v", f.ID, err)
 	}
 }
 

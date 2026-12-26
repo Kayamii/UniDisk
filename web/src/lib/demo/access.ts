@@ -51,7 +51,7 @@ export function accessRank(user: User, file: SeedFile | undefined, withAll = tru
 }
 
 /** The item without the demo's internals. */
-function plain({ body: _body, owner_id: _owner, ...node }: SeedFile): FileNode {
+function plain({ body: _body, owner_id: _owner, content_by: _by, content_at: _at, ...node }: SeedFile): FileNode {
   return node;
 }
 
@@ -296,9 +296,9 @@ export function fileType(mime: string): FileType {
 
 const ownFiles = (userId: number) =>
   db().files.filter((f) => !f.is_dir && f.origin !== "discovered" && ownerId(f) === userId);
-const bytesOf = (files: SeedFile[]) => files.reduce((n, f) => n + f.size_bytes, 0);
+const bytesOf = (files: { size_bytes: number }[]) => files.reduce((n, f) => n + f.size_bytes, 0);
 
-export const totals = (files: SeedFile[]) => ({ files: files.length, bytes: bytesOf(files) });
+export const totals = (files: { size_bytes: number }[]) => ({ files: files.length, bytes: bytesOf(files) });
 
 const byType = (files: SeedFile[]): TypeUsage[] =>
   TYPES.map((type) => ({ type, ...totals(files.filter((f) => fileType(f.mime_type) === type)) }))
@@ -324,18 +324,22 @@ export function poolContent(user: User): PoolContent {
     by_account: accounts.map((id) => ({ account_id: id, ...totals(files.filter((f) => (f.account_id ?? null) === id)) })),
     by_type: byType(files),
     trash: totals(db().trash.flatMap((t) => t.files).filter((f) => !f.is_dir)),
+    versions: totals(db().versions),
     ...(user.privileges.includes("files.all") && { largest: largest(files) }),
   };
 }
 
 export function myUsage(user: User): Omit<MyUsage, "available_bytes" | "unlimited"> {
   const files = ownFiles(user.id);
+  const deleted = db().trash.filter((t) => t.owner_id === user.id).flatMap((t) => t.files).filter((f) => !f.is_dir);
+  const ids = new Set([...files, ...deleted].map((f) => f.id));
   return {
     files: files.length,
     bytes: bytesOf(files),
     types: byType(files),
     largest: largest(files),
-    trash: totals(db().trash.filter((t) => t.owner_id === user.id).flatMap((t) => t.files).filter((f) => !f.is_dir)),
+    trash: totals(deleted),
+    versions: totals(db().versions.filter((v) => ids.has(v.file_id))),
     shared_by_me: sharedByMe(user).length,
     shared_with_me: sharedWithMe(user).length,
   };

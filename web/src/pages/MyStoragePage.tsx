@@ -95,6 +95,13 @@ export function MyStoragePage() {
               </div>
             </section>
           )}
+
+          {usage.versions.files > 0 && (
+            <p className="text-sm text-muted-foreground">
+              {count(usage.versions.files, "older version", "older versions")} of your files{" "}
+              {usage.versions.files === 1 ? "takes" : "take"} up {formatBytes(usage.versions.bytes)} more.
+            </p>
+          )}
         </>
       )}
 

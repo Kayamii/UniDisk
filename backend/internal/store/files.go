@@ -50,9 +50,7 @@ func (s *Store) CreateFile(ctx context.Context, f *File) (*File, error) {
 		return nil, err
 	}
 	if f.AccountID != nil && f.RemoteID != nil {
-		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM files WHERE account_id = ? AND remote_id = ? AND origin = 'discovered' AND is_dir = 0`,
-			*f.AccountID, *f.RemoteID); err != nil {
+		if err := forgetIndexed(ctx, tx, *f.AccountID, *f.RemoteID); err != nil {
 			return nil, err
 		}
 	}
@@ -100,28 +98,35 @@ func (s *Store) RenameFile(ctx context.Context, id int64, name string) error {
 	return affected(res, err)
 }
 
-// StoredObject is a file uploaded through UniDisk and where its bytes are.
+// StoredObject is where the bytes of a file uploaded through UniDisk are, or
+// those of an older version of it.
 type StoredObject struct {
 	FileID    int64
 	AccountID int64
 	RemoteID  string
+	VersionID int64 // 0: the file's current content
 }
 
-// storedUnderSQL selects the files with bytes in a provider at or below a
-// node. UNION, not UNION ALL, so that a parent cycle can't loop forever.
+// storedUnderSQL selects what is in a provider of the files at or below a node. UNION, not UNION ALL, so that a parent cycle can't loop forever.
 const storedUnderSQL = `WITH RECURSIVE tree(id) AS (
 		VALUES(?)
 		UNION
 		SELECT f.id FROM files f JOIN tree ON f.parent_id = tree.id
 	), stored AS (
-		SELECT f.id, f.account_id, f.remote_id FROM tree JOIN files f ON f.id = tree.id
+		SELECT f.id, f.account_id, f.remote_id, 0 AS version FROM tree JOIN files f ON f.id = tree.id
 		 WHERE f.is_dir = 0 AND f.origin = 'managed' AND f.account_id IS NOT NULL AND f.remote_id IS NOT NULL
+		UNION ALL
+		SELECT v.file_id, v.account_id, v.remote_id, v.id FROM tree CROSS JOIN file_versions v ON v.file_id = tree.id
 	) `
 
-// StoredUnder lists the files uploaded through UniDisk at or below a node, at
-// any depth, that have bytes in a provider.
+// StoredUnder lists what is in a provider of the files uploaded through UniDisk
+// at or below a node, at any depth: all older versions, then the files.
 func (s *Store) StoredUnder(ctx context.Context, id int64) ([]StoredObject, error) {
-	rows, err := s.db.QueryContext(ctx, storedUnderSQL+`SELECT id, account_id, remote_id FROM stored ORDER BY id`, id)
+	return s.storedObjects(ctx, storedUnderSQL+`SELECT id, account_id, remote_id, version FROM stored ORDER BY version = 0, id, version`, id)
+}
+
+func (s *Store) storedObjects(ctx context.Context, query string, args ...any) ([]StoredObject, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +134,7 @@ func (s *Store) StoredUnder(ctx context.Context, id int64) ([]StoredObject, erro
 	var out []StoredObject
 	for rows.Next() {
 		var o StoredObject
-		if err := rows.Scan(&o.FileID, &o.AccountID, &o.RemoteID); err != nil {
+		if err := rows.Scan(&o.FileID, &o.AccountID, &o.RemoteID, &o.VersionID); err != nil {
 			return nil, err
 		}
 		out = append(out, o)
@@ -142,17 +147,13 @@ func (s *Store) DeleteFiles(ctx context.Context, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
-	}
-	_, err := s.db.ExecContext(ctx,
-		`DELETE FROM files WHERE id IN (?`+strings.Repeat(",?", len(ids)-1)+`)`, args...)
+	marks, args := inList(ids)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM files WHERE id IN (`+marks+`)`, args...)
 	return err
 }
 
-// DeleteEmptied removes a node and everything below it, unless a file with
-// bytes in a provider is still there: then it changes nothing and returns
+// DeleteEmptied removes a node and everything below it, unless a file or a
+// version with bytes in a provider is still there: then it changes nothing and returns
 // false. Check and delete are one statement, so an upload finishing at the
 // same moment can't be swept away with the folder.
 func (s *Store) DeleteEmptied(ctx context.Context, id int64) (bool, error) {

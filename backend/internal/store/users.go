@@ -141,6 +141,9 @@ func (s *Store) DeleteUser(ctx context.Context, userID, transferTo int64) error 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := keepUploader(ctx, tx, `user_id = ?`, userID); err != nil {
+		return err
+	}
 	for _, q := range []string{
 		`UPDATE files SET user_id = ? WHERE user_id = ?`,
 		`UPDATE accounts SET user_id = ? WHERE user_id = ?`,

@@ -5,14 +5,17 @@ package box
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -170,6 +173,7 @@ func (p *Provider) Upload(ctx context.Context, creds map[string]string, name str
 	if err != nil {
 		return "", err
 	}
+	name = freeName(ctx, c, name, size)
 	// A session needs the total size up front, so a body of unknown size
 	// (no Content-Length) streams through the single upload as before,
 	// within Box's 50 MB limit for it.
@@ -177,6 +181,33 @@ func (p *Provider) Upload(ctx context.Context, creds map[string]string, name str
 		return sessionUpload(ctx, c, name, size, r)
 	}
 	return simpleUpload(ctx, c, name, r)
+}
+
+// freeName returns name, or if the folder all uploads go to has an item of that
+// name already, one that's free: Box refuses a second one, unlike the other
+// providers. UniDisk shows its own name for the file either way. The body can
+// only be sent once, so it's asked first; if asking fails, the upload says why.
+func freeName(ctx context.Context, c *http.Client, name string, size int64) string {
+	ask := map[string]any{"name": name, "parent": map[string]string{"id": "0"}}
+	if size >= 0 {
+		ask["size"] = size
+	}
+	body, _ := json.Marshal(ask)
+	err := doJSON(ctx, c, http.MethodOptions, apiBase+"/files/content", nil, body, nil)
+	var se *provider.StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusConflict {
+		return name
+	}
+	mark := make([]byte, 4)
+	_, _ = rand.Read(mark)
+	ext := path.Ext(name)
+	if ext == name || len(ext) > 20 {
+		ext = ""
+	}
+	base := []rune(strings.TrimSuffix(name, ext))
+	suffix := fmt.Sprintf(" (%x)%s", mark, ext)
+	base = base[:min(len(base), 255-len([]rune(suffix)))] // Box's limit
+	return string(base) + suffix
 }
 
 // sessionUpload sends r (exactly size bytes) through a Box chunked upload

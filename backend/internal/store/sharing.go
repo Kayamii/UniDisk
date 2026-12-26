@@ -566,18 +566,6 @@ func migrateUploadVisibility(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-// UpdateSettingsFields changes only the given fields, in one statement, so
-// two admins saving different fields don't overwrite each other.
-func (s *Store) UpdateSettingsFields(ctx context.Context, fillThreshold *int, defaultVisibility *string, trashDays *int) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE settings SET
-		   fill_threshold_pct = COALESCE(?, fill_threshold_pct),
-		   default_upload_visibility = COALESCE(?, default_upload_visibility),
-		   trash_retention_days = COALESCE(?, trash_retention_days)
-		 WHERE id = 1`, fillThreshold, defaultVisibility, trashDays)
-	return err
-}
-
 // EntrySummary is what a listing needs to know about one file's own entries.
 type EntrySummary struct {
 	Shared bool        // the file has entries of its own

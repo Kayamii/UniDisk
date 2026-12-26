@@ -355,6 +355,9 @@ func (s *Store) RestoreFile(ctx context.Context, c Caller, id int64, deleting fu
 		return nil, err
 	}
 	// At the top level, user_id says whose it is.
+	if err := keepUploader(ctx, tx, `id = ?`, id); err != nil {
+		return nil, err
+	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE files SET parent_id = ?, name = ?, user_id = CASE WHEN ? THEN ? ELSE user_id END WHERE id = ?`,
 		t.FolderID, t.Name, t.FolderID == nil, t.ownerID, id); err != nil {
@@ -369,16 +372,21 @@ func (s *Store) RestoreFile(ctx context.Context, c Caller, id int64, deleting fu
 // restoredName is "photo (restored).jpg", then "photo (restored 2).jpg" and
 // so on, within the 255 bytes a name may have.
 func restoredName(name string, isDir bool, n int) string {
+	if n > 1 {
+		return markedName(name, isDir, fmt.Sprintf(" (restored %d)", n))
+	}
+	return markedName(name, isDir, " (restored)")
+}
+
+// markedName puts a mark at the end of a name, before a file's extension.
+func markedName(name string, isDir bool, mark string) string {
 	ext := ""
 	if !isDir {
 		if ext = path.Ext(name); ext == name || len(ext) > 20 { // ".env", or not really one
 			ext = ""
 		}
 	}
-	base, mark := strings.TrimSuffix(name, ext), " (restored)"
-	if n > 1 {
-		mark = fmt.Sprintf(" (restored %d)", n)
-	}
+	base := strings.TrimSuffix(name, ext)
 	if room := 255 - len(mark) - len(ext); len(base) > room {
 		for room > 0 && !utf8.RuneStart(base[room]) {
 			room--

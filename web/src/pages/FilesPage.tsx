@@ -2,12 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import {
   Upload, FolderPlus, MoreVertical, Download, Pencil, Trash2, ChevronRight,
-  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users, Lock, SlidersHorizontal, FolderInput, ArrowDown, ArrowUp, Clock, Star,
+  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users, Lock, SlidersHorizontal, FolderInput, ArrowDown, ArrowUp, Clock, Star, History,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
   api, ApiError, isDiscovered, isDownloadable,
-  type AccountRef, type FileAccess, type FileNode, type Page, type RecentItem, type SharedItem, type Visibility,
+  type AccountRef, type FileAccess, type FileNode, type NameConflict, type Page, type RecentItem, type SharedItem, type UploadChoice, type Visibility,
 } from "@/lib/api";
 import { formatAgo, providerTitle } from "@/lib/providers";
 import { useAuth } from "@/lib/auth";
@@ -25,6 +25,8 @@ import { FolderControls, SearchFilterBar, TYPES } from "@/components/SearchFilte
 import { useConfirm } from "@/components/ConfirmDialog";
 import { usePrompt } from "@/components/PromptDialog";
 import { NewItemDialog, type NewItem } from "@/components/NewItemDialog";
+import { ConflictDialog, type ConflictChoice } from "@/components/ConflictDialog";
+import { VersionsDialog } from "@/components/VersionsDialog";
 import { ShareDialog } from "@/components/ShareDialog";
 import { MoveDialog } from "@/components/MoveDialog";
 import { PreviewDialog } from "@/components/PreviewDialog";
@@ -53,6 +55,8 @@ type RootView = "mine" | "all" | "with-me" | "by-me" | "recent" | "favorites";
 type Scope = "mine" | "shared" | "recent" | "favorites";
 const TITLE: Record<Scope, string> = { mine: "Home", shared: "Shared with me", recent: "Recent", favorites: "Favorites" };
 type ViewMode = "list" | "grid";
+/** Files to upload, some with names that are taken where they go. */
+interface Clash { files: File[]; folder: number | null; taken: NameConflict[] }
 
 // Folders are fetched in pages so an indexed provider folder with tens of
 // thousands of entries doesn't arrive as one huge response.
@@ -127,7 +131,19 @@ export function FilesPage({ scope }: { scope: Scope }) {
   const [toMove, setToMove] = useState<Item[] | null>(null);
   const [dragged, setDragged] = useState<Item[]>([]);
   const [dropOn, setDropOn] = useState<number | null | undefined>(undefined);
+  const [versionsOf, setVersionsOf] = useState<FileNode | null>(null);
   const [newItem, setNewItem] = useState<NewItem | null>(null);
+  const [clash, setClash] = useState<Clash | null>(null);
+  // Whether the names of files to upload are being checked.
+  const [checking, setChecking] = useState(false);
+  const checkingRef = useRef(false);
+  const left = useRef(false);
+  useEffect(() => {
+    left.current = false;
+    return () => { left.current = true; };
+  }, []);
+  // For the files in newItem.
+  const [choices, setChoices] = useState<Map<File, UploadChoice>>();
   const [defaultMode, setDefaultMode] = useState<"private" | "everyone">("private");
   const fileInput = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
@@ -292,10 +308,55 @@ export function FilesPage({ scope }: { scope: Scope }) {
     setPath(path.slice(0, index + 1));
   }
 
-  /** At the top level, uploads first ask who can see them. */
-  function startUpload(files: File[]) {
-    if (atRoot) setNewItem({ files });
-    else upload(files, current.id);
+  async function startUpload(files: File[]) {
+    const folder = current.id;
+    if (checkingRef.current) { // dropped, as the button is off
+      toast.error("These files weren’t added", { description: "The ones before them were still being checked. Drop them again." });
+      return;
+    }
+    checkingRef.current = true;
+    setChecking(true);
+    let failed: string | null = null;
+    const taken = await api.conflicts(folder, files.map((f) => f.name)).catch((e) => {
+      failed = e instanceof ApiError ? e.message : "The server couldn’t be reached.";
+      return [];
+    });
+    checkingRef.current = false;
+    if (left.current) {
+      // Nobody to ask any more.
+      if (folder != null) upload(files, folder);
+      else toast.error("Nothing was uploaded", { description: "You left the page before choosing who can see the files." });
+      return;
+    }
+    setChecking(false);
+    // In a folder, the upload itself says if a name is taken. At the top level
+    // it would add a second item of that name.
+    if (failed != null && folder == null) toast.error("Nothing was uploaded", { description: failed });
+    else if (taken.length > 0) setClash({ files, folder, taken });
+    else send(files, folder);
+  }
+
+  function resolveClash({ files, folder, taken }: Clash, choice: ConflictChoice) {
+    setClash(null);
+    const byName = new Map(taken.map((t) => [t.name, t]));
+    const how = new Map<File, UploadChoice>();
+    for (const f of files) {
+      const there = byName.get(f.name);
+      if (there) how.set(f, choice === "replace" && !there.is_dir ? { replace: there.id } : { rename: true });
+    }
+    send(choice === "skip" ? files.filter((f) => !byName.has(f.name)) : files, folder, how);
+  }
+
+  /** At the top level, new files first ask who can see them. */
+  function send(files: File[], folder: number | null, how?: Map<File, UploadChoice>) {
+    // Replaced ones aren't asked about: they stay shared as they are.
+    const asked = files.filter((f) => folder == null && how?.get(f)?.replace == null);
+    const rest = files.filter((f) => !asked.includes(f));
+    if (rest.length > 0) upload(rest, folder, undefined, how);
+    if (asked.length > 0) {
+      setChoices(how);
+      setNewItem({ files: asked });
+    }
   }
 
   function onPick(e: React.ChangeEvent<HTMLInputElement>) {
@@ -616,6 +677,12 @@ export function FilesPage({ scope }: { scope: Scope }) {
             <Star className={cn("h-4 w-4", isFavorite(node) && STARRED)} />
             {isFavorite(node) ? "Remove from favorites" : "Add to favorites"}
           </DropdownMenuItem>
+          {mutable && !node.is_dir && (
+            <DropdownMenuItem onSelect={() => setVersionsOf(node)}>
+              <History className="h-4 w-4" />
+              Version history
+            </DropdownMenuItem>
+          )}
           {mutable && canUpload && (
             <DropdownMenuItem onSelect={() => rename(node)}>
               <Pencil className="h-4 w-4" />
@@ -786,8 +853,8 @@ export function FilesPage({ scope }: { scope: Scope }) {
                 <FolderPlus className="h-4 w-4" />
                 <span className="hidden sm:inline">New folder</span>
               </Button>
-              <Button size="sm" onClick={() => fileInput.current?.click()}>
-                <Upload className="h-4 w-4" />
+              <Button size="sm" disabled={checking} onClick={() => fileInput.current?.click()}>
+                {checking ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
                 Upload
               </Button>
               <input ref={fileInput} type="file" multiple className="hidden" onChange={onPick} />
@@ -1021,6 +1088,17 @@ export function FilesPage({ scope }: { scope: Scope }) {
           onClose={() => setToMove(null)}
         />
       )}
+      {clash && (
+        <ConflictDialog
+          taken={clash.taken}
+          total={clash.files.length}
+          onChoose={(choice) => resolveClash(clash, choice)}
+          onCancel={() => setClash(null)}
+        />
+      )}
+      {versionsOf && (
+        <VersionsDialog file={versionsOf} onClose={() => setVersionsOf(null)} onChanged={refresh} />
+      )}
       {newItem && (
         <NewItemDialog
           item={newItem}
@@ -1029,7 +1107,7 @@ export function FilesPage({ scope }: { scope: Scope }) {
           onCancel={() => setNewItem(null)}
           onConfirm={(visibility, name) => {
             setNewItem(null);
-            if ("files" in newItem) upload(newItem.files, null, visibility);
+            if ("files" in newItem) upload(newItem.files, null, visibility, choices);
             else createFolder(name, visibility);
           }}
         />

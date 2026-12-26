@@ -170,7 +170,7 @@ export function PoolPage() {
       </div>
 
       {!stats.content ? <p className="text-sm text-destructive">Couldn’t load what’s stored.</p>
-        : stats.content.files + stats.content.trash.files > 0 && <Stored content={stats.content} />}
+        : stats.content.files + stats.content.trash.files + stats.content.versions.files > 0 && <Stored content={stats.content} />}
       <LargestFiles files={stats.content?.largest ?? []} accounts={new Map(stats.accounts.map((a) => [a.id, a.display_name]))} />
 
       <UsageByUser />
@@ -209,6 +209,12 @@ function Stored({ content }: { content: PoolContent }) {
                 ? <Link to="/trash" state={can("files.all") ? "all" : undefined} className="underline underline-offset-4 hover:text-foreground">the recycle bin</Link>
                 : "the recycle bin"}{" "}
               also {content.trash.files === 1 ? "takes" : "take"} up space.
+            </p>
+          )}
+          {content.versions.files > 0 && (
+            <p className="text-xs text-muted-foreground">
+              {count(content.versions.files, "older version", "older versions")} of files{" "}
+              {content.versions.files === 1 ? "takes" : "take"} up {formatBytes(content.versions.bytes)} more.
             </p>
           )}
           {orphans && (
@@ -497,6 +503,7 @@ function SettingsCards({ settings, onSaved }: { settings: Settings; onSaved: (s:
       <RoutingCard value={settings.fill_threshold_pct} onSaved={onSaved} />
       <VisibilityCard value={settings.default_upload_visibility} onSaved={onSaved} />
       <TrashCard days={settings.trash_retention_days} onSaved={onSaved} />
+      <VersionsCard keep={settings.versions_keep} days={settings.versions_max_age_days} onSaved={onSaved} />
     </>
   );
 }
@@ -539,6 +546,70 @@ function TrashCard({ days, onSaved }: { days: number; onSaved: (s: Settings) => 
           <SelectContent>
             {choices.map((d) => <SelectItem key={d} value={String(d)}>Keep for {count(d, "day", "days")}</SelectItem>)}
             <SelectItem value="0">Off: delete right away</SelectItem>
+          </SelectContent>
+        </Select>
+      </CardContent>
+    </Card>
+  );
+}
+
+const VERSIONS_KEEP = [1, 5, 10, 20, 50];
+const VERSIONS_DAYS = [30, 90, 365];
+
+const withCurrent = (choices: number[], current: number) =>
+  choices.includes(current) ? choices : [...choices, current].sort((a, b) => a - b);
+
+/** VersionsCard sets how much of what files contained before is kept. */
+function VersionsCard({ keep, days, onSaved }: { keep: number; days: number; onSaved: (s: Settings) => void }) {
+  const confirm = useConfirm();
+  async function save(change: Partial<Settings>, fewer: boolean, which: string, done: string) {
+    if (fewer && !(await confirm({
+      title: "Keep fewer older versions?",
+      description: `${which} will be deleted for good within an hour, for everyone’s files. This can’t be undone.`,
+      confirmLabel: "Keep fewer",
+      destructive: true,
+    }))) return;
+    try {
+      onSaved(await api.updateSettings(change));
+      toast.success(done);
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : "Could not save the setting");
+    }
+  }
+  function chooseKeep(n: number) {
+    if (n === keep) return;
+    const last = n === 1 ? "last version" : `last ${n} versions`;
+    void save({ versions_keep: n }, n < keep, `All but the ${last} of each file`, `The ${last} of each file ${n === 1 ? "is" : "are"} kept`);
+  }
+  function chooseDays(n: number) {
+    if (n === days) return;
+    void save({ versions_max_age_days: n }, n > 0 && (days === 0 || n < days), `Versions replaced more than ${count(n, "day", "days")} ago`,
+      n === 0 ? "Older versions are kept however old they are" : `Older versions are kept for ${count(n, "day", "days")}`);
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Older versions</CardTitle>
+        <CardDescription>
+          When a file gets new content, what it had is kept as a version that can be restored. Versions take up space too.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-wrap gap-3">
+        <Select value={String(keep)} onValueChange={(v) => chooseKeep(Number(v))}>
+          <SelectTrigger className="w-60 max-w-full" aria-label="Older versions kept of each file"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {withCurrent(VERSIONS_KEEP, keep).map((n) => (
+              <SelectItem key={n} value={String(n)}>{n === 1 ? "The last version" : `The last ${n} versions`}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select value={String(days)} onValueChange={(v) => chooseDays(Number(v))}>
+          <SelectTrigger className="w-60 max-w-full" aria-label="Keep older versions for"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="0">However old they are</SelectItem>
+            {(days === 0 ? VERSIONS_DAYS : withCurrent(VERSIONS_DAYS, days)).map((d) => (
+              <SelectItem key={d} value={String(d)}>For {count(d, "day", "days")} after being replaced</SelectItem>
+            ))}
           </SelectContent>
         </Select>
       </CardContent>

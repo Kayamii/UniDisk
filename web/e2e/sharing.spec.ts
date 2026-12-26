@@ -104,7 +104,7 @@ test("sharing a folder: add someone, let them edit, stop", async ({ page }) => {
   await page.locator("input[type=file]").setInputFiles([file("from-devbot.txt")]);
   await expect(page.getByText("Uploaded from-devbot.txt")).toBeVisible();
   await menu(page, "from-devbot.txt").click();
-  await expect(page.getByRole("menuitem")).toHaveText(["View", "Download", "Public link", "Add to favorites", "Rename", "Move to…"]);
+  await expect(page.getByRole("menuitem")).toHaveText(["View", "Download", "Public link", "Add to favorites", "Version history", "Rename", "Move to…"]);
   await page.keyboard.press("Escape");
 
   await switchUser(page, "admin@unidisk.local");
@@ -228,16 +228,15 @@ test("the keyboard: nobody is picked by accident, Esc closes one thing at a time
 test("uploads carry on past a failure and while looking elsewhere", async ({ page }) => {
   await signIn(page);
   await item(page, "Documents").click();
-  await page.locator("input[type=file]").setInputFiles([file("one.txt")]);
-  await expect(page.getByText("Uploaded one.txt")).toBeVisible();
-  await page.locator("input[type=file]").setInputFiles([file("one.txt"), file("two.txt"), file("three.txt")]);
+  // The second one's name is taken by the time it's sent.
+  await page.locator("input[type=file]").setInputFiles([file("one.txt"), file("one.txt"), file("two.txt")]);
   await page.getByRole("link", { name: "Shared" }).click(); // another page
   await expect(page.getByText("Uploaded 2 files")).toBeVisible();
   await expect(page.getByText("Couldn’t upload one.txt")).toBeVisible();
   await page.getByRole("link", { name: "Files" }).click();
   await item(page, "Documents").click();
   await expect(item(page, "two.txt")).toBeVisible();
-  await expect(item(page, "three.txt")).toBeVisible();
+  await expect(item(page, "one.txt")).toHaveCount(1);
 });
 
 test("a new folder for a role, then found under Shared by me", async ({ page }) => {

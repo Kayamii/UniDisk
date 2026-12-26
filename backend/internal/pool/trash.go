@@ -93,7 +93,8 @@ const (
 	purgeFirst = time.Minute // after the start
 )
 
-// Purger deletes items for good when their time in the recycle bin is over.
+// Purger deletes items for good when their time in the recycle bin is over, and
+// older versions of files that aren't to be kept.
 type Purger struct {
 	pool   *Service
 	ctx    context.Context
@@ -117,6 +118,7 @@ func (s *Service) StartPurger() *Purger {
 				return
 			case <-next.C:
 				s.purgeExpired(p.ctx, time.Now())
+				s.pruneVersions(p.ctx, time.Now())
 				next.Reset(purgeEvery)
 			}
 		}

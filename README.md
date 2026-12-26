@@ -61,6 +61,8 @@ without caring where each file physically lives.
   move, rename, delete, recent files, favorites, and in-app **preview** (images, PDF, video, audio, text/code).
 - **Recycle bin** — deleted files and folders can be restored for 30 days, or as
   long as you choose. [How it works](#recycle-bin).
+- **File versions** — replace a file and the one it was stays available as an
+  older version, to download or restore. [How it works](#file-versions).
 - **Indexes what's already there** — scan a connected account and the files it
   already holds appear in the file manager, read-only, next to your uploads.
   Nothing is downloaded, moved or changed in the provider.
@@ -351,6 +353,42 @@ from then on. With the bin off, deleting is permanent right away; what was in it
 stays until its date. Files found by a [scan](#index-files-already-in-your-accounts)
 can't be deleted from UniDisk, so they never end up there.
 
+### File versions
+
+When you upload a file whose name is already taken in the folder, UniDisk asks:
+
+- **Replace** it. It stays the same file, with its sharing, public links and
+  favorites, and what it contained is kept as an older version.
+- **Keep both**: the new one becomes "name (2)".
+- **Skip** it, if there are others to upload.
+
+**Version history** in a file's menu lists what it contained before, by whom and
+when. There you can download a version, restore it, delete it for good, or
+upload new content whatever that file is called. Restoring keeps the current
+content as a version too.
+
+Older versions are for people who can change the file: its owner, `files.all`,
+and those with edit access to the folder it's in. Others don't learn that there
+are any. Restoring needs `files.upload`, downloading `files.download`. Only the
+owner or `files.all` can delete versions, with `files.delete`.
+
+UniDisk keeps the last 10 versions of each file. With `settings.manage`, you can
+choose under **Storage Pool** how many (1 to 100) and for how many days after they
+were replaced. What's too much is deleted for good within an hour, also from the
+storage provider. Good to know:
+
+- **Versions take up space.** Storage Pool and My storage say how much. Each is a
+  whole copy, on whichever account had room, so it works with every provider and
+  doesn't use the provider's own versioning.
+- Someone who can edit a file can push out its oldest versions by replacing it
+  many times.
+- A file in the recycle bin keeps its versions; deleting it for good deletes
+  them too.
+- Disconnecting an account removes the versions on it from UniDisk. They stay at
+  the provider.
+- Files found by a [scan](#index-files-already-in-your-accounts) are read-only,
+  so they have no versions.
+
 ### Recent files and favorites
 **Recent** lists the last files you opened, downloaded or uploaded in the browser,
 up to 100. Only you see it: UniDisk doesn't show it to anyone else, admins included.
@@ -490,7 +528,13 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | --- | --- | --- |
 | `POST` | `/api/auth/login` | Log in, returns a token |
 | `GET` | `/api/files?parent=<id>` | List a folder (optional `&limit=&offset=` paging, max 5000; `&sort=name\|size\|modified\|type&order=asc\|desc`, folders always first, sizes and dates descending unless you say otherwise; `&type=`, [as for a search](#search), here `any` by default). Each item says what you can do with it: `access` (`view`, `edit`, `full`) and `can_modify`. At the top level, `?owner=me` keeps a `files.all` user to their own items |
-| `POST` | `/api/files/upload` | Upload (filename in `X-Filename`, body = bytes; optional `?visibility=private\|everyone\|custom&roles=1,2&users=5&permission=view\|edit`) |
+| `POST` | `/api/files/upload` | Upload (filename in `X-Filename`, body = bytes; optional `?visibility=private\|everyone\|custom&roles=1,2&users=5&permission=view\|edit`). If the name is taken in the folder, the answer is `409`; `?on_conflict=version` replaces that file instead (`200`) and `?on_conflict=rename` keeps both. At the top level, where names may repeat, only your own items count |
+| `POST` | `/api/files/conflicts` | Which names are taken in a folder, or at your top level with `null`: `{"parent_id":12,"names":["a.txt"]}`, at most 500; answers with each one's `id`, `name` and `is_dir` |
+| `PUT` | `/api/files/{id}/content` | Replace a file's content (body = bytes); what it had becomes an [older version](#file-versions) |
+| `GET` | `/api/files/{id}/versions` | A file's `current` content and its older `versions`, the last replaced first. This and the next three are for people who can change the file |
+| `GET` | `/api/files/{id}/versions/{version}/download` | Download an older version (add `?inline=1` to preview) |
+| `POST` | `/api/files/{id}/versions/{version}/restore` | Make an older version the current content; answers with the file |
+| `DELETE` | `/api/files/{id}/versions/{version}` | Delete an older version for good; the owner or `files.all` |
 | `GET` | `/api/files/{id}/download` | Download (add `?inline=1` to preview) |
 | `GET` | `/api/files/search?q=<words>` | Search by name, [with filters](#search) |
 | `POST` | `/api/files/folder` | Create a folder |

@@ -174,6 +174,9 @@ func (s *Store) move(ctx context.Context, c Caller, ids []int64, parent *int64, 
 			}
 		}
 		if parent == nil {
+			if err := keepUploader(ctx, tx, `id = ?`, id); err != nil {
+				return err
+			}
 			_, err = tx.ExecContext(ctx, `UPDATE files SET parent_id = NULL, user_id = ? WHERE id = ?`, owner, id)
 		} else {
 			_, err = tx.ExecContext(ctx, `UPDATE files SET parent_id = ? WHERE id = ?`, *parent, id)

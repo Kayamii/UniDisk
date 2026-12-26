@@ -15,7 +15,7 @@ import type {
 import type { DemoShare } from "./access";
 import {
   seedAccounts, seedApiKeys, seedFiles, seedFavorites, seedPresigned, seedRecent, seedRoles,
-  seedScans, seedSettings, seedShares, seedTrash, seedUsers, type DemoRecent, type DemoTrash, type SeedFile,
+  seedScans, seedSettings, seedShares, seedTrash, seedUsers, seedVersions, type DemoRecent, type DemoTrash, type DemoVersion, type SeedFile,
 } from "./seed";
 
 // v3: adds owners and sharing. Bumping the key gives returning visitors the
@@ -28,6 +28,7 @@ export interface DemoState {
   accounts: Account[];
   files: SeedFile[];
   trash: DemoTrash[];
+  versions: DemoVersion[];
   shares: DemoShare[];
   recent: DemoRecent[];
   favorites: { user_id: number; file_id: number }[];
@@ -48,6 +49,7 @@ function freshState(): DemoState {
     accounts: seedAccounts(),
     files: seedFiles(),
     trash: seedTrash(),
+    versions: seedVersions(),
     shares: seedShares(),
     recent: seedRecent(),
     favorites: seedFavorites(),
@@ -105,8 +107,10 @@ export function resetDemo() {
 
 const blobs = new Map<number, Blob>();
 
-export function putBlob(id: number, blob: Blob) {
-  blobs.set(id, blob);
+/** Without a blob, the content is what the seed has for it. */
+export function putBlob(id: number, blob: Blob | undefined) {
+  if (blob) blobs.set(id, blob);
+  else blobs.delete(id);
 }
 
 export function getBlob(id: number): Blob | undefined {

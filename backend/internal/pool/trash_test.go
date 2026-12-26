@@ -20,6 +20,9 @@ func trashFixture(t *testing.T, n int) (*Service, *store.Store, *providertest.Fa
 	fake := providertest.New("fake")
 	svc := NewService(base.store, provider.NewRegistry(fake), base.box)
 	ctx := context.Background()
+	if err := base.store.DeleteAccount(ctx, base.account.ID); err != nil { // uploads go to the fake one
+		t.Fatal(err)
+	}
 	acct, err := base.store.CreateAccount(ctx, &store.Account{
 		UserID: base.account.UserID, Provider: "fake", DisplayName: "f", CredentialsJSON: encryptCreds(t, base.box, nil), Status: "active",
 	})
