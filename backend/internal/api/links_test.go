@@ -348,7 +348,7 @@ func TestExpiredLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := e.visitor("198.51.100.1").get("/s/old"); r.Code != 404 || !strings.Contains(r.Body.String(), "expired") {
+	if r := e.visitor("198.51.100.1").get("/s/old"); r.Code != 404 || !strings.Contains(r.Body.String(), "expired</h1>") || !strings.Contains(r.Body.String(), "Ask whoever") {
 		t.Errorf("%d %s", r.Code, r.Body)
 	}
 	if r := e.change("owner", l.ID, `{"expires_in_hours":1}`); r.Code != 200 || decode[presignedResponse](t, r).Status != "working" {

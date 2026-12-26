@@ -101,7 +101,7 @@ func linkProblem(w http.ResponseWriter, r *http.Request, status int, title, text
 		writeError(w, status, strings.ToLower(title[:1])+title[1:]+": "+text)
 		return
 	}
-	sendPage(w, status, linkPage{Kind: "message", Name: title, Text: text})
+	sendPage(w, status, linkPage{Kind: "message", Name: title, Text: strings.ToUpper(text[:1]) + text[1:]})
 }
 
 func linkGone(w http.ResponseWriter, r *http.Request) {

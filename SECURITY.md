@@ -36,11 +36,28 @@ Repeated failed password checks are throttled:
   with the right password. A client is an IPv4 address or an IPv6 /64.
 - **Change password:** 5 wrong current passwords per user in 15 minutes,
   from any address.
+- **Public links with a password:** 5 wrong ones per client and link, 30 per
+  client, and 100 per link from everywhere. So many clients together can keep
+  others from entering a link's password until the window ends; whoever
+  entered it already isn't affected.
 - The window starts at a key's first failure, so up to about twice the limit
   can happen around a window boundary.
 - Counters live in memory (up to 100,000 keys; beyond that new clients are
   not counted until old entries expire, and a warning is logged) and reset
   when UniDisk restarts.
+
+## What can be reached without an account
+
+- Signing in, the health check, and the app's own files.
+- `/s/{token}`: [public links](README.md#public-links). The token is 128 random
+  bits, and whoever has the address can use it unless the link has a password, so
+  send that another way. The pages run no scripts, can't be framed, and tell
+  browsers not to pass the address on.
+- `/api/stream/{token}` and `/api/zip/{token}`: addresses that a signed-in user
+  asked for, for one item and a limited time.
+
+Uses of a link are kept for 90 days with a keyed hash of the visitor's address,
+different for each link, not the address itself. Your reverse proxy may log more.
 
 ## What UniDisk stores
 
