@@ -6,6 +6,16 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.8.0] — 2026-12-26
+
+Sharing works in both directions: public links can lead to whole folders and have a
+password and a download limit, and with an upload request people without an account
+send files to you. Folders can be downloaded as one ZIP. **A public link now stops
+when whoever made it loses the privilege to download files.** The upgrade migrates the
+database, after a backup, and can only be undone by restoring that backup. Read
+[Upgrading](https://github.com/Kayamii/UniDisk/blob/v1.8.0/docs/UPGRADING.md#from-170-to-180)
+first.
+
 ### Added
 - **Folders can be downloaded** as a ZIP archive, from the folder's menu. It's made
   while it's sent, so it needs no disk space. What can't be downloaded, like Google

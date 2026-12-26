@@ -1,5 +1,66 @@
 # Upgrading UniDisk
 
+## From 1.7.0 to 1.8.0
+
+1.8.0 changes the database schema. Back up `/data` first (the automatic copy
+doesn't include `unidisk.key`) and make sure there's room for two more copies of
+`unidisk.db`: one stays, the other is only needed during the upgrade. Then
+replace the image and restart: the first start copies the database to
+`/data/unidisk.db.pre-v14-<timestamp>.bak` and migrates it, which takes seconds.
+Upgrading straight from an older version works the same way, but read its
+sections below too.
+
+**Public links keep their addresses and what they do**: a link to a file without a
+password or limit is still the download itself. But one now stops while whoever made it may
+not download files, not only while they can't open the item. If you took `files.download`
+away from a role, check whether its members' links should go on; they work again once the
+privilege is back.
+
+**Admins can see everyone's public links** on the new page, with the new privilege
+`shares.manage`. Custom roles don't have it until you tick it.
+
+**Anyone who can upload can now ask outsiders for files.** With `files.upload` and edit
+access to a folder, people can make a link to send files into it. By default what arrives
+waits for review. There's no switch to turn this off for a role other than taking away `files.upload`.
+
+**If a proxy is in front of UniDisk,** the new addresses under `/u/` have to reach it like those
+under `/s/`: a rule that only lets some paths through needs `/u/` added. Set
+`UNIDISK_TRUSTED_PROXIES`, or all visitors count as one for the limits on wrong
+passwords and on files sent. If the proxy limits how long a request takes, allow enough for the
+largest folder that can be downloaded.
+
+**API clients:**
+
+- `GET /api/presigned` also lists your links that were revoked in the last 90 days, and those whose item
+  you can't open now, with an empty `file_name` and `url`. Go by the new `status`: only
+  `working` ones work.
+- `DELETE /api/presigned/{id}` revokes a link; it stays in the list for 90 days.
+- `expires_in_hours` for a link can be up to 87,840 (10 years). More is refused with `400`.
+- With a password or a limit, a link to a file answers with a page; add `?download=1`. Links without
+  either still are the file.
+- New: `GET /api/files/{id}/zip`, `PUT /api/presigned/{id}`, `/api/upload-requests` and `/u/{token}`.
+
+### Rolling back to 1.7.0
+
+1.7.0 refuses to start on the migrated database. Stop UniDisk, restore the copy,
+then start the 1.7.0 image. If you upgraded straight from an older version, this
+is still the copy to restore: start that version's image with it. If there are
+several `.pre-v14-` copies, because the upgrade needed more than one attempt, use
+the oldest one from this upgrade. It replaces the current database, so copy
+`/data` elsewhere first if you may need to look something up in it.
+
+```bash
+cp /data/unidisk.db.pre-v14-<timestamp>.bak /data/unidisk.db
+rm -f /data/unidisk.db-wal /data/unidisk.db-shm
+```
+
+Changes made after the upgrade are not in the copy; what that means for deleted,
+replaced, moved and shared files is the same as [below](#rolling-back-to-150). Public links
+made since then stop working, and **those you revoked since then work again**: remove them in
+1.7.0 as well. Upload requests are gone. Files sent for them, reviewed or not, stay at the
+storage provider without UniDisk knowing them: accept and download what you need first, or
+find them with a scan.
+
 ## From 1.6.0 to 1.7.0
 
 1.7.0 changes the database schema. Back up `/data` first (the automatic copy

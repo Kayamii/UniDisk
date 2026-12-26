@@ -169,6 +169,16 @@ links that expire, all from one dialog.
 
 ![Shared with me](docs/screenshots/shared-with-me.png)
 
+### Links in both directions
+
+Public links lead to a file or a whole folder, with a password or a download limit
+if you like. An upload request is the other way round: people without an account
+send files into one of your folders, and you look at them before they're added.
+
+| Public links | Review what was sent |
+| --- | --- |
+| ![Public links](docs/screenshots/public-links.png) | ![Review](docs/screenshots/upload-requests.png) |
+
 ---
 
 ## Live demo
