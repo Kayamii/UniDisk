@@ -246,7 +246,7 @@ test("a new folder for a role, then found under Shared by me", async ({ page }) 
   await page.getByLabel("Folder name").fill("Team drop");
   await page.getByRole("radio", { name: /Specific people/ }).check();
   await page.getByRole("option", { name: "Uploader" }).click();
-  await page.getByRole("checkbox", { name: /add, rename and delete/ }).check();
+  await page.getByRole("checkbox", { name: /add, rename, move and delete/ }).check();
   await page.getByRole("button", { name: "Create folder" }).click();
   await expect(page.getByText("Folder created")).toBeVisible();
   await page.getByRole("link", { name: "Shared" }).click();

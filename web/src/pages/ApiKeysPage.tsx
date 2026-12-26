@@ -17,7 +17,7 @@ import {
 
 const PRIV_LABELS: Partial<Record<Privilege, string>> = {
   "files.view": "List & view files",
-  "files.upload": "Upload files & folders",
+  "files.upload": "Upload, rename, move and share files, create folders",
   "files.download": "Download files",
   "files.delete": "Delete files",
   "files.all": "All files, whoever owns them",
