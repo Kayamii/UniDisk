@@ -57,6 +57,8 @@ without caring where each file physically lives.
   with the most free space.
 - **Stream-through transfers** — bytes stream user ⇄ server ⇄ provider with no
   disk buffering, with live upload speed and download progress.
+- **Uploads that go on** — a large file is sent in parts, so a dropped connection
+  costs seconds, not the whole upload. [How it works](#large-uploads).
 - **File manager** — folders, drag-and-drop upload, search, grid/list views,
   move, rename, delete, recent files, favorites, and in-app **preview** (images, PDF, video, audio, text/code).
 - **Recycle bin** — deleted files and folders can be restored for 30 days, or as
@@ -235,6 +237,7 @@ Everything is optional except the bootstrap admin on first run.
 | `UNIDISK_TRUSTED_PROXIES` | empty | Reverse proxies (IPs or CIDR ranges, comma-separated) whose `X-Forwarded-For` identifies the client, for throttling failed sign-ins. Set it behind a proxy, to the proxy's own address (e.g. `172.18.0.5`) rather than a wide range, and publish UniDisk's port on `127.0.0.1` only. |
 | `UNIDISK_ADDR` | `:8080` | Listen address inside the container. |
 | `UNIDISK_DATA_DIR` | `/data` | Where the SQLite DB and key file live (mount a volume here). |
+| `UNIDISK_UPLOAD_SPOOL_GB` | `10` | How much disk space in the data directory [large uploads to pCloud](#large-uploads) may use while their parts come in. `0` turns that off; they're then sent in one request. |
 | Provider OAuth apps | — | See [Adding providers](#adding-providers). |
 
 ---
@@ -509,13 +512,62 @@ refused, since the folder's audience would still see them). Admins can make "eve
 default for new top-level items in the settings
 (`default_upload_visibility`).
 
-Uploads stream through UniDisk to the provider without being stored on the
-server. Large files use the providers' chunked upload sessions (OneDrive above
+`POST /api/files/upload` streams the file through UniDisk to the provider without
+storing it on the server. For uploads that can go on after a dropped connection, see
+[Large uploads](#large-uploads). Large files use the providers' chunked upload sessions (OneDrive above
 4 MiB, Dropbox above 8 MiB, Box above 48 MiB), so their single-request limits
 (about 250 MB, 150 MB and 50 MB) don't apply. Sessions need the size up
 front for OneDrive and Box, so send a `Content-Length` (curl does with
 `--data-binary @file`); without one, uploads to those two go in a single
 request and their limits apply.
+
+### Large uploads
+The app sends files from 16 MB on in parts. If the connection breaks off, it tries
+again by itself and goes on where it was. After closing or reloading the page,
+choose the same file for the same folder again: it goes on too, for 24 hours after
+the last part. A part is held in the server's memory until the provider has it, not
+on its disk.
+
+Only pCloud takes files as a whole. UniDisk collects those parts on its own disk, in
+`uploads` in the data directory, and sends the file on after the last one. If they
+don't fit in `UNIDISK_UPLOAD_SPOOL_GB`, the app sends the file in one request, which
+can't go on after a break.
+
+People with `settings.manage` set the size of the parts (5 to 60 MB, 8 by default)
+and how long an interrupted upload can go on (up to 6 days) under **Storage Pool**.
+A proxy in front of UniDisk only has to allow requests of that size, not of the
+whole file. The providers may want parts of another size than you set: Box picks up to
+32 MB or so by itself, and S3 takes at most 10,000 of them, so with 8 MB they get larger
+from 78 GB on. However it's set, an upload has to be done within 6 days, as the providers
+drop it after a week.
+
+From a script:
+
+```bash
+api="https://your-unidisk/api/uploads"; key="X-API-Key: udk_xxxxxxxx"; f=movie.mkv
+size=$(stat -c %s "$f"); part=$(mktemp); trap 'rm -f "$part"' EXIT
+call() { curl -s --fail-with-body --retry 5 --retry-all-errors -H "$key" "$@"; }
+
+up=$(call "$api" -d "$(jq -n --arg n "$f" --argjson s "$size" '{name: $n, size: $s}')") || { echo "$up"; exit 1; }
+id=$(jq -r .id <<<"$up"); chunk=$(jq .chunk_size <<<"$up"); at=0; tries=0
+while [ "$(jq -r .status <<<"$up")" = active ]; do
+  if [ "$(jq .busy <<<"$up")" = true ]; then
+    sleep 3 # the last part sent is still being stored
+  else
+    now=$(jq .offset <<<"$up")
+    if [ "$now" -gt "$at" ]; then at=$now tries=0; else tries=$((tries + 1)); fi
+    [ "$tries" -gt 8 ] && { echo "gave up: $(jq -r .error <<<"$up")"; exit 1; }
+    end=$((at + chunk < size ? at + chunk : size)); sleep $((tries > 1 ? tries * 2 : 0))
+    tail -c +$((at + 1)) "$f" | head -c $((end - at)) >"$part"
+    curl -s -o /dev/null -X PUT "$api/$id" -H "$key" -H "Content-Range: bytes $at-$((end - 1))/$size" --data-binary "@$part"
+  fi
+  up=$(call "$api/$id") || { echo "$up"; exit 1; }
+done
+jq -r '.error // "uploaded, sha256 \(.file.sha256)"' <<<"$up"
+```
+
+UniDisk computes the SHA-256 of everything uploaded, in parts or not. The API
+returns it as `sha256` with the file.
 
 ### Presigned share links
 From a file's menu → **Share** (**Public link** for a file shared with you),
@@ -538,6 +590,10 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `POST` | `/api/auth/login` | Log in, returns a token |
 | `GET` | `/api/files?parent=<id>` | List a folder (optional `&limit=&offset=` paging, max 5000; `&sort=name\|size\|modified\|type&order=asc\|desc`, folders always first, sizes and dates descending unless you say otherwise; `&type=`, [as for a search](#search), here `any` by default). Each item says what you can do with it: `access` (`view`, `edit`, `full`) and `can_modify`. At the top level, `?owner=me` keeps a `files.all` user to their own items |
 | `POST` | `/api/files/upload` | Upload (filename in `X-Filename`, body = bytes; optional `?visibility=private\|everyone\|custom&roles=1,2&users=5&permission=view\|edit`). If the name is taken in the folder, the answer is `409`; `?on_conflict=version` replaces that file instead (`200`), which keeps its sharing whatever `visibility` says, and `?on_conflict=rename` keeps both. At the top level, where names may repeat, only your own items count |
+| `POST` | `/api/uploads` | Start an upload in parts: `{"name":"a.mkv","parent_id":12,"size":5000000000}`, optionally with `mime`, `on_conflict` as above, `visibility`, `permission`, `roles` and `users` (lists), or `replace_id` for new content for a file. Answers with its `id`, `chunk_size` and `offset`; `501` if the file can't be sent in parts, then use the endpoint above. Needs `files.upload`, like the next three, which only reach your own uploads |
+| `PUT` | `/api/uploads/{id}` | Send the part at `offset` with `Content-Range: bytes <first>-<last>/<size>`, `chunk_size` long except for the last one, and optionally `Upload-Checksum: sha256=<hex>`. Answers with the upload and its new `offset`: `200`, after the last part with `status` `completed` and the `file`; `202` with `busy` if storing the part takes longer, then ask with `GET`; `409` if this isn't the part at `offset`; `422` if the checksum doesn't match; `502` if the provider failed, then send it again |
+| `GET` | `/api/uploads/{id}` | How far an upload got, or why it `failed` |
+| `DELETE` | `/api/uploads/{id}` | Give an upload up; what was sent is deleted |
 | `POST` | `/api/files/conflicts` | Which names are taken in a folder, or at your top level with `null`: `{"parent_id":12,"names":["a.txt"]}`, at most 500; answers with each one's `id`, `name` and `is_dir` |
 | `PUT` | `/api/files/{id}/content` | Replace a file's content (body = bytes); what it had becomes an [older version](#file-versions) |
 | `GET` | `/api/files/{id}/versions` | A file's `current` content and its older `versions`, the last replaced first. This and the next three are for people who can change the file |
@@ -568,7 +624,7 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `GET` | `/api/me/usage` | What you store: total, by type, 10 largest files, items shared, what `trash` and `versions` take on top, and the free space for everyone |
 | `GET` | `/api/stats` | Pool capacity, accounts, and under `content` what's stored: files and bytes in total, `by_origin`, `by_account` and `by_type` (up to a minute old in a large pool), what `trash` and `versions` take on top, and with `files.all` the 10 `largest` files. Needs `files.all` or `providers.manage` as well as `files.view` |
 | `GET` | `/api/stats/users` | Files and bytes per user; same access as `/api/stats` |
-| `GET` / `PUT` | `/api/settings` | Settings; send only those to change: `fill_threshold_pct`, `default_upload_visibility`, `trash_retention_days` (0 turns the bin off, up to 3650), `versions_keep` (1 to 100) and `versions_max_age_days` (0 for no limit, up to 3650). Changing needs `settings.manage` |
+| `GET` / `PUT` | `/api/settings` | Settings; send only those to change: `fill_threshold_pct`, `default_upload_visibility`, `trash_retention_days` (0 turns the bin off, up to 3650), `versions_keep` (1 to 100), `versions_max_age_days` (0 for no limit, up to 3650), `upload_chunk_mb` (5 to 60) and `upload_session_ttl_hours` (1 to 144). Changing needs `settings.manage` |
 | `GET` | `/api/accounts` | Connected accounts; without `files.all` or `providers.manage`, only each one's `id` and `provider`. `next_sync_at` is when an account is scanned again by itself |
 | `POST` | `/api/accounts/{id}/scan` | Index an account's existing content (`202`; `200` if one is already running) |
 | `DELETE` | `/api/accounts/{id}/scan` | Stop the scan in progress, keeping what it indexed (`404` if there is none) |

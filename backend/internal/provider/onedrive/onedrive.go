@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -172,7 +173,8 @@ func (p *Provider) usage(ctx context.Context, c *http.Client) (provider.Usage, e
 // 320 KiB. Variables so tests can use small sizes.
 var (
 	simpleMax    int64 = 4 << 20
-	sessionChunk       = 10 << 20
+	sessionChunk int64 = 10 << 20
+	chunkUnit    int64 = 320 << 10
 )
 
 func (p *Provider) Upload(ctx context.Context, creds map[string]string, name string, size int64, r io.Reader) (string, error) {
@@ -186,7 +188,7 @@ func (p *Provider) Upload(ctx context.Context, creds map[string]string, name str
 	if size < 0 || size <= simpleMax {
 		return simpleUpload(ctx, c, name, r)
 	}
-	return sessionUpload(ctx, c, name, size, r)
+	return provider.SendAll(ctx, p, creds, name, size, sessionChunk, r)
 }
 
 // simpleUpload PUTs the whole body to the item content.
@@ -219,93 +221,101 @@ func simpleUpload(ctx context.Context, c *http.Client, name string, r io.Reader)
 	return item.ID, nil
 }
 
-// sessionUpload sends r (exactly size bytes) through a Graph upload session
-// in sessionChunk pieces, holding one chunk in memory. A failed chunk is
-// retried after asking the session how far it got.
-func sessionUpload(ctx context.Context, c *http.Client, name string, size int64, r io.Reader) (string, error) {
+// StartUpload implements provider.ChunkUploader with a Graph upload session. The
+// state is its address, which works without signing in.
+func (p *Provider) StartUpload(ctx context.Context, creds map[string]string, name string, size, chunk int64) (string, int64, error) {
+	c, err := p.client(ctx, creds)
+	if err != nil {
+		return "", 0, err
+	}
 	create := fmt.Sprintf("%s/me/drive/root:/%s:/createUploadSession", graphBase, url.PathEscape(name))
 	body := strings.NewReader(`{"item":{"@microsoft.graph.conflictBehavior":"rename"}}`)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, create, body)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("start onedrive upload session: %w", err)
+		return "", 0, fmt.Errorf("start onedrive upload session: %w", err)
 	}
+	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		se := provider.ResponseError(resp)
-		resp.Body.Close()
-		return "", fmt.Errorf("start onedrive upload session: %w", se)
+		return "", 0, fmt.Errorf("start onedrive upload session: %w", provider.ResponseError(resp))
 	}
 	var sess struct {
 		UploadURL string `json:"uploadUrl"`
 	}
-	err = json.NewDecoder(resp.Body).Decode(&sess)
-	resp.Body.Close()
-	if err != nil {
-		return "", fmt.Errorf("start onedrive upload session: %w", err)
+	if err := json.NewDecoder(resp.Body).Decode(&sess); err != nil {
+		return "", 0, fmt.Errorf("start onedrive upload session: %w", err)
 	}
 	// The upload URL is pre-authenticated; it must be HTTPS, and it gets no
 	// bearer token (Graph rejects one there, and it must not leak).
 	if u, err := url.Parse(sess.UploadURL); err != nil || u.Scheme != "https" || u.Host == "" {
-		return "", fmt.Errorf("onedrive returned an invalid upload URL")
+		return "", 0, fmt.Errorf("onedrive returned an invalid upload URL")
 	}
-	plain := provider.PlainClient(ctx)
-	done := false
-	defer func() {
-		if !done {
-			abortSession(plain, sess.UploadURL)
-		}
-	}()
-
-	buf := make([]byte, sessionChunk)
-	var id string
-	for off := int64(0); off < size; {
-		n := int(min(int64(len(buf)), size-off))
-		if _, err := io.ReadFull(r, buf[:n]); err != nil {
-			return "", fmt.Errorf("read upload body at byte %d of %d: %w", off, size, err)
-		}
-		start := 0 // first byte of buf[:n] still to send
-		send := func() error {
-			var err error
-			id, err = putRange(ctx, plain, sess.UploadURL, buf[start:n], off+int64(start), size)
-			return err
-		}
-		resume := func() (bool, error) {
-			next, err := nextExpected(ctx, plain, sess.UploadURL)
-			if err != nil {
-				return false, err
-			}
-			switch {
-			case next < 0:
-				// The session expects nothing more, yet we never got the
-				// item back: resend and let Graph's answer decide.
-				start = 0
-			case next >= off+int64(n):
-				return true, nil // this whole range is already stored
-			case next >= off:
-				start = int(next - off) // resend only what is missing
-			default:
-				return false, fmt.Errorf("upload session expects byte %d but %d were already confirmed", next, off)
-			}
-			return false, nil
-		}
-		if err := provider.RetryChunk(ctx, send, resume); err != nil {
-			if off+int64(n) == size && ctx.Err() == nil {
-				provider.LogPossibleOrphan("onedrive", name, err)
-			}
-			return "", fmt.Errorf("upload to onedrive at byte %d of %d: %w", off, size, err)
-		}
-		off += int64(n)
-	}
-	if id == "" {
-		return "", fmt.Errorf("onedrive upload session finished without an item id")
-	}
-	done = true
-	return id, nil
+	return sess.UploadURL, min(provider.RoundUp(chunk, chunkUnit), maxChunk), nil
 }
+
+// SendChunk implements provider.ChunkUploader. After a failure it asks the
+// session how far it got.
+func (p *Provider) SendChunk(ctx context.Context, _ map[string]string, uploadURL string, off, size int64, chunk []byte) (string, string, error) {
+	plain := provider.PlainClient(ctx)
+	end := off + int64(len(chunk))
+	start := 0 // first byte of the chunk still to send
+	var id string
+	stored := func() (bool, error) {
+		next, err := nextExpected(ctx, plain, uploadURL)
+		if err != nil {
+			return false, err
+		}
+		switch {
+		case next < 0:
+			// The session expects nothing more, yet we never got the
+			// item back: resend and let Graph's answer decide.
+			start = 0
+		case next >= end:
+			return true, nil // this whole range is already stored
+		case next >= off:
+			start = int(next - off) // resend only what is missing
+		default:
+			return false, fmt.Errorf("upload session expects byte %d but %d were already confirmed", next, off)
+		}
+		return false, nil
+	}
+	send := func() error {
+		var err error
+		id, err = putRange(ctx, plain, uploadURL, chunk[start:], off+int64(start), size)
+		var se *provider.StatusError
+		if errors.As(err, &se) && se.Code == http.StatusRequestedRangeNotSatisfiable {
+			// Some of it was stored by an earlier try whose answer got lost.
+			switch done, serr := stored(); {
+			case serr != nil:
+				return err
+			case done:
+				return nil
+			case start > 0:
+				id, err = putRange(ctx, plain, uploadURL, chunk[start:], off+int64(start), size)
+			}
+		}
+		return err
+	}
+	if err := provider.RetryChunk(ctx, send, stored); err != nil {
+		var se *provider.StatusError
+		if errors.As(err, &se) && (se.Code == http.StatusNotFound || se.Code == http.StatusGone) {
+			err = provider.UploadGone(err)
+		}
+		return "", "", fmt.Errorf("upload to onedrive at byte %d of %d: %w", off, size, err)
+	}
+	if end == size && id == "" {
+		return "", "", fmt.Errorf("onedrive upload session finished without an item id")
+	}
+	return uploadURL, id, nil
+}
+
+// maxChunk is the largest multiple of chunkUnit below Graph's limit of 60 MiB
+// for one request.
+const maxChunk = 191 * 320 << 10
 
 // putRange uploads one byte range. The final range's response carries the
 // created item; earlier ones answer 202 Accepted.
@@ -368,18 +378,21 @@ func nextExpected(ctx context.Context, c *http.Client, uploadURL string) (int64,
 	return next, nil
 }
 
-// abortSession deletes an unfinished upload session (best effort), so the
-// partial upload doesn't linger until Graph expires it.
-func abortSession(c *http.Client, uploadURL string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+// AbortUpload implements provider.ChunkUploader.
+func (p *Provider) AbortUpload(ctx context.Context, _ map[string]string, uploadURL string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, uploadURL, nil)
 	if err != nil {
-		return
+		return err
 	}
-	if resp, err := c.Do(req); err == nil {
-		resp.Body.Close()
+	resp, err := provider.PlainClient(ctx).Do(req)
+	if err != nil {
+		return fmt.Errorf("abort onedrive upload: %w", err)
 	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 && resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusGone {
+		return fmt.Errorf("abort onedrive upload: %w", provider.ResponseError(resp))
+	}
+	return nil
 }
 
 func (p *Provider) Download(ctx context.Context, creds map[string]string, remoteID string) (io.ReadCloser, error) {

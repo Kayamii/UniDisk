@@ -91,7 +91,8 @@ export function seedAccounts(): Account[] {
 }
 
 export function seedSettings(): Settings {
-  return { fill_threshold_pct: 80, default_upload_visibility: "private", trash_retention_days: 30, versions_keep: 10, versions_max_age_days: 0 };
+  return { fill_threshold_pct: 80, default_upload_visibility: "private", trash_retention_days: 30, versions_keep: 10, versions_max_age_days: 0,
+    upload_chunk_mb: 8, upload_session_ttl_hours: 24 };
 }
 
 export function seedApiKeys(): APIKey[] {

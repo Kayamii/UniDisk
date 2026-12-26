@@ -24,35 +24,39 @@ func (s *Service) Replace(ctx context.Context, by store.Caller, f *store.File, s
 // are sent. With replace, they become that file's new content (replaced is
 // true then), else the file gets a free name.
 func (s *Service) UploadOver(ctx context.Context, by store.Caller, parentID *int64, name string, size int64, mimeType string, replace bool, r io.Reader) (f *store.File, replaced bool, err error) {
-	f, err = s.upload(ctx, name, size, mimeType, r, func(c store.FileContent) (*store.File, error) {
-		for {
-			try := name
-			taken, err := s.store.NameConflicts(ctx, by.UserID, parentID, []string{name})
-			if err != nil {
-				return nil, err
-			}
-			if len(taken) > 0 && replace && !taken[0].IsDir {
-				f, err := s.store.ReplaceContent(ctx, by, taken[0].ID, c, time.Now(), s.isDeleting)
-				if errors.Is(err, store.ErrNotFound) {
-					continue // deleted just now
-				}
-				replaced = err == nil
-				return f, err
-			}
-			if !replace {
-				if try, err = s.store.FreeName(ctx, by.UserID, parentID, name); err != nil {
-					return nil, err
-				}
-			}
-			f, err := s.createUploaded(ctx, by.UserID, parentID, try, c)
-			// Taken since the look above: look again, unless it's by a folder.
-			if errors.Is(err, store.ErrNameTaken) && (!replace || len(taken) == 0) {
-				continue
-			}
-			return f, err
-		}
+	f, err = s.upload(ctx, name, size, mimeType, r, func(c store.FileContent) (f *store.File, err error) {
+		f, replaced, err = s.recordOver(ctx, by, parentID, name, replace, c)
+		return f, err
 	})
 	return f, replaced, err
+}
+
+func (s *Service) recordOver(ctx context.Context, by store.Caller, parentID *int64, name string, replace bool, c store.FileContent) (f *store.File, replaced bool, err error) {
+	for {
+		try := name
+		taken, err := s.store.NameConflicts(ctx, by.UserID, parentID, []string{name})
+		if err != nil {
+			return nil, false, err
+		}
+		if len(taken) > 0 && replace && !taken[0].IsDir {
+			f, err := s.store.ReplaceContent(ctx, by, taken[0].ID, c, time.Now(), s.isDeleting)
+			if errors.Is(err, store.ErrNotFound) {
+				continue // deleted just now
+			}
+			return f, err == nil, err
+		}
+		if !replace {
+			if try, err = s.store.FreeName(ctx, by.UserID, parentID, name); err != nil {
+				return nil, false, err
+			}
+		}
+		f, err := s.createUploaded(ctx, by.UserID, parentID, try, c)
+		// Taken since the look above: look again, unless it's by a folder.
+		if errors.Is(err, store.ErrNameTaken) && (!replace || len(taken) == 0) {
+			continue
+		}
+		return f, false, err
+	}
 }
 
 // RestoreVersion brings an older version of a file back; see

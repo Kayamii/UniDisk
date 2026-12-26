@@ -177,6 +177,7 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	// Stop indexing first; the account's discovered index is removed with it.
 	s.scanner.Cancel(id)
+	s.pool.AbortUploadsTo(r.Context(), id)
 	err := s.store.DeleteAccount(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "account not found")

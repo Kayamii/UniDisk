@@ -504,6 +504,7 @@ function SettingsCards({ settings, onSaved }: { settings: Settings; onSaved: (s:
       <VisibilityCard value={settings.default_upload_visibility} onSaved={onSaved} />
       <TrashCard days={settings.trash_retention_days} onSaved={onSaved} />
       <VersionsCard keep={settings.versions_keep} days={settings.versions_max_age_days} onSaved={onSaved} />
+      <UploadsCard chunk={settings.upload_chunk_mb} hours={settings.upload_session_ttl_hours} onSaved={onSaved} />
     </>
   );
 }
@@ -610,6 +611,47 @@ function VersionsCard({ keep, days, onSaved }: { keep: number; days: number; onS
             {(days === 0 ? VERSIONS_DAYS : withCurrent(VERSIONS_DAYS, days)).map((d) => (
               <SelectItem key={d} value={String(d)}>For {count(d, "day", "days")} after being replaced</SelectItem>
             ))}
+          </SelectContent>
+        </Select>
+      </CardContent>
+    </Card>
+  );
+}
+
+const CHUNK_MB = [8, 16, 32, 60];
+const UPLOAD_HOURS = [6, 24, 72, 144];
+const duration = (hours: number) => (hours % 24 === 0 ? count(hours / 24, "day", "days") : count(hours, "hour", "hours"));
+
+/** UploadsCard sets how large files are sent. */
+function UploadsCard({ chunk, hours, onSaved }: { chunk: number; hours: number; onSaved: (s: Settings) => void }) {
+  async function save(change: Partial<Settings>, done: string) {
+    try {
+      onSaved(await api.updateSettings(change));
+      toast.success(done);
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : "Could not save the setting");
+    }
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Large uploads</CardTitle>
+        <CardDescription>
+          Large files are sent in parts, so an upload goes on after the connection breaks off. Smaller parts lose
+          less then; larger ones are faster on a good connection. A proxy in front of UniDisk has to allow requests of that size.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-wrap gap-3">
+        <Select value={String(chunk)} onValueChange={(v) => Number(v) !== chunk && save({ upload_chunk_mb: Number(v) }, `Large files are sent in parts of ${v} MB`)}>
+          <SelectTrigger className="w-60 max-w-full" aria-label="Size of the parts"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {withCurrent(CHUNK_MB, chunk).map((n) => <SelectItem key={n} value={String(n)}>Parts of {n} MB</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={String(hours)} onValueChange={(v) => Number(v) !== hours && save({ upload_session_ttl_hours: Number(v) }, `Interrupted uploads can go on for ${duration(Number(v))}`)}>
+          <SelectTrigger className="w-60 max-w-full" aria-label="Interrupted uploads can go on for"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {withCurrent(UPLOAD_HOURS, hours).map((h) => <SelectItem key={h} value={String(h)}>Can go on for {duration(h)}</SelectItem>)}
           </SelectContent>
         </Select>
       </CardContent>

@@ -216,6 +216,29 @@ export interface Settings {
   versions_keep: number;
   /** For how many days after they were replaced; 0: no limit. */
   versions_max_age_days: number;
+  /** Large files are sent in chunks of this size (5 to 60). */
+  upload_chunk_mb: number;
+  /** How long such an upload may pause (1 to 144). */
+  upload_session_ttl_hours: number;
+}
+
+/** A large file that's being sent in chunks. */
+export interface UploadSession {
+  id: string;
+  name: string;
+  parent_id: number | null;
+  size_bytes: number;
+  chunk_size: number;
+  /** How much of it is stored. */
+  offset: number;
+  status: "active" | "completed" | "failed";
+  /** The last chunk is still being stored. */
+  busy?: boolean;
+  error?: string;
+  /** What it became, unless that's gone by now. */
+  file?: FileNode;
+  created_at: string;
+  expires_at: string;
 }
 
 /** What a file contains, or contained before. */
@@ -419,6 +442,8 @@ async function request<T>(
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+  }).catch(() => {
+    throw new ApiError(0, "Can’t reach UniDisk. Check your connection and try again.");
   });
 
   onResponse?.(res);
@@ -444,7 +469,7 @@ function pageQuery(page?: Page): string {
   return page ? `?limit=${page.limit}&offset=${page.offset}` : "";
 }
 
-const idsOf = (v: Visibility, kind: PrincipalKind) =>
+export const idsOf = (v: Visibility, kind: PrincipalKind) =>
   v.people.filter((p) => p.principal_kind === kind).map((p) => p.principal_id);
 
 interface AuthResponse {
@@ -623,6 +648,20 @@ export const api = {
       file_id: fileId, expires_in_hours: expiresInHours,
     }),
   deletePresigned: (id: number) => request<void>("DELETE", `/api/presigned/${id}`),
+
+  // Large files in chunks; see lib/chunkedUpload.
+  startUpload: (file: File, parentId: number | null, visibility?: Visibility, choice?: UploadChoice) =>
+    request<UploadSession>("POST", "/api/uploads", {
+      name: file.name, parent_id: parentId, size: file.size, mime: file.type,
+      ...(choice?.rename && { on_conflict: "rename" }),
+      ...(choice?.replace != null && { replace_id: choice.replace }),
+      ...(visibility && {
+        visibility: visibility.mode, permission: visibility.permission,
+        users: idsOf(visibility, "user"), roles: idsOf(visibility, "role"),
+      }),
+    }),
+  uploadSession: (id: string) => request<UploadSession>("GET", `/api/uploads/${id}`),
+  cancelUpload: (id: string) => request<void>("DELETE", `/api/uploads/${id}`),
 
   /**
    * Upload streams a File to the backend (which streams it to a provider).

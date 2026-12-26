@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/unidisk/unidisk/internal/provider"
+	"github.com/unidisk/unidisk/internal/provider/providertest"
 	"golang.org/x/oauth2"
 )
 
@@ -177,6 +178,16 @@ func TestLargeUploadUsesSessionRetriesAndWaitsForCommit(t *testing.T) {
 	}
 	if f.partCalls != 4 || f.commits != 3 {
 		t.Fatalf("part calls = %d (3 parts + 1 retry), commits = %d (2 busy + 1)", f.partCalls, f.commits)
+	}
+}
+
+func TestUploadInChunksGoesOnAfterLostAnswers(t *testing.T) {
+	smallBox(t)
+	data := randomBytes(t, 2600)
+	f := &fakeBoxUpload{size: 2600, partSize: 1000, parts: map[int64][]byte{}}
+	id := providertest.SendAllTwice(f.ctx(t), t, New("id", "secret"), boxCreds, "big.bin", data, 5)
+	if id != "BIG" || !bytes.Equal(f.got, data) || f.partCalls != 5 {
+		t.Fatalf("id %q, equal %v, %d parts sent", id, bytes.Equal(f.got, data), f.partCalls)
 	}
 }
 

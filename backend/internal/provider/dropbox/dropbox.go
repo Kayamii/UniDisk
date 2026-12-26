@@ -209,12 +209,7 @@ func (p *Provider) Upload(ctx context.Context, creds map[string]string, name str
 	}
 	// Files are placed at the app/account root. "add" autorename avoids
 	// clobbering; "id:" is returned and reused for download/delete.
-	commit := map[string]any{
-		"path":       "/" + name,
-		"mode":       "add",
-		"autorename": true,
-		"mute":       true,
-	}
+	commit := commitAs(name)
 	if size >= 0 && size <= int64(sessionChunk) {
 		return uploadCall(ctx, c, "/2/files/upload", commit, r)
 	}
@@ -228,20 +223,9 @@ func (p *Provider) Upload(ctx context.Context, creds map[string]string, name str
 		return uploadCall(ctx, c, "/2/files/upload", commit, bytes.NewReader(buf[:n]))
 	}
 
-	var sessionID string
-	err = provider.RetryChunk(ctx, func() error {
-		var start struct {
-			SessionID string `json:"session_id"`
-		}
-		err := contentCall(ctx, c, "/2/files/upload_session/start", map[string]any{"close": false}, buf[:n], &start)
-		sessionID = start.SessionID
-		return err
-	}, nil)
+	sessionID, err := startSession(ctx, c, buf[:n])
 	if err != nil {
-		return "", fmt.Errorf("upload to dropbox: start session: %w", err)
-	}
-	if sessionID == "" {
-		return "", fmt.Errorf("upload to dropbox: no session id")
+		return "", err
 	}
 	offset := int64(n)
 
@@ -251,52 +235,174 @@ func (p *Provider) Upload(ctx context.Context, creds map[string]string, name str
 		if err != nil {
 			return "", fmt.Errorf("read upload body at byte %d: %w", offset, err)
 		}
-		cursor := map[string]any{"session_id": sessionID, "offset": offset}
 		if eof {
-			var id string
-			err := provider.RetryChunk(ctx, func() error {
-				var meta struct {
-					ID string `json:"id"`
-				}
-				err := contentCall(ctx, c, "/2/files/upload_session/finish",
-					map[string]any{"cursor": cursor, "commit": commit}, buf[:n], &meta)
-				id = meta.ID
-				return err
-			}, nil)
-			if err != nil {
-				if ctx.Err() == nil {
-					provider.LogPossibleOrphan("dropbox", name, err)
-				}
-				return "", fmt.Errorf("upload to dropbox: finish at byte %d: %w", offset, err)
+			id, err := finish(ctx, c, sessionID, offset, buf[:n], commit)
+			if err != nil && ctx.Err() == nil {
+				provider.LogPossibleOrphan("dropbox", name, err)
 			}
-			return id, nil
+			return id, err
 		}
-		start := 0
-		err := provider.RetryChunk(ctx, func() error {
-			cursor["offset"] = offset + int64(start)
-			err := contentCall(ctx, c, "/2/files/upload_session/append_v2",
-				map[string]any{"cursor": cursor, "close": false}, buf[start:n], nil)
-			// A retry after a lost response: Dropbox says where it is.
-			if correct, ok := incorrectOffset(err); ok {
-				switch {
-				case correct == offset+int64(n):
-					return nil // the chunk was stored
-				case correct >= offset && correct < offset+int64(n):
-					// Retry from there; if attempts run out, this is the
-					// error reported, so it carries Dropbox's answer.
-					start = int(correct - offset)
-					se := err.(*provider.StatusError)
-					return &provider.StatusError{Code: http.StatusServiceUnavailable, Status: se.Status,
-						Body: fmt.Sprintf("resuming at byte %d: %s", correct, se.Body)}
-				}
-			}
-			return err
-		}, nil)
-		if err != nil {
-			return "", fmt.Errorf("upload to dropbox: append at byte %d: %w", offset, err)
+		if err := appendChunk(ctx, c, sessionID, offset, buf[:n]); err != nil {
+			return "", err
 		}
 		offset += int64(n)
 	}
+}
+
+// commitAs says where an upload goes. "add" with autorename avoids clobbering.
+func commitAs(name string) map[string]any {
+	return map[string]any{
+		"path":       "/" + name,
+		"mode":       "add",
+		"autorename": true,
+		"mute":       true,
+	}
+}
+
+// startSession starts an upload session with its first bytes, if any.
+func startSession(ctx context.Context, c *http.Client, first []byte) (string, error) {
+	var start struct {
+		SessionID string `json:"session_id"`
+	}
+	err := provider.RetryChunk(ctx, func() error {
+		return contentCall(ctx, c, "/2/files/upload_session/start", map[string]any{"close": false}, first, &start)
+	}, nil)
+	if err != nil {
+		return "", fmt.Errorf("upload to dropbox: start session: %w", err)
+	}
+	if start.SessionID == "" {
+		return "", fmt.Errorf("upload to dropbox: no session id")
+	}
+	return start.SessionID, nil
+}
+
+// appendChunk stores the next chunk of a session, also if some of it was
+// stored by an earlier try whose answer got lost.
+func appendChunk(ctx context.Context, c *http.Client, sessionID string, offset int64, chunk []byte) error {
+	start := 0
+	err := provider.RetryChunk(ctx, func() error {
+		cursor := map[string]any{"session_id": sessionID, "offset": offset + int64(start)}
+		err := contentCall(ctx, c, "/2/files/upload_session/append_v2",
+			map[string]any{"cursor": cursor, "close": false}, chunk[start:], nil)
+		// A retry after a lost response: Dropbox says where it is.
+		if correct, ok := incorrectOffset(err); ok {
+			switch {
+			case correct == offset+int64(len(chunk)):
+				return nil // the chunk was stored
+			case correct >= offset && correct < offset+int64(len(chunk)):
+				// Retry from there; if attempts run out, this is the
+				// error reported, so it carries Dropbox's answer.
+				start = int(correct - offset)
+				se := err.(*provider.StatusError)
+				return &provider.StatusError{Code: http.StatusServiceUnavailable, Status: se.Status,
+					Body: fmt.Sprintf("resuming at byte %d: %s", correct, se.Body)}
+			}
+		}
+		return err
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("upload to dropbox: append at byte %d: %w", offset, gone(err))
+	}
+	return nil
+}
+
+// finish stores the last chunk of a session and makes it a file. If an earlier
+// try stored the chunk but made no file (its answer got lost, or there was no
+// space, say), only the latter is left to do.
+func finish(ctx context.Context, c *http.Client, sessionID string, offset int64, chunk []byte, commit map[string]any) (string, error) {
+	var meta struct {
+		ID string `json:"id"`
+	}
+	end := offset + int64(len(chunk))
+	err := provider.RetryChunk(ctx, func() error {
+		send := func() error {
+			cursor := map[string]any{"session_id": sessionID, "offset": offset}
+			return contentCall(ctx, c, "/2/files/upload_session/finish",
+				map[string]any{"cursor": cursor, "commit": commit}, chunk, &meta)
+		}
+		err := send()
+		if correct, ok := incorrectOffset(err); ok && correct > offset && correct <= end {
+			chunk, offset = chunk[correct-offset:], correct
+			err = send()
+		}
+		return err
+	}, nil)
+	if err != nil {
+		return "", fmt.Errorf("upload to dropbox: finish at byte %d: %w", offset, gone(err))
+	}
+	return meta.ID, nil
+}
+
+// chunkUnit is what Dropbox recommends chunks to be a multiple of, and maxChunk
+// the most below its limit of 150 MB for a request.
+const (
+	chunkUnit = 4 << 20
+	maxChunk  = 128 << 20
+)
+
+// session is the state of a chunked upload.
+type session struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// StartUpload implements provider.ChunkUploader.
+func (p *Provider) StartUpload(ctx context.Context, creds map[string]string, name string, _, chunk int64) (string, int64, error) {
+	c, err := p.client(ctx, creds)
+	if err != nil {
+		return "", 0, err
+	}
+	id, err := startSession(ctx, c, nil)
+	if err != nil {
+		return "", 0, err
+	}
+	state, err := json.Marshal(session{ID: id, Name: name})
+	return string(state), min(provider.RoundUp(chunk, chunkUnit), maxChunk), err
+}
+
+// SendChunk implements provider.ChunkUploader.
+func (p *Provider) SendChunk(ctx context.Context, creds map[string]string, state string, offset, size int64, chunk []byte) (string, string, error) {
+	c, err := p.client(ctx, creds)
+	if err != nil {
+		return "", "", err
+	}
+	var s session
+	if err := json.Unmarshal([]byte(state), &s); err != nil {
+		return "", "", fmt.Errorf("dropbox upload state: %w", err)
+	}
+	if offset+int64(len(chunk)) == size {
+		id, err := finish(ctx, c, s.ID, offset, chunk, commitAs(s.Name))
+		return "", id, err
+	}
+	return state, "", appendChunk(ctx, c, s.ID, offset, chunk)
+}
+
+// AbortUpload implements provider.ChunkUploader. Dropbox has no call for it: a
+// session that isn't finished is gone after a week, and takes up no space.
+func (p *Provider) AbortUpload(context.Context, map[string]string, string) error { return nil }
+
+// gone marks the answers for a session that doesn't exist any more.
+func gone(err error) error {
+	var se *provider.StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusConflict {
+		return err
+	}
+	var body struct {
+		Error struct {
+			Tag    string `json:".tag"`
+			Lookup struct {
+				Tag string `json:".tag"`
+			} `json:"lookup_failed"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(se.Body), &body) == nil {
+		switch {
+		case body.Error.Tag == "not_found", body.Error.Tag == "closed",
+			body.Error.Tag == "lookup_failed" && (body.Error.Lookup.Tag == "not_found" || body.Error.Lookup.Tag == "closed"):
+			return provider.UploadGone(err)
+		}
+	}
+	return err
 }
 
 // uploadCall is the single-request upload.
@@ -354,22 +460,34 @@ func contentCall(ctx context.Context, c *http.Client, path string, arg map[strin
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
-// incorrectOffset extracts correct_offset from an append error.
+// incorrectOffset extracts correct_offset from the error of an append, or of a
+// finish, which has it one level deeper.
 func incorrectOffset(err error) (int64, bool) {
 	var se *provider.StatusError
 	if !errors.As(err, &se) || se.Code != http.StatusConflict {
 		return 0, false
 	}
+	type lookup struct {
+		Tag           string `json:".tag"`
+		CorrectOffset *int64 `json:"correct_offset"`
+	}
 	var body struct {
 		Error struct {
-			Tag           string `json:".tag"`
-			CorrectOffset *int64 `json:"correct_offset"`
+			lookup
+			Lookup lookup `json:"lookup_failed"`
 		} `json:"error"`
 	}
-	if json.Unmarshal([]byte(se.Body), &body) != nil || body.Error.Tag != "incorrect_offset" || body.Error.CorrectOffset == nil {
+	if json.Unmarshal([]byte(se.Body), &body) != nil {
 		return 0, false
 	}
-	return *body.Error.CorrectOffset, true
+	at := body.Error.lookup
+	if at.Tag == "lookup_failed" {
+		at = body.Error.Lookup
+	}
+	if at.Tag != "incorrect_offset" || at.CorrectOffset == nil {
+		return 0, false
+	}
+	return *at.CorrectOffset, true
 }
 
 func (p *Provider) Download(ctx context.Context, creds map[string]string, remoteID string) (io.ReadCloser, error) {

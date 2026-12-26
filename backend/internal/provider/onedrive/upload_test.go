@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/unidisk/unidisk/internal/provider"
+	"github.com/unidisk/unidisk/internal/provider/providertest"
 	"golang.org/x/oauth2"
 )
 
@@ -80,6 +81,9 @@ func (f *fakeSession) session(t *testing.T, r *http.Request) *http.Response {
 		t.Errorf("bad Content-Range %q", cr)
 	}
 	body, _ := io.ReadAll(r.Body)
+	if a < int64(len(f.got)) {
+		return &http.Response{StatusCode: 416, Status: "416 Requested Range Not Satisfiable", Body: io.NopCloser(strings.NewReader(`{}`)), Header: http.Header{}}
+	}
 	if int64(len(body)) != b-a+1 || a != int64(len(f.got)) || total != f.size {
 		t.Errorf("range %q with %d bytes, have %d of %d", cr, len(body), len(f.got), f.size)
 	}
@@ -98,10 +102,12 @@ func (f *fakeSession) session(t *testing.T, r *http.Request) *http.Response {
 
 func smallSizes(t *testing.T) {
 	t.Helper()
-	oldMax, oldChunk, oldBackoff := simpleMax, sessionChunk, provider.ChunkBackoff
-	simpleMax, sessionChunk = 1000, 640
+	oldMax, oldChunk, oldUnit, oldBackoff := simpleMax, sessionChunk, chunkUnit, provider.ChunkBackoff
+	simpleMax, sessionChunk, chunkUnit = 1000, 640, 320
 	provider.ChunkBackoff = func(int) time.Duration { return 0 }
-	t.Cleanup(func() { simpleMax, sessionChunk, provider.ChunkBackoff = oldMax, oldChunk, oldBackoff })
+	t.Cleanup(func() {
+		simpleMax, sessionChunk, chunkUnit, provider.ChunkBackoff = oldMax, oldChunk, oldUnit, oldBackoff
+	})
 }
 
 func randomBytes(t *testing.T, n int) []byte {
@@ -132,6 +138,19 @@ func TestLargeUploadUsesSessionAndResumesAfterLostResponse(t *testing.T) {
 	// 6 ranges for 3500 bytes in 640-byte chunks; the lost one is not resent.
 	if f.puts != 6 {
 		t.Fatalf("PUTs = %d (%v), want 6", f.puts, f.ranges)
+	}
+}
+
+func TestUploadInChunksGoesOnAfterLostAnswers(t *testing.T) {
+	smallSizes(t)
+	data := randomBytes(t, 2000)
+	f := &fakeSession{size: 2000}
+	id := providertest.SendAllTwice(f.ctx(t), t, New("id", "secret"), odCreds, "big.bin", data, 500) // 640 is what Graph takes
+	if id != "BIG" || !bytes.Equal(f.got, data) || f.maxChunk != 640 || f.authOnURL {
+		t.Fatalf("id %q, equal %v, chunks of %d", id, bytes.Equal(f.got, data), f.maxChunk)
+	}
+	if err := New("id", "secret").AbortUpload(f.ctx(t), odCreds, uploadURL); err != nil || !f.aborted {
+		t.Fatalf("abort: %v", err)
 	}
 }
 

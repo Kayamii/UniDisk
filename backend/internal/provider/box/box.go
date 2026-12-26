@@ -7,10 +7,12 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha1"
+	"encoding"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -173,14 +175,13 @@ func (p *Provider) Upload(ctx context.Context, creds map[string]string, name str
 	if err != nil {
 		return "", err
 	}
-	name = freeName(ctx, c, name, size)
 	// A session needs the total size up front, so a body of unknown size
 	// (no Content-Length) streams through the single upload as before,
 	// within Box's 50 MB limit for it.
 	if size > simpleMax {
-		return sessionUpload(ctx, c, name, size, r)
+		return provider.SendAll(ctx, p, creds, name, size, 0, r) // Box picks the size of the parts
 	}
-	return simpleUpload(ctx, c, name, r)
+	return simpleUpload(ctx, c, freeName(ctx, c, name, size), r)
 }
 
 // freeName returns name, or if the folder all uploads go to has an item of that
@@ -210,13 +211,50 @@ func freeName(ctx context.Context, c *http.Client, name string, size int64) stri
 	return string(base) + suffix
 }
 
-// sessionUpload sends r (exactly size bytes) through a Box chunked upload
-// session: parts of the size Box chooses, each with its SHA-1, then a commit
-// with the whole file's SHA-1. One part is held in memory.
-func sessionUpload(ctx context.Context, c *http.Client, name string, size int64, r io.Reader) (string, error) {
+// session is the state of a chunked upload. Box chooses the size of its parts,
+// and wants each part's SHA-1 and, to commit them, the whole file's.
+type session struct {
+	Part   string            `json:"part"` // where parts are sent
+	Commit string            `json:"commit"`
+	Abort  string            `json:"abort"`
+	Parts  []json.RawMessage `json:"parts"` // as Box described them
+	SHA1   []byte            `json:"sha1"`  // of the parts so far, not finished
+}
+
+func (s *session) encode() string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+func decodeSession(state string) (*session, hash.Hash, error) {
+	var s session
+	if err := json.Unmarshal([]byte(state), &s); err != nil {
+		return nil, nil, fmt.Errorf("box upload state: %w", err)
+	}
+	whole := sha1.New()
+	if err := whole.(encoding.BinaryUnmarshaler).UnmarshalBinary(s.SHA1); err != nil {
+		return nil, nil, fmt.Errorf("box upload state: %w", err)
+	}
+	return &s, whole, nil
+}
+
+func sha1State(h hash.Hash) []byte {
+	b, _ := h.(encoding.BinaryMarshaler).MarshalBinary() // never fails for SHA-1
+	return b
+}
+
+// StartUpload implements provider.ChunkUploader.
+func (p *Provider) StartUpload(ctx context.Context, creds map[string]string, name string, size, _ int64) (string, int64, error) {
+	c, err := p.client(ctx, creds)
+	if err != nil {
+		return "", 0, err
+	}
+	return startSession(ctx, c, freeName(ctx, c, name, size), size)
+}
+
+func startSession(ctx context.Context, c *http.Client, name string, size int64) (string, int64, error) {
 	var sess struct {
-		ID        string `json:"id"`
-		PartSize  int64  `json:"part_size"`
+		PartSize  int64 `json:"part_size"`
 		Endpoints struct {
 			UploadPart string `json:"upload_part"`
 			Commit     string `json:"commit"`
@@ -225,59 +263,89 @@ func sessionUpload(ctx context.Context, c *http.Client, name string, size int64,
 	}
 	body, _ := json.Marshal(map[string]any{"folder_id": "0", "file_size": size, "file_name": name})
 	if err := doJSON(ctx, c, http.MethodPost, uploadBase+"/files/upload_sessions", nil, body, &sess); err != nil {
-		return "", fmt.Errorf("start box upload session: %w", err)
+		return "", 0, fmt.Errorf("start box upload session: %w", err)
 	}
 	// The endpoints get the account's bearer token: only accept Box's own.
 	for _, u := range []string{sess.Endpoints.UploadPart, sess.Endpoints.Commit, sess.Endpoints.Abort} {
 		if !strings.HasPrefix(u, uploadBase+"/") {
-			return "", fmt.Errorf("box returned an unexpected upload session endpoint")
+			return "", 0, fmt.Errorf("box returned an unexpected upload session endpoint")
 		}
 	}
 	// Box picks the part size (8–32 MiB in practice); one part is held in
 	// memory, so refuse anything unreasonable.
 	if sess.PartSize <= 0 || sess.PartSize > 128<<20 {
-		return "", fmt.Errorf("box returned an invalid part size %d", sess.PartSize)
+		return "", 0, fmt.Errorf("box returned an invalid part size %d", sess.PartSize)
 	}
-	done := false
-	defer func() {
-		if !done {
-			abortCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			_ = doJSON(abortCtx, c, http.MethodDelete, sess.Endpoints.Abort, nil, nil, nil)
-		}
-	}()
+	st := session{Part: sess.Endpoints.UploadPart, Commit: sess.Endpoints.Commit, Abort: sess.Endpoints.Abort, SHA1: sha1State(sha1.New())}
+	return st.encode(), sess.PartSize, nil
+}
 
-	whole := sha1.New()
-	buf := make([]byte, sess.PartSize)
-	var parts []json.RawMessage
-	for off := int64(0); off < size; {
-		n := int(min(sess.PartSize, size-off))
-		if _, err := io.ReadFull(r, buf[:n]); err != nil {
-			return "", fmt.Errorf("read upload body at byte %d of %d: %w", off, size, err)
-		}
-		whole.Write(buf[:n])
-		sum := sha1.Sum(buf[:n])
-		headers := map[string]string{
-			"Digest":        "sha=" + base64.StdEncoding.EncodeToString(sum[:]),
-			"Content-Range": fmt.Sprintf("bytes %d-%d/%d", off, off+int64(n)-1, size),
-			"Content-Type":  "application/octet-stream",
-		}
-		var res struct {
-			Part json.RawMessage `json:"part"`
-		}
-		// Re-sending an identical part is idempotent in Box.
-		err := provider.RetryChunk(ctx, func() error {
-			return doJSON(ctx, c, http.MethodPut, sess.Endpoints.UploadPart, headers, buf[:n], &res)
-		}, nil)
-		if err != nil {
-			return "", fmt.Errorf("upload to box at byte %d of %d: %w", off, size, err)
-		}
-		parts = append(parts, res.Part)
-		off += int64(n)
+// SendChunk implements provider.ChunkUploader. Sending an identical part again
+// is harmless in Box, and so is committing again.
+func (p *Provider) SendChunk(ctx context.Context, creds map[string]string, state string, off, size int64, chunk []byte) (string, string, error) {
+	c, err := p.client(ctx, creds)
+	if err != nil {
+		return "", "", err
 	}
+	s, whole, err := decodeSession(state)
+	if err != nil {
+		return "", "", err
+	}
+	whole.Write(chunk)
+	sum := sha1.Sum(chunk)
+	end := off + int64(len(chunk))
+	headers := map[string]string{
+		"Digest":        "sha=" + base64.StdEncoding.EncodeToString(sum[:]),
+		"Content-Range": fmt.Sprintf("bytes %d-%d/%d", off, end-1, size),
+		"Content-Type":  "application/octet-stream",
+	}
+	var res struct {
+		Part json.RawMessage `json:"part"`
+	}
+	err = provider.RetryChunk(ctx, func() error {
+		return doJSON(ctx, c, http.MethodPut, s.Part, headers, chunk, &res)
+	}, nil)
+	if err != nil {
+		return "", "", fmt.Errorf("upload to box at byte %d of %d: %w", off, size, gone(err))
+	}
+	s.Parts = append(s.Parts, res.Part)
+	if end == size {
+		id, err := commit(ctx, c, s, whole.Sum(nil))
+		return "", id, err
+	}
+	s.SHA1 = sha1State(whole)
+	return s.encode(), "", nil
+}
 
-	commit, _ := json.Marshal(map[string]any{"parts": parts})
-	headers := map[string]string{"Digest": "sha=" + base64.StdEncoding.EncodeToString(whole.Sum(nil))}
+// AbortUpload implements provider.ChunkUploader.
+func (p *Provider) AbortUpload(ctx context.Context, creds map[string]string, state string) error {
+	c, err := p.client(ctx, creds)
+	if err != nil {
+		return err
+	}
+	s, _, err := decodeSession(state)
+	if err != nil {
+		return err
+	}
+	if err := gone(doJSON(ctx, c, http.MethodDelete, s.Abort, nil, nil, nil)); err != nil && !errors.Is(err, provider.ErrUploadGone) {
+		return fmt.Errorf("abort box upload: %w", err)
+	}
+	return nil
+}
+
+// gone marks the answers for a session that doesn't exist any more.
+func gone(err error) error {
+	var se *provider.StatusError
+	if errors.As(err, &se) && (se.Code == http.StatusNotFound || se.Code == http.StatusGone) {
+		return provider.UploadGone(err)
+	}
+	return err
+}
+
+// commit makes the parts a file and returns its id.
+func commit(ctx context.Context, c *http.Client, s *session, sha1 []byte) (string, error) {
+	body, _ := json.Marshal(map[string]any{"parts": s.Parts})
+	headers := map[string]string{"Digest": "sha=" + base64.StdEncoding.EncodeToString(sha1)}
 	// Box may answer 202 while it assembles large files; keep polling for a
 	// while. A failed commit request is retried like a part (network
 	// errors, 429, 5xx) rather than throwing the uploaded parts away.
@@ -292,20 +360,16 @@ func sessionUpload(ctx context.Context, c *http.Client, name string, size int64,
 		var retryAfter time.Duration
 		err := provider.RetryChunk(ctx, func() error {
 			var err error
-			busy, retryAfter, err = commitSession(ctx, c, sess.Endpoints.Commit, headers, commit, &out)
+			busy, retryAfter, err = commitSession(ctx, c, s.Commit, headers, body, &out)
 			return err
 		}, nil)
 		if err != nil {
-			if ctx.Err() == nil {
-				provider.LogPossibleOrphan("box", name, err)
-			}
-			return "", fmt.Errorf("commit box upload: %w", err)
+			return "", fmt.Errorf("commit box upload: %w", gone(err))
 		}
 		if !busy {
 			if len(out.Entries) == 0 {
 				return "", fmt.Errorf("box upload returned no file id")
 			}
-			done = true
 			return out.Entries[0].ID, nil
 		}
 		// 202: Box is still assembling the parts.

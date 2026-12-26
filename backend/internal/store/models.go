@@ -83,6 +83,9 @@ type File struct {
 	ProviderModifiedAt *time.Time `json:"provider_modified_at,omitempty"`
 	DiscoveredAt       *time.Time `json:"discovered_at,omitempty"`
 	LastSyncedAt       *time.Time `json:"last_synced_at,omitempty"`
+
+	// SHA256 of the content in hex, if UniDisk knows it.
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 // Discovered reports whether the node was found in a provider by a scan

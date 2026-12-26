@@ -1,0 +1,226 @@
+// Large files are sent in chunks, so that an upload goes on after the
+// connection broke off, or after a reload once the same file is chosen again.
+
+import { api, ApiError, getToken, idsOf, type UploadChoice, type UploadSession, type Visibility } from "./api";
+import { isDemo } from "./demo";
+
+/** Smaller files are sent in one request: starting over costs little then. */
+export const CHUNKED_FROM = 16 * 1024 * 1024;
+
+/** How often sending is tried again without getting any further. */
+const RETRIES = 8;
+const LONGEST_WAIT = 30_000;
+/** An upload from before that gets nowhere is started over after so many. */
+const RETRIES_OLD = 3;
+/** A connection on which nothing has moved for so long is given up. */
+const STALLED = 60_000;
+
+export interface Progress {
+  loaded: number;
+  total: number;
+  bps: number;
+  /** Why it's about to try again: no connection, or the server couldn't store it. */
+  retrying?: "connection" | "server";
+}
+
+type OnProgress = (p: Progress) => void;
+
+export async function uploadFile(file: File, parent: number | null, onProgress: OnProgress, visibility?: Visibility, choice?: UploadChoice): Promise<void> {
+  if (isDemo || file.size < CHUNKED_FROM || !(await sendInChunks(file, parent, onProgress, visibility, choice))) {
+    await api.upload(file, parent, onProgress, visibility, choice);
+  }
+}
+
+// ---- what to go on with after a reload ----
+
+const STORAGE_KEY = "unidisk_uploads";
+const REMEMBERED = 100;
+
+function remembered(): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}");
+  } catch {
+    return {};
+  }
+}
+
+function remember(key: string, id: string | null) {
+  const { [key]: _, ...others } = remembered();
+  const entries = Object.entries(others).slice(-REMEMBERED + 1);
+  if (id) entries.push([key, id]);
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // Full or turned off: it only can't go on after a reload.
+  }
+}
+
+/** The same file going to the same place has the same key. */
+const keyOf = (file: File, parent: number | null, visibility?: Visibility, choice?: UploadChoice) =>
+  JSON.stringify([file.name, file.size, file.lastModified, parent, choice?.replace ?? null, !!choice?.rename,
+    visibility && [visibility.mode, visibility.permission, idsOf(visibility, "user"), idsOf(visibility, "role")]]);
+
+// ---- sending ----
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Waits before a try; without a network, until there is one again. */
+async function backOff(failures: number) {
+  if (!navigator.onLine) await new Promise<void>((r) => window.addEventListener("online", () => r(), { once: true }));
+  else await sleep(Math.min(LONGEST_WAIT, 1000 * 2 ** (failures - 1)));
+}
+
+/** Trying again can help: no answer, or one that isn't about what was sent. */
+const passing = (status: number) => [0, 408, 422, 500, 502, 503, 504].includes(status) || (status >= 520 && status <= 524);
+
+/** Returns false if the server can't take this file in chunks. */
+async function sendInChunks(file: File, parent: number | null, onProgress: OnProgress, visibility?: Visibility, choice?: UploadChoice): Promise<boolean> {
+  const key = keyOf(file, parent, visibility, choice);
+  let session: UploadSession | null = null;
+  let failures = 0; // in a row, without getting any further
+  let reached = 0;
+  let old = false; // it goes on with one from before
+  let startedAt = Date.now();
+  let startedFrom = 0;
+  const report = (loaded: number, retrying?: Progress["retrying"]) => onProgress({
+    loaded, total: file.size, retrying,
+    bps: retrying ? 0 : (loaded - startedFrom) / Math.max(0.001, (Date.now() - startedAt) / 1000),
+  });
+
+  for (;;) {
+    try {
+      session ??= await begin(file, parent, key, visibility, choice, (from, isOld) => {
+        [startedAt, startedFrom, reached, old] = [Date.now(), from, from, isOld];
+      });
+      if (!session) return false;
+      if (session.status === "completed") {
+        remember(key, null);
+        return true;
+      }
+      if (session.status === "failed") {
+        remember(key, null);
+        throw new ApiError(409, session.error || "upload failed");
+      }
+      if (session.busy) {
+        // The provider is still storing the last chunk.
+        report(Math.min(session.offset + session.chunk_size, file.size));
+        await sleep(2000);
+        session = await api.uploadSession(session.id);
+      } else {
+        session = await sendChunk(session, file, report);
+      }
+      if (session.offset > reached) [reached, failures, old] = [session.offset, 0, false];
+      else if (session.status === "active" && !session.busy) {
+        throw new ApiError(502, session.error || "the storage provider returned an error");
+      }
+    } catch (e) {
+      if (!(e instanceof ApiError) || !passing(e.status)) {
+        throw e instanceof ApiError && e.status === 404 && session ? expired(key) : e;
+      }
+      if (navigator.onLine) failures++;
+      if (old && session && e.status === 502 && failures > RETRIES_OLD) {
+        // Its storage account may be full or gone. A new upload can go to another.
+        await api.cancelUpload(session.id).catch(() => {});
+        remember(key, null);
+        [session, failures] = [null, 0];
+        continue;
+      }
+      if (failures > RETRIES) {
+        throw new ApiError(e.status, session
+          ? `${e.message}. What was sent is kept: choose the same file again to go on.`
+          : e.message);
+      }
+      report(session?.offset ?? 0, e.status === 0 ? "connection" : "server");
+      await backOff(failures);
+      // How far did it get? Something may have arrived without an answer.
+      if (session) {
+        const last: UploadSession = session;
+        session = await api.uploadSession(last.id).catch((e2) => {
+          if (e2 instanceof ApiError && !passing(e2.status)) throw e2.status === 404 ? expired(key) : e2;
+          return last;
+        });
+        [startedAt, startedFrom] = [Date.now(), session.offset];
+      }
+    }
+  }
+}
+
+function expired(key: string) {
+  remember(key, null);
+  return new ApiError(404, "this upload has expired; please start it again");
+}
+
+/** Goes on with an upload of the same file, or starts one. */
+async function begin(file: File, parent: number | null, key: string, visibility: Visibility | undefined, choice: UploadChoice | undefined,
+  from: (offset: number, old: boolean) => void): Promise<UploadSession | null> {
+  const id = remembered()[key];
+  if (id) {
+    const old = await api.uploadSession(id).catch((e) => {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    });
+    // One that's completed is this file if the page was closed before it knew.
+    if (old && (old.status === "active" || (old.status === "completed" && old.file))) {
+      from(old.offset, true);
+      return old;
+    }
+    remember(key, null);
+  }
+  try {
+    const session = await api.startUpload(file, parent, visibility, choice);
+    remember(key, session.id);
+    from(0, false);
+    return session;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 501) return null;
+    throw e;
+  }
+}
+
+async function sendChunk(session: UploadSession, file: File, report: (loaded: number) => void): Promise<UploadSession> {
+  const { offset } = session;
+  const end = Math.min(offset + session.chunk_size, file.size);
+  let bytes: ArrayBuffer;
+  try {
+    bytes = await file.slice(offset, end).arrayBuffer();
+  } catch {
+    throw new ApiError(400, "the file can’t be read any more; it may have been changed or moved");
+  }
+  const headers: Record<string, string> = { "Content-Type": "application/octet-stream", "Content-Range": `bytes ${offset}-${end - 1}/${file.size}` };
+  // Browsers only have this over HTTPS and on localhost.
+  if (crypto.subtle) {
+    const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    headers["Upload-Checksum"] = "sha256=" + Array.from(sum, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest(); // fetch() can't tell how much was sent
+    xhr.open("PUT", `/api/uploads/${session.id}`);
+    for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
+    const token = getToken();
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    let stalled = setTimeout(() => xhr.abort(), STALLED);
+    const moved = () => {
+      clearTimeout(stalled);
+      stalled = setTimeout(() => xhr.abort(), STALLED);
+    };
+    xhr.upload.onprogress = (e) => {
+      moved();
+      report(offset + e.loaded);
+    };
+    xhr.onloadend = () => clearTimeout(stalled);
+    xhr.onload = () => {
+      let data: (UploadSession & { error?: string }) | undefined;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        // Not from UniDisk: a proxy's own page, say.
+      }
+      // Also after a chunk that wasn't the next one, it says where it is.
+      if (data?.id && (xhr.status < 300 || xhr.status === 409 || data.status === "failed")) resolve(data);
+      else reject(new ApiError(xhr.status, data?.error ?? (xhr.status === 413
+        ? "a part of the file is larger than a proxy in front of UniDisk allows" : `upload failed (${xhr.status})`)));
+    };
+    xhr.onerror = xhr.onabort = () => reject(new ApiError(0, "The connection broke off"));
+    xhr.send(bytes);
+  });
+}

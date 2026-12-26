@@ -12,6 +12,7 @@ import (
 	"io"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,6 +39,16 @@ type Fake struct {
 	// returned from that call and the object stays.
 	DeleteHook func(remoteID string) error
 
+	// SendHook, if set, runs before a chunk of an upload is stored; a non-nil
+	// error is returned from that call. With AfterSend it's returned although
+	// the chunk is stored, as if the answer got lost.
+	SendHook  func(offset int64) error
+	ChunkSize int64 // if set, what StartUpload wants
+	AfterSend func(offset int64) error
+
+	sessions map[string][]byte // unfinished uploads
+	aborts   []string
+
 	listCalls int
 	uploads   []string
 	deletes   []string
@@ -53,6 +64,7 @@ func New(name string) *Fake {
 		items:    map[string]provider.RemoteItem{},
 		parent:   map[string]string{},
 		content:  map[string][]byte{},
+		sessions: map[string][]byte{},
 	}
 }
 
@@ -202,6 +214,94 @@ func (f *Fake) Upload(_ context.Context, _ map[string]string, name string, _ int
 	f.content[id] = b
 	f.uploads = append(f.uploads, id)
 	return id, nil
+}
+
+// ---- provider.ChunkUploader ----
+
+// StartUpload takes any size of chunks, unless ChunkSize is set.
+func (f *Fake) StartUpload(_ context.Context, _ map[string]string, name string, _, chunk int64) (string, int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextID++
+	state := fmt.Sprintf("session-%d/%s", f.nextID, name)
+	f.sessions[state] = []byte{}
+	if f.ChunkSize > 0 {
+		chunk = f.ChunkSize
+	}
+	return state, chunk, nil
+}
+
+func (f *Fake) SendChunk(_ context.Context, _ map[string]string, state string, offset, size int64, chunk []byte) (string, string, error) {
+	f.mu.Lock()
+	before, after := f.SendHook, f.AfterSend
+	f.mu.Unlock()
+	if before != nil {
+		if err := before(offset); err != nil {
+			return "", "", err
+		}
+	}
+	id, err := f.storeChunk(state, offset, size, chunk)
+	if err == nil && after != nil {
+		err = after(offset)
+	}
+	if err != nil {
+		return "", "", err
+	}
+	return state, id, nil
+}
+
+func (f *Fake) storeChunk(state string, offset, size int64, chunk []byte) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	got, ok := f.sessions[state]
+	if !ok {
+		return "", provider.UploadGone(errors.New("fake: no such session"))
+	}
+	if offset > int64(len(got)) {
+		return "", fmt.Errorf("fake: chunk at %d, but only %d bytes so far", offset, len(got))
+	}
+	got = append(got[:offset:offset], chunk...)
+	if int64(len(got)) < size {
+		f.sessions[state] = got
+		return "", nil
+	}
+	delete(f.sessions, state)
+	_, name, _ := strings.Cut(state, "/")
+	f.nextID++
+	id := fmt.Sprintf("up-%d", f.nextID)
+	f.put("", provider.RemoteItem{ID: id, Name: name, Size: size, Downloadable: true})
+	f.content[id] = got
+	f.uploads = append(f.uploads, id)
+	return id, nil
+}
+
+func (f *Fake) AbortUpload(_ context.Context, _ map[string]string, state string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.aborts = append(f.aborts, state)
+	delete(f.sessions, state)
+	return nil
+}
+
+// Sessions returns how many uploads are unfinished, and Aborts which were
+// aborted.
+func (f *Fake) Sessions() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.sessions)
+}
+
+func (f *Fake) Aborts() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.aborts...)
+}
+
+// Content returns an object's bytes.
+func (f *Fake) Content(id string) []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.content[id]
 }
 
 func (f *Fake) Download(_ context.Context, _ map[string]string, remoteID string) (io.ReadCloser, error) {

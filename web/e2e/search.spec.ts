@@ -83,6 +83,7 @@ test("going to a result's place shows the list it's in", async ({ page }) => {
   await signIn(page);
   await page.getByRole("button", { name: "My files" }).click();
   await page.getByRole("link", { name: "Shared" }).click();
+  await expect(page.getByRole("button", { name: "Shared with me" })).toBeVisible(); // else it types into the page before
   await box(page).fill("personal");
   await page.getByRole("button", { name: "in Home", exact: true }).first().click();
   await expect(page).toHaveURL(/#\/$/);

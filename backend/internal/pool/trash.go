@@ -94,7 +94,8 @@ const (
 )
 
 // Purger deletes items for good when their time in the recycle bin is over, and
-// older versions of files that aren't to be kept.
+// older versions of files that aren't to be kept, and gives up uploads that
+// weren't continued.
 type Purger struct {
 	pool   *Service
 	ctx    context.Context
@@ -119,6 +120,7 @@ func (s *Service) StartPurger() *Purger {
 			case <-next.C:
 				s.purgeExpired(p.ctx, time.Now())
 				s.pruneVersions(p.ctx, time.Now())
+				s.cleanUploads(p.ctx, time.Now())
 				next.Reset(purgeEvery)
 			}
 		}
