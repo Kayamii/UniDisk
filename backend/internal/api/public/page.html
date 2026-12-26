@@ -46,7 +46,7 @@
 <div class="who"><div><label for="sender">Your name <span>(optional)</span></label><input id="sender" maxlength="100" autocomplete="name"></div>
 <div><label for="email">Email <span>(optional)</span></label><input id="email" type="email" maxlength="200" autocomplete="email"></div></div>
 <button id="send" class="btn" hidden>Send</button>
-<p id="status" role="status"></p>
+<p id="status" role="status" tabindex="-1"></p>
 </form></div>
 {{if .Until}}<p class="until">Open until {{.Until}}</p>{{end}}
 </div></main>

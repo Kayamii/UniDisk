@@ -274,7 +274,10 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   if (method === "GET" && path === "/api/providers") return send(PROVIDERS);
   if (method === "GET" && path === "/api/accounts") {
     return send(seesPool(currentUser())
-      ? state.accounts.map((a) => ({ ...a, next_sync_at: nextSync(a, state.scans) }))
+      ? state.accounts.map((a) => ({
+        ...a, next_sync_at: nextSync(a, state.scans),
+        waiting_files: state.requests.flatMap((q) => q.files).filter((f) => f.waiting && f.account_id === a.id).length || undefined,
+      }))
       : state.accounts.map(({ id, provider }) => ({ id, provider })));
   }
 
@@ -316,6 +319,7 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     // Uploads stay listed, on no account.
     state.files = state.files.filter((f) => !(isDiscoveredNode(f) && f.account_id === id))
       .map((f) => (f.account_id === id ? { ...f, account_id: undefined } : f));
+    for (const q of state.requests) q.files = q.files.filter((f) => !(f.waiting && f.account_id === id));
     state.versions = state.versions.filter((v) => v.account_id !== id);
     state.scans = state.scans.filter((s) => s.account_id !== id);
     persist();

@@ -170,7 +170,7 @@ export function PoolPage() {
       </div>
 
       {!stats.content ? <p className="text-sm text-destructive">Couldn’t load what’s stored.</p>
-        : stats.content.files + stats.content.trash.files + stats.content.versions.files > 0 && <Stored content={stats.content} />}
+        : stats.content.files + stats.content.trash.files + stats.content.versions.files + stats.content.waiting.files > 0 && <Stored content={stats.content} />}
       <LargestFiles files={stats.content?.largest ?? []} accounts={new Map(stats.accounts.map((a) => [a.id, a.display_name]))} />
 
       <UsageByUser />
@@ -215,6 +215,13 @@ function Stored({ content }: { content: PoolContent }) {
             <p className="text-xs text-muted-foreground">
               {count(content.versions.files, "older version", "older versions")} of files{" "}
               {content.versions.files === 1 ? "takes" : "take"} up {formatBytes(content.versions.bytes)} more.
+            </p>
+          )}
+          {content.waiting.files > 0 && (
+            <p className="text-xs text-muted-foreground">
+              {count(content.waiting.files, "file", "files")} sent for upload requests{" "}
+              {content.waiting.files === 1 ? "waits" : "wait"} for review and {content.waiting.files === 1 ? "takes" : "take"} up{" "}
+              {formatBytes(content.waiting.bytes)} more.
             </p>
           )}
           {orphans && (

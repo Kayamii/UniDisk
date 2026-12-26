@@ -36,6 +36,7 @@ type Content struct {
 	ByType    []TypeUsage      `json:"by_type"`    // most bytes first, only types with files
 	Trash     Totals           `json:"trash"`      // in the recycle bin, not counted above
 	Versions  Totals           `json:"versions"`   // older versions of all files, not counted above
+	Waiting   Totals           `json:"waiting"`    // sent for upload requests and not reviewed yet, not counted above
 }
 
 // PoolContent adds up every file. It reads all of idx_files_search once,
@@ -97,6 +98,11 @@ func (s *Store) PoolContent(ctx context.Context) (*Content, error) {
 	}
 	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM file_versions`).
 		Scan(&c.Versions.Files, &c.Versions.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM received_files WHERE status = 'waiting'`).
+		Scan(&c.Waiting.Files, &c.Waiting.Bytes)
 	return c, err
 }
 

@@ -12,9 +12,56 @@ import (
 // Files sent for upload requests; see store/requests.go. They come in through
 // upload sessions like any large file.
 
-// maxUnfinished is how many unfinished uploads one visitor can have for a
-// request, so that they can't take all its places without sending anything.
-const maxUnfinished = 10
+// startWithin is how soon the first part of a file has to come. Until then it
+// holds a place, and room in the spool, for nothing.
+const startWithin = time.Hour
+
+// requestPrefix marks the ids of uploads for requests, for the spool.
+const requestPrefix = "request-"
+
+// resume finds an upload that a client began before, but may not know of: the
+// answer got lost.
+func (s *Service) resume(ctx context.Context, u *store.UploadSession, now time.Time) (bool, error) {
+	if u.ClientKey == "" {
+		return false, nil
+	}
+	begun, err := s.store.UploadByKey(ctx, *u.RequestID, u.ClientKey, now)
+	if errors.Is(err, store.ErrNotFound) || err == nil && (begun.Name != u.Name || begun.SizeBytes != u.SizeBytes) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	*u = *begun
+	return true, nil
+}
+
+// CloseRequest closes an upload request for good, and frees what unfinished
+// files take up.
+func (s *Service) CloseRequest(ctx context.Context, id int64) error {
+	if err := s.store.RevokeUploadRequest(ctx, id); err != nil {
+		return err
+	}
+	ctx = context.WithoutCancel(ctx)
+	uploads, err := s.store.UploadsFor(ctx, id)
+	if err != nil {
+		log.Printf("upload request %d: list its uploads: %v", id, err) // the hourly cleanup does it
+		return nil
+	}
+	s.uploads.Add(1)
+	go func() {
+		defer s.uploads.Done()
+		ctx, cancel := context.WithTimeout(ctx, chunkTimeout)
+		defer cancel()
+		for _, u := range uploads {
+			if ctx.Err() != nil {
+				return
+			}
+			s.abortCancelled(ctx, u)
+		}
+	}()
+	return nil
+}
 
 // roomFor checks whether a request still takes a file, before a provider hears
 // of it. CreateUpload makes sure of it.
@@ -23,7 +70,7 @@ func (s *Service) roomFor(ctx context.Context, u *store.UploadSession, now time.
 	switch {
 	case err != nil:
 		return err
-	case unfinished >= maxUnfinished:
+	case unfinished >= store.MaxUnfinishedPerVisitor:
 		return ErrTooManyUploads
 	case places == 0:
 		return store.ErrRequestFull

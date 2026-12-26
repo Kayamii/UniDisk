@@ -294,13 +294,14 @@ func (s *Server) handleChangeRequest(w http.ResponseWriter, r *http.Request) {
 	s.answerRequest(w, r, http.StatusOK, q)
 }
 
-// handleCloseRequest ends a request for good. What was received stays.
+// handleCloseRequest ends a request for good, with what's being sent for it. What
+// was received stays.
 func (s *Server) handleCloseRequest(w http.ResponseWriter, r *http.Request) {
 	q, ok := s.loadRequest(w, r)
 	if !ok {
 		return
 	}
-	if err := s.store.RevokeUploadRequest(r.Context(), q.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := s.pool.CloseRequest(r.Context(), q.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusInternalServerError, "could not close the request")
 		return
 	}

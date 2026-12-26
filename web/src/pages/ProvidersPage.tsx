@@ -154,10 +154,13 @@ export function ProvidersPage() {
     }
   }
 
-  async function remove(id: number) {
+  async function remove({ id, waiting_files: waiting = 0 }: Account) {
     const ok = await confirm({
       title: "Disconnect this account?",
       description:
+        (waiting > 0
+          ? `${waiting === 1 ? "1 file that was sent" : `${waiting} files that were sent`} for upload requests and ${waiting === 1 ? "waits" : "wait"} for review there will be lost to UniDisk: review ${waiting === 1 ? "it" : "them"} first. `
+          : "") +
         "Files uploaded to it through UniDisk become unavailable in the pool, and its indexed files and any older versions of files stored on it are removed from UniDisk. Nothing is deleted in the provider.",
       confirmLabel: "Disconnect",
       destructive: true,
@@ -263,7 +266,7 @@ export function ProvidersPage() {
                         {sc ? "Rescan" : "Scan"}
                       </Button>
                     )}
-                    <Button variant="ghost" size="icon" onClick={() => remove(a.id)} title="Disconnect" aria-label={`Disconnect ${a.display_name}`}>
+                    <Button variant="ghost" size="icon" onClick={() => remove(a)} title="Disconnect" aria-label={`Disconnect ${a.display_name}`}>
                       <Trash2 className="h-4 w-4" />
                     </Button>
                   </div>

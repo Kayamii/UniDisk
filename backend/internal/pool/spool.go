@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -47,25 +48,34 @@ func (u spooled) StartUpload(_ context.Context, _ map[string]string, name string
 	return name, chunk, u.spool.reserve(u.id, size)
 }
 
-// reserve makes a file of the size to come, which later uploads count.
+// reserve makes a file of the size to come, which later uploads count. Files for
+// upload requests get half of the space at most: anybody with a link can take
+// it, and people who are signed in shouldn't have to wait for them.
 func (s *spool) reserve(id string, size int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if size > s.max {
+	limit, forRequest := s.max, strings.HasPrefix(id, requestPrefix)
+	if forRequest {
+		limit /= 2
+	}
+	if size > limit {
 		return ErrNoSessions
 	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
-	taken, toCome := size, size
-	err := s.each(func(_ string, info fs.FileInfo) {
+	taken, requests, toCome := size, size, size
+	err := s.each(func(other string, info fs.FileInfo) {
 		taken += info.Size()
+		if strings.HasPrefix(other, requestPrefix) {
+			requests += info.Size()
+		}
 		toCome += unwritten(info)
 	})
 	if err != nil {
 		return err
 	}
-	if taken > s.max {
+	if taken > s.max || forRequest && requests > limit {
 		return ErrNoSessions
 	}
 	// The database is on the same disk.

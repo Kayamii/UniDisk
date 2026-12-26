@@ -325,6 +325,7 @@ export function poolContent(user: User): PoolContent {
     by_type: byType(files),
     trash: totals(db().trash.flatMap((t) => t.files).filter((f) => !f.is_dir)),
     versions: totals(db().versions),
+    waiting: totals(db().requests.flatMap((q) => q.files).filter((f) => f.waiting)),
     ...(user.privileges.includes("files.all") && { largest: largest(files) }),
   };
 }
@@ -340,6 +341,7 @@ export function myUsage(user: User): Omit<MyUsage, "available_bytes" | "unlimite
     largest: largest(files),
     trash: totals(deleted),
     versions: totals(db().versions.filter((v) => ids.has(v.file_id))),
+    waiting: totals(db().requests.filter((q) => q.created_by === user.email).flatMap((q) => q.files).filter((f) => f.waiting)),
     shared_by_me: sharedByMe(user).length,
     shared_with_me: sharedWithMe(user).length,
   };
