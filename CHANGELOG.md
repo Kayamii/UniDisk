@@ -6,6 +6,20 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Videos and sound start playing at once** in the preview and can be skipped
+  through, instead of being loaded whole first. API: `POST
+  /api/files/{id}/stream` makes an address for a player (signed-in sessions only).
+- **Downloads can be resumed**: a download in the app that breaks off goes on by
+  itself, and so do downloads through public links in browsers and tools that can.
+  Files found by a scan start over, as they may have changed. API: downloads,
+  public links and older versions take a `Range` header and send an `ETag`.
+
+### Changed
+- A public link counts a download once it starts at the beginning of the file, so
+  resuming one doesn't count again. Checking a link with `HEAD` doesn't count
+  either, and no longer fetches the file from its provider.
+
 ## [1.6.0] — 2026-12-26
 
 Mistakes can be undone: deleted files and folders wait in a recycle bin, and a

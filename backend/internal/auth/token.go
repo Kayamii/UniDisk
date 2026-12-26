@@ -87,6 +87,45 @@ func (m *TokenManager) ValidateState(tokenStr string) (userID, accountID int64, 
 	return userID, claims.AccountID, nil
 }
 
+// streamTTL is how long a player can use an address: a long film, paused for a
+// while.
+const streamTTL = 6 * time.Hour
+
+type streamClaims struct {
+	jwt.RegisteredClaims
+	FileID int64 `json:"file"`
+}
+
+// IssueStream mints a token that lets a video or audio player load one file on
+// behalf of a user.
+func (m *TokenManager) IssueStream(userID, fileID int64) (token string, expires time.Time, err error) {
+	expires = time.Now().Add(streamTTL).Truncate(time.Second)
+	token, err = jwt.NewWithClaims(jwt.SigningMethodHS256, streamClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   fmt.Sprintf("%d", userID),
+			Audience:  jwt.ClaimStrings{"stream"},
+			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			ExpiresAt: jwt.NewNumericDate(expires),
+		},
+		FileID: fileID,
+	}).SignedString(m.secret)
+	return token, expires, err
+}
+
+// ValidateStream parses a token of IssueStream, and no other kind.
+func (m *TokenManager) ValidateStream(token string) (userID, fileID int64, err error) {
+	claims := &streamClaims{}
+	_, err = jwt.ParseWithClaims(token, claims, func(*jwt.Token) (any, error) { return m.secret, nil },
+		jwt.WithAudience("stream"), jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
+	if err != nil {
+		return 0, 0, err
+	}
+	if _, err := fmt.Sscanf(claims.Subject, "%d", &userID); err != nil {
+		return 0, 0, fmt.Errorf("invalid subject: %w", err)
+	}
+	return userID, claims.FileID, nil
+}
+
 // Validate parses a session token and returns the user id it was issued for.
 //
 // Session tokens carry no audience. Any token that does (e.g. an OAuth state

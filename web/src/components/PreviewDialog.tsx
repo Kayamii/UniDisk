@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type SyntheticEvent } from "react";
 import { Download, FileQuestion, Loader2 } from "lucide-react";
 import { api, type FileNode } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -26,8 +26,8 @@ function kindFor(name: string, type: string): Kind {
 }
 
 /**
- * PreviewDialog renders an in-app preview of a file by fetching it inline
- * (authenticated) and choosing a viewer by MIME type. Falls back to a download
+ * PreviewDialog renders an in-app preview of a file, choosing a viewer by MIME
+ * type. Falls back to a download
  * prompt for types we can't render.
  */
 export function PreviewDialog({
@@ -52,7 +52,7 @@ export function PreviewDialog({
     setBlobUrl(null);
 
     api
-      .previewBlob(file.id)
+      .preview(file)
       .then(async ({ url, type }) => {
         revoked = url;
         const k = kindFor(file.name, type);
@@ -73,6 +73,11 @@ export function PreviewDialog({
     };
   }, [open, file]);
 
+  const cantPlay = (e: SyntheticEvent<HTMLMediaElement>) => setError(
+    e.currentTarget.error?.code === MediaError.MEDIA_ERR_NETWORK
+      ? "The connection broke off. Close this and open the file again to go on."
+      : "This file can’t be played here. Your browser may not know its format: download it to open it in another app.");
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-3xl">
@@ -90,10 +95,10 @@ export function PreviewDialog({
           ) : blobUrl && kind === "pdf" ? (
             <iframe src={blobUrl} title={file?.name} className="h-[70vh] w-full" />
           ) : blobUrl && kind === "video" ? (
-            <video src={blobUrl} controls className="max-h-[70vh] max-w-full" />
+            <video src={blobUrl} controls onError={cantPlay} className="max-h-[70vh] max-w-full" />
           ) : blobUrl && kind === "audio" ? (
             <div className="p-8">
-              <audio src={blobUrl} controls className="w-80" />
+              <audio src={blobUrl} controls onError={cantPlay} className="w-80" />
             </div>
           ) : kind === "text" && text !== null ? (
             <pre className="w-full overflow-auto p-4 text-left text-xs leading-relaxed">

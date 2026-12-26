@@ -431,62 +431,6 @@ func uploadFailed(w http.ResponseWriter, name string, err error) {
 	}
 }
 
-// handleDownload streams a stored file back to the client.
-func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	if _, _, ok := s.loadVisible(w, r, id); !ok {
-		return
-	}
-	f, rc, err := s.pool.Download(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "file not found")
-		return
-	}
-	if errors.Is(err, pool.ErrNotDownloadable) {
-		writeError(w, http.StatusConflict, err.Error())
-		return
-	}
-	if err != nil {
-		log.Printf("download of file %d failed: %v", id, err)
-		writeError(w, http.StatusBadGateway, "download failed: the storage provider returned an error")
-		return
-	}
-	defer func() { _ = rc.Close() }()
-
-	used := store.UsedDownloaded
-	if inline(r) {
-		used = store.UsedOpened
-	}
-	s.recordUse(r, id, used)
-	serveContent(w, r, f, f.MimeType, f.SizeBytes, rc)
-}
-
-// inline reads ?inline=1, which serves a file for in-browser preview rather
-// than forcing a save. The bytes are identical; only Content-Disposition
-// differs.
-func inline(r *http.Request) bool { return r.URL.Query().Get("inline") == "1" }
-
-// serveContent sends the content of a file, or of an older version of it.
-func serveContent(w http.ResponseWriter, r *http.Request, f *store.File, mime string, size int64, content io.Reader) {
-	disposition := "attachment"
-	if inline(r) {
-		disposition = "inline"
-	}
-	setDownloadHeaders(w)
-	w.Header().Set("Content-Type", mime)
-	w.Header().Set("Content-Disposition", fmt.Sprintf("%s; filename*=UTF-8''%s", disposition, url.PathEscape(f.Name)))
-	if size > 0 {
-		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
-	}
-	if _, err := io.Copy(w, content); err != nil {
-		// Headers are already sent; just log it (client likely disconnected).
-		log.Printf("download stream interrupted for file %d: %v", f.ID, err)
-	}
-}
-
 type renameBody struct {
 	Name string `json:"name"`
 }

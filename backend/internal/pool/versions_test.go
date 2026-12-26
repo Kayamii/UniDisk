@@ -47,15 +47,24 @@ func contents(t *testing.T, svc *Service, id int64) string {
 		b, _ := io.ReadAll(rc)
 		return string(b)
 	}
-	_, rc, err := svc.Download(ctx, id)
-	out := read(rc, err)
+	open := func(c *Content, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return read(c.Open(ctx))
+	}
+	f, err := svc.store.FileByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := open(svc.FileContent(f))
 	vs, err := svc.store.Versions(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, v := range vs {
-		_, rc, err := svc.DownloadVersion(ctx, id, v.ID)
-		out += read(rc, err)
+		out += open(svc.VersionContent(ctx, id, v.ID))
 	}
 	return out
 }

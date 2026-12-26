@@ -171,15 +171,41 @@ func (p *Provider) Upload(ctx context.Context, creds map[string]string, name str
 }
 
 func (p *Provider) Download(ctx context.Context, creds map[string]string, remoteID string) (io.ReadCloser, error) {
+	resp, err := p.get(ctx, creds, remoteID, "")
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
+}
+
+// DownloadRange implements provider.RangeReader.
+func (p *Provider) DownloadRange(ctx context.Context, creds map[string]string, remoteID string, offset, length, size int64) (io.ReadCloser, error) {
+	resp, err := p.get(ctx, creds, remoteID, provider.RangeHeader(offset, length))
+	if err != nil {
+		return nil, err
+	}
+	return provider.RangeBody(resp, offset, length, size)
+}
+
+// get requests an object, or the part of it that the Range header names.
+func (p *Provider) get(ctx context.Context, creds map[string]string, remoteID, byteRange string) (*http.Response, error) {
 	svc, err := p.driveService(ctx, creds)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := svc.Files.Get(remoteID).Context(ctx).Download()
+	call := svc.Files.Get(remoteID).Context(ctx)
+	if byteRange != "" {
+		call.Header().Set("Range", byteRange)
+	}
+	resp, err := call.Download()
 	if err != nil {
+		var apiErr *googleapi.Error
+		if errors.As(err, &apiErr) && apiErr.Code == http.StatusRequestedRangeNotSatisfiable {
+			return nil, provider.ErrContentChanged
+		}
 		return nil, fmt.Errorf("download from google drive: %w", err)
 	}
-	return resp.Body, nil
+	return resp, nil
 }
 
 func (p *Provider) Delete(ctx context.Context, creds map[string]string, remoteID string) error {

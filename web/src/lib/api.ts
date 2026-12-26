@@ -685,26 +685,21 @@ export const api = {
   },
 
   /**
-   * previewBlob fetches a file inline (authenticated) and returns an object URL
-   * plus its content type, for in-app preview. Caller must revokeObjectURL the
-   * url when done to free memory.
+   * preview returns an address to show a file from, and its content type. A
+   * player loads videos and sound from it piece by piece; anything else is
+   * fetched whole. Caller must revokeObjectURL the url when done.
    */
-  async previewBlob(id: number): Promise<{ url: string; type: string }> {
+  async preview(file: FileNode): Promise<{ url: string; type: string }> {
     if (isDemo) {
-      const { blob, type } = await (await demo()).demoBlob(id, "opened");
+      const { blob, type } = await (await demo()).demoBlob(file.id, "opened");
       return { url: URL.createObjectURL(blob), type };
     }
-
-    const headers: Record<string, string> = {};
-    const token = getToken();
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-    const res = await fetch(`/api/files/${id}/download?inline=1`, { headers });
-    if (!res.ok) {
-      const text = await res.text();
-      throw new ApiError(res.status, text || "preview failed");
+    if (/^(video|audio)\//.test(file.mime_type)) {
+      const { url } = await request<{ url: string }>("POST", `/api/files/${file.id}/stream`);
+      return { url, type: file.mime_type };
     }
-    const blob = await res.blob();
-    return { url: URL.createObjectURL(blob), type: res.headers.get("Content-Type") || blob.type };
+    const { blob, type } = await fetchContent(`/api/files/${file.id}/download?inline=1`);
+    return { url: URL.createObjectURL(blob), type: type || blob.type };
   },
 
   /**
@@ -724,43 +719,76 @@ export const api = {
       saveBlob(blob, name);
       return;
     }
-    saveBlob(await fetchContent(`/api/files/${id}/download`, onProgress), name);
+    saveBlob((await fetchContent(`/api/files/${id}/download`, onProgress)).blob, name);
   },
 
   /** Saves an older version of a file. */
   async downloadVersion(id: number, version: number, name: string): Promise<void> {
-    saveBlob(isDemo ? (await (await demo()).demoVersionBlob(id, version)).blob
-      : await fetchContent(`/api/files/${id}/versions/${version}/download`), name);
+    const { blob } = isDemo ? await (await demo()).demoVersionBlob(id, version)
+      : await fetchContent(`/api/files/${id}/versions/${version}/download`);
+    saveBlob(blob, name);
   },
 };
 
-async function fetchContent(path: string, onProgress?: (p: { loaded: number; total: number }) => void): Promise<Blob> {
-  const headers: Record<string, string> = {};
-  const token = getToken();
-  if (token) headers["Authorization"] = `Bearer ${token}`;
-  const res = await fetch(path, { headers });
-  if (!res.ok) {
-    const text = await res.text();
-    let message = text;
-    try {
-      message = JSON.parse(text).error ?? text;
-    } catch { /* not from UniDisk */ }
-    throw new ApiError(res.status, message || "download failed");
-  }
+/** How often a broken download is tried again without getting any further. */
+const DOWNLOAD_RETRIES = 5;
 
-  const total = Number(res.headers.get("Content-Length") || 0);
-  if (!res.body || !onProgress) return res.blob();
-  const reader = res.body.getReader();
-  const chunks: BlobPart[] = [];
+/**
+ * fetchContent downloads a file. When the connection breaks, it goes on from
+ * where it was, or from the start if the file may have changed meanwhile.
+ */
+async function fetchContent(path: string, onProgress?: (p: { loaded: number; total: number }) => void): Promise<{ blob: Blob; type: string }> {
+  let chunks: BlobPart[] = [];
   let loaded = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    loaded += value.length;
-    onProgress({ loaded, total });
+  let furthest = 0;
+  let total = 0;
+  let etag = "";
+  let type = "";
+  for (let failures = 0; ; failures++) {
+    if (failures) await new Promise((r) => setTimeout(r, 1000 * 2 ** (failures - 1)));
+    const headers: Record<string, string> = {};
+    const token = getToken();
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    // A weak tag doesn't say for sure that the content is still the same.
+    if (loaded && etag && !etag.startsWith("W/")) Object.assign(headers, { Range: `bytes=${loaded}-`, "If-Range": etag });
+    try {
+      const res = await fetch(path, { headers });
+      if (!res.ok) {
+        // A proxy, or UniDisk starting again: worth another try once some of it was here.
+        if (furthest && res.status >= 500 && failures < DOWNLOAD_RETRIES) continue;
+        throw new ApiError(res.status, await errorOf(res));
+      }
+      if (res.status !== 206) {
+        [chunks, loaded] = [[], 0];
+        total = Number(res.headers.get("Content-Length") || 0);
+        type = res.headers.get("Content-Type") ?? "";
+        etag = res.headers.get("ETag") ?? "";
+      }
+      const reader = res.body!.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return { blob: new Blob(chunks, { type }), type };
+        chunks.push(value);
+        loaded += value.length;
+        if (loaded > furthest) [furthest, failures] = [loaded, 0];
+        onProgress?.({ loaded, total });
+      }
+    } catch (e) {
+      if (e instanceof ApiError) throw e;
+      if (!furthest || failures >= DOWNLOAD_RETRIES) {
+        throw new ApiError(0, furthest ? "the connection broke off" : "network error");
+      }
+    }
   }
-  return new Blob(chunks);
+}
+
+async function errorOf(res: Response): Promise<string> {
+  const text = await res.text();
+  try {
+    return JSON.parse(text).error ?? text;
+  } catch { // not from UniDisk: a proxy's own page, say
+    return `the server answered ${res.status}`;
+  }
 }
 
 /** saveBlob triggers a browser download of an in-memory blob. */

@@ -96,6 +96,8 @@ var otherRoutes = map[string]string{
 	"DELETE /api/keys/{id}":                           "the caller's own keys",
 	"GET /api/presigned":                              "the caller's own links; all of a file's for its owner",
 	"DELETE /api/presigned/{id}":                      "the caller's own links; any of a file's for its owner",
+	"POST /api/files/{id}/stream":                     "session only, and who can open the file; see content_range_test.go",
+	"GET /api/stream/{token}":                         "the token's user while they can open the file, media only; see content_range_test.go",
 	"GET /s/{token}":                                  "public link: anyone with the token, by design",
 }
 

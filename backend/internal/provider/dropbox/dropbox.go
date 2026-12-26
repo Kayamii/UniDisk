@@ -373,6 +373,25 @@ func incorrectOffset(err error) (int64, bool) {
 }
 
 func (p *Provider) Download(ctx context.Context, creds map[string]string, remoteID string) (io.ReadCloser, error) {
+	resp, err := p.get(ctx, creds, remoteID, "")
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
+}
+
+// DownloadRange implements provider.RangeReader.
+func (p *Provider) DownloadRange(ctx context.Context, creds map[string]string, remoteID string, offset, length, size int64) (io.ReadCloser, error) {
+	resp, err := p.get(ctx, creds, remoteID, provider.RangeHeader(offset, length))
+	if err != nil {
+		return nil, err
+	}
+	return provider.RangeBody(resp, offset, length, size)
+}
+
+// get requests an object, or the part of it that the Range header names. An
+// answer that the part doesn't exist isn't an error here.
+func (p *Provider) get(ctx context.Context, creds map[string]string, remoteID, byteRange string) (*http.Response, error) {
 	c, err := p.client(ctx, creds)
 	if err != nil {
 		return nil, err
@@ -383,16 +402,19 @@ func (p *Provider) Download(ctx context.Context, creds map[string]string, remote
 		return nil, err
 	}
 	req.Header.Set("Dropbox-API-Arg", string(argJSON))
+	if byteRange != "" {
+		req.Header.Set("Range", byteRange)
+	}
 	resp, err := c.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("download from dropbox: %w", err)
 	}
-	if resp.StatusCode/100 != 2 {
+	if resp.StatusCode/100 != 2 && resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
 		msg, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		return nil, fmt.Errorf("download from dropbox: %s: %s", resp.Status, string(msg))
 	}
-	return resp.Body, nil
+	return resp, nil
 }
 
 func (p *Provider) Delete(ctx context.Context, creds map[string]string, remoteID string) error {

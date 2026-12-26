@@ -12,10 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"path"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
@@ -130,6 +132,30 @@ func (p *Provider) Download(ctx context.Context, creds map[string]string, remote
 		return nil, fmt.Errorf("download from s3: %w", err)
 	}
 	return out.Body, nil
+}
+
+// DownloadRange implements provider.RangeReader.
+func (p *Provider) DownloadRange(ctx context.Context, creds map[string]string, remoteID string, offset, length, size int64) (io.ReadCloser, error) {
+	client, bucket, err := p.clientFor(ctx, creds)
+	if err != nil {
+		return nil, err
+	}
+	byteRange := provider.RangeHeader(offset, length)
+	out, err := client.GetObject(ctx, &awss3.GetObjectInput{Bucket: &bucket, Key: &remoteID, Range: &byteRange})
+	if err != nil {
+		var re *awshttp.ResponseError
+		if errors.As(err, &re) && re.HTTPStatusCode() == http.StatusRequestedRangeNotSatisfiable {
+			return nil, provider.ErrContentChanged
+		}
+		return nil, fmt.Errorf("download from s3: %w", err)
+	}
+	// Some compatible servers ignore the range and send everything.
+	resp := &http.Response{StatusCode: http.StatusOK, Body: out.Body, Header: http.Header{}, ContentLength: aws.ToInt64(out.ContentLength)}
+	if out.ContentRange != nil {
+		resp.StatusCode = http.StatusPartialContent
+		resp.Header.Set("Content-Range", *out.ContentRange)
+	}
+	return provider.RangeBody(resp, offset, length, size)
 }
 
 func (p *Provider) Delete(ctx context.Context, creds map[string]string, remoteID string) error {
