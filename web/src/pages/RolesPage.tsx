@@ -23,6 +23,7 @@ const PRIV_LABELS: Record<Privilege, string> = {
   "users.manage": "Manage users",
   "roles.manage": "Manage roles",
   "settings.manage": "Manage routing settings",
+  "shares.manage": "See and revoke everyone’s public links",
 };
 
 export function RolesPage() {

@@ -594,14 +594,34 @@ Each user can download 3 folders at a time. A folder can hold up to 20 GB and 10
 **Storage Pool**; a larger one has to be downloaded folder by folder. If a proxy in front
 of UniDisk limits how long a request takes, allow enough for the largest one.
 
-### Presigned share links
-From a file's menu → **Share** (**Public link** for a file shared with you),
-choose how long it works and get a public URL like
-`https://your-unidisk/s/<token>` that anyone can download from — no login. The
-same dialog lists the file's active links and removes them; the file's owner
-also sees and can remove links made by people it's shared with. All of this
-needs `files.download`. Also available
-via `POST /api/presigned`.
+### Public links
+From the menu of a file or folder → **Share** (**Public link** for something shared with
+you), choose how long it works and get an address like `https://your-unidisk/s/<token>`.
+Whoever has it needs no account. A link to a file downloads it. A link to a folder opens a
+page to look around in it, also in what's added later, and to download files or
+all of it as a ZIP.
+
+**Password, limit and note** has more choices:
+- a **password** of 4 to 72 characters. Visitors enter it once in 12 hours. It can be
+  changed but not shown again;
+- a **limit** of downloads, after which the link answers `410 Gone`. A ZIP counts as
+  one download, and so does each file downloaded from a folder. Looking doesn't count.
+  Whoever started a download can go on with it for a day if it broke off;
+- a **note** that only you, the item's owner and whoever manages links see.
+
+With a password or a limit, the link opens a page with a download button first. Programs add
+`?download=1` to a link to a file; for a password they send it as the form field
+`password` in a `POST` to the link, and keep the cookie.
+
+**Public links** in the menu lists yours, with how often they were downloaded and when they
+were last used. There you change them, see the last 50 uses, or revoke them, which works at once.
+Revoked links stay in the list for 90 days, and uses are remembered as long.
+UniDisk doesn't store visitors' addresses, only a code that tells one link's visitors
+apart; people behind the same connection count as one.
+
+Making links needs `files.download`. An item's owner sees and can change or remove every
+link to it. With `shares.manage` (Admins have it) you see and can revoke everyone's,
+but only get the address if you can manage the item as well.
 
 ---
 

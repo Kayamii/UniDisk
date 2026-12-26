@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router";
-import { Files, HardDrive, Plug, Users, Shield, KeyRound, KeySquare, Moon, Sun, LogOut, Menu, Share2, Clock, Star, Trash2, ArrowUpDown } from "lucide-react";
+import { Files, HardDrive, Plug, Users, Shield, KeyRound, KeySquare, Moon, Sun, LogOut, Menu, Share2, Clock, Star, Trash2, ArrowUpDown, Link2 } from "lucide-react";
 import { cn, releaseNotes } from "@/lib/utils";
-import { seesPool, useAuth } from "@/lib/auth";
+import { seesLinks, seesPool, useAuth } from "@/lib/auth";
 import { api, type Privilege } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/Logo";
@@ -11,11 +11,12 @@ import { UploadCard } from "@/components/UploadCard";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 
 // Each nav item is shown only if the user holds its required privilege.
-const nav: { to: string; label: string; icon: typeof Files; end: boolean; priv: Privilege }[] = [
+const nav: { to: string; label: string; icon: typeof Files; end: boolean; priv: Privilege | "links" }[] = [
   { to: "/", label: "Files", icon: Files, end: true, priv: "files.view" },
   { to: "/recent", label: "Recent", icon: Clock, end: false, priv: "files.view" },
   { to: "/favorites", label: "Favorites", icon: Star, end: false, priv: "files.view" },
   { to: "/shared", label: "Shared", icon: Share2, end: false, priv: "files.view" },
+  { to: "/links", label: "Public links", icon: Link2, end: false, priv: "links" },
   { to: "/transfers", label: "Transfers", icon: ArrowUpDown, end: false, priv: "files.view" },
   { to: "/trash", label: "Recycle bin", icon: Trash2, end: false, priv: "files.delete" },
   { to: "/pool", label: "Storage Pool", icon: HardDrive, end: false, priv: "files.view" },
@@ -90,7 +91,7 @@ function SidebarBody({ light, toggle, version, onNavigate }: {
 }) {
   const { user, logout, can } = useAuth();
   const navigate = useNavigate();
-  const visibleNav = nav.filter((item) => can(item.priv))
+  const visibleNav = nav.filter((item) => (item.priv === "links" ? seesLinks(can) : can(item.priv)))
     .map((item) => (item.to === "/pool" && !seesPool(can) ? { ...item, label: "My storage" } : item));
   const pill = useNavPill(useLocation().pathname, visibleNav.map((i) => i.to).join(" "));
   const navRef = pill.ref;

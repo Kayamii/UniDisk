@@ -10,12 +10,12 @@
 // preview of a file uploaded in a previous session falls back gracefully.
 
 import type {
-  Account, APIKey, PresignedURL, Role, Scan, Settings, User,
+  Account, APIKey, Role, Scan, Settings, User,
 } from "../api";
 import type { DemoShare } from "./access";
 import {
   seedAccounts, seedApiKeys, seedFiles, seedFavorites, seedPresigned, seedRecent, seedRoles,
-  seedScans, seedSettings, seedShares, seedTrash, seedUsers, seedVersions, type DemoRecent, type DemoTrash, type DemoVersion, type SeedFile,
+  seedScans, seedSettings, seedShares, seedTrash, seedUsers, seedVersions, type DemoLink, type DemoRecent, type DemoTrash, type DemoVersion, type SeedFile,
 } from "./seed";
 
 // v3: adds owners and sharing. Bumping the key gives returning visitors the
@@ -33,7 +33,7 @@ export interface DemoState {
   recent: DemoRecent[];
   favorites: { user_id: number; file_id: number }[];
   apiKeys: APIKey[];
-  presigned: PresignedURL[];
+  presigned: DemoLink[];
   scans: Scan[];
   settings: Settings;
   /** Highest id handed out so far; new rows take nextId++. */
@@ -62,6 +62,9 @@ function freshState(): DemoState {
   };
 }
 
+/** What links from before v1.8.0 don't say. */
+const NEW_LINK = { label: "", has_password: false, max_downloads: null, last_used_at: null, revoked_at: null, visitors: 0, events: [] };
+
 let state: DemoState = load();
 
 function load(): DemoState {
@@ -71,7 +74,13 @@ function load(): DemoState {
     const parsed = JSON.parse(raw) as DemoState;
     // Tolerate older/partial shapes rather than showing a broken demo.
     const fresh = freshState();
-    return { ...fresh, ...parsed, settings: { ...fresh.settings, ...parsed.settings } };
+    const merged = { ...fresh, ...parsed, settings: { ...fresh.settings, ...parsed.settings } };
+    merged.presigned = merged.presigned.map((l) => ({ ...NEW_LINK, ...l }));
+    // Admins have the privilege that's new, too.
+    for (const x of [...merged.roles.filter((r) => r.name === "Admin"), ...merged.users.filter((u) => u.role_name === "Admin")]) {
+      if (x.privileges.includes("files.all") && !x.privileges.includes("shares.manage")) x.privileges = [...x.privileges, "shares.manage"];
+    }
+    return merged;
   } catch {
     return freshState();
   }

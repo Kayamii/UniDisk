@@ -17,7 +17,8 @@ export type Privilege =
   | "providers.manage"
   | "users.manage"
   | "roles.manage"
-  | "settings.manage";
+  | "settings.manage"
+  | "shares.manage";
 
 export interface User {
   id: number;
@@ -353,6 +354,39 @@ export interface PresignedURL {
   created_by?: string;
   /** False while whoever made it can't open the file themselves. */
   working: boolean;
+  is_dir: boolean;
+  /** A note that visitors don't see. */
+  label: string;
+  has_password: boolean;
+  max_downloads: number | null;
+  /** Unavailable is what `working` is about. */
+  status: "working" | "unavailable" | "used_up" | "expired" | "revoked";
+  last_used_at: string | null;
+  revoked_at: string | null;
+  /** In the last 90 days. */
+  visitors: number;
+  /** Else the link can only be revoked, and `url` is empty. */
+  can_change: boolean;
+}
+
+/** What can be chosen for a public link. What's left out stays as it is. */
+export interface LinkOptions {
+  label?: string;
+  /** "" for none. */
+  password?: string;
+  /** 0 for no limit. */
+  max_downloads?: number;
+  /** 0 for no end. */
+  expires_in_hours?: number;
+}
+
+export interface LinkEvent {
+  at: string;
+  kind: "opened" | "downloaded";
+  client: "computer" | "phone" | "program";
+  name: string;
+  /** 1, 2…: which uses are the same visitor's. */
+  visitor: number;
 }
 
 export interface PoolStats {
@@ -670,12 +704,14 @@ export const api = {
   deleteApiKey: (id: number) => request<void>("DELETE", `/api/keys/${id}`),
 
   // Presigned share links
-  /** Links to one file: all of them for its owner, else the user's own. */
+  /** Links to one item: all of them for its owner, else the user's own. */
   presigned: (fileId: number) => request<PresignedURL[]>("GET", `/api/presigned?file_id=${fileId}`),
-  createPresigned: (fileId: number, expiresInHours: number) =>
-    request<PresignedURL>("POST", "/api/presigned", {
-      file_id: fileId, expires_in_hours: expiresInHours,
-    }),
+  /** The user's own links, or everyone's (shares.manage). */
+  allPresigned: (everyone: boolean) => request<PresignedURL[]>("GET", `/api/presigned${everyone ? "?all=1" : ""}`),
+  createPresigned: (fileId: number, options: LinkOptions) =>
+    request<PresignedURL>("POST", "/api/presigned", { file_id: fileId, ...options }),
+  changePresigned: (id: number, options: LinkOptions) => request<PresignedURL>("PUT", `/api/presigned/${id}`, options),
+  presignedActivity: (id: number) => request<LinkEvent[]>("GET", `/api/presigned/${id}/activity`),
   deletePresigned: (id: number) => request<void>("DELETE", `/api/presigned/${id}`),
 
   // Large files in chunks; see lib/chunkedUpload.
