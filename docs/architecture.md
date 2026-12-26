@@ -188,6 +188,7 @@ pool, and new uploads start landing there without any migration.
 | Provider credentials & OAuth tokens | SQLite, **AES-256-GCM encrypted** | Key auto-generated and persisted in `/data` |
 | API keys | SQLite, hashed | Shown once at creation |
 | Public links | SQLite | Token, file or folder, options (the password hashed), and 90 days of uses without addresses |
+| Upload requests | SQLite | Token, folder, limits, and what was sent; what waits for review is kept apart from the files |
 
 Because `/data` holds both the database and the encryption key, it is the one
 thing to back up — and the one thing to protect.
@@ -290,6 +291,15 @@ loaded, and not the app. A password is stored as a bcrypt hash; knowing it gives
 signed cookie for that link's path only, and changing it makes the cookie worthless.
 Downloads are counted in the same statement that checks the limit, so two visitors can't
 both have the last one.
+
+Upload requests are the one unauthenticated way in. `/u/{token}` serves a page with a small
+script, allowed by its hash, that sends files through the same upload sessions as the app,
+as whoever made the request. What arrives becomes a row in `received_files`, not in
+`files`, so no listing, search, link or archive has to know about it. Accepting moves it over
+in one transaction. The places a request has are checked in the statement that starts an
+upload, and unfinished ones hold theirs. Before every part, the server checks again that the
+request is open and its maker can still add to the folder. Visitors aren't told why storing
+a file failed; that's in the log.
 
 ## Deployment shape
 

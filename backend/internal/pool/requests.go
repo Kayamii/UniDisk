@@ -79,9 +79,9 @@ func (s *Service) AcceptReceived(ctx context.Context, by store.Caller, q *store.
 }
 
 // RejectReceived deletes files that wait for review, from their provider and
-// then from UniDisk. It returns how many a provider didn't delete: those still
+// then from UniDisk. failed is how many a provider didn't delete: those still
 // wait. Those that were reviewed meanwhile are left out.
-func (s *Service) RejectReceived(ctx context.Context, requestID int64, ids []int64) (failed int, err error) {
+func (s *Service) RejectReceived(ctx context.Context, requestID int64, ids []int64) (rejected, failed int, err error) {
 	ctx = context.WithoutCancel(ctx) // finish what was started
 	run := s.newDeletion()
 	defer run.refreshUsage()
@@ -96,7 +96,7 @@ func (s *Service) RejectReceived(ctx context.Context, requestID int64, ids []int
 			continue
 		}
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		objects = append(objects, store.StoredObject{FileID: r.ID, AccountID: r.AccountID, RemoteID: r.RemoteID})
 	}
@@ -106,12 +106,13 @@ func (s *Service) RejectReceived(ctx context.Context, requestID int64, ids []int
 		deleted := run.batch(ctx, batch)
 		for _, o := range deleted {
 			if err := s.store.ForgetReceived(ctx, o.FileID); err != nil {
-				return failed, err
+				return rejected, failed, err
 			}
+			rejected++
 		}
 		failed += len(batch) - len(deleted)
 	}
-	return failed, nil
+	return rejected, failed, nil
 }
 
 // ReceivedContent returns what a file that waits for review contains.

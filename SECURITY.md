@@ -53,10 +53,16 @@ Repeated failed password checks are throttled:
   bits, and whoever has the address can use it unless the link has a password, so
   send that another way. The pages run no scripts, can't be framed, and tell
   browsers not to pass the address on.
+- `/u/{token}`: [upload requests](README.md#upload-requests), with a token like that.
+  Whoever has the address can send files, within the request's limits, and can't
+  see or change what's there. The page runs one script of ours, which its Content
+  Security Policy names by its hash. Files wait for review unless that was turned
+  off. UniDisk doesn't look for malware: treat what strangers send with care.
 - `/api/stream/{token}` and `/api/zip/{token}`: addresses that a signed-in user
   asked for, for one item and a limited time.
 
-Uses of a link are kept for 90 days with a keyed hash of the visitor's address,
+Names and email addresses given with a file are what the sender typed; nobody
+checked them. Uses of a link are kept for 90 days with a keyed hash of the visitor's address,
 different for each link, not the address itself. Your reverse proxy may log more.
 
 ## What UniDisk stores

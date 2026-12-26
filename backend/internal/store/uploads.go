@@ -194,8 +194,8 @@ func (s *Store) UploadByID(ctx context.Context, userID int64, id string, now tim
 		uploadSelect+`WHERE id = ? AND user_id = ? AND (status IN ('completed', 'failed') OR (status = 'active' AND expires_at > ?))`, id, userID, now.Unix()))
 }
 
-// Uploads lists a user's sessions, without those for their upload requests: unfinished ones, then what ended within
-// UploadHistory, the last used first.
+// Uploads lists a user's sessions, without those for their upload requests:
+// unfinished ones, then what ended within UploadHistory, the last used first.
 func (s *Store) Uploads(ctx context.Context, userID int64, now time.Time) ([]*UploadSession, error) {
 	return s.uploads(ctx, `WHERE user_id = ? AND request_id IS NULL AND ((status = 'active' AND expires_at > ?) OR (status IN ('completed', 'failed') AND updated_at > ?))
 		ORDER BY status = 'active' DESC, updated_at DESC, id LIMIT ?`, userID, now.Unix(), now.Add(-UploadHistory).Unix(), maxUploadsListed)

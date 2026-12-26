@@ -83,8 +83,9 @@ export function LinkFields({ draft, onChange, existing }: {
   );
 }
 
-function Option({ id, label, checked, onChange, children }: {
-  id: string; label: string; checked: boolean; onChange: (on: boolean) => void; children: ReactNode;
+/** A choice that shows its details once it's ticked. */
+export function Option({ id, label, checked, onChange, children }: {
+  id: string; label: string; checked: boolean; onChange: (on: boolean) => void; children?: ReactNode;
 }) {
   return (
     <div className="space-y-2">
@@ -93,7 +94,7 @@ function Option({ id, label, checked, onChange, children }: {
           onChange={(e) => onChange(e.target.checked)} />
         {label}
       </label>
-      {checked && <div className="space-y-1.5 pl-6">{children}</div>}
+      {checked && children && <div className="space-y-1.5 pl-6">{children}</div>}
     </div>
   );
 }

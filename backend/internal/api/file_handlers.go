@@ -335,7 +335,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	body := watched(w, r)
-	release, ok := s.uploadSlot(w, r, body)
+	release, ok := s.uploadSlot(w, r, userID(r), body)
 	if !ok {
 		return
 	}

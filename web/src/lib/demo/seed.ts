@@ -2,7 +2,7 @@
 // to make the public demo look like a real, lived-in UniDisk instance.
 
 import type {
-  Account, APIKey, FileNode, LinkEvent, PresignedURL, Privilege, RecentItem, Role, Scan, Settings, User,
+  Account, APIKey, FileNode, LinkEvent, PresignedURL, Privilege, ReceivedFile, RecentItem, Role, Scan, Settings, UploadRequest, User,
 } from "../api";
 import type { DemoShare } from "./access";
 import { buildIndex, templateTotals } from "./discovery";
@@ -132,6 +132,28 @@ export function seedPresigned(): DemoLink[] {
       ],
     }),
   ];
+}
+
+/** An upload request as stored, with what was sent for it. */
+export type DemoRequest = Omit<UploadRequest, "url" | "folder_name" | "status" | "mine" | "created_by" | "waiting"> & {
+  token: string;
+  created_by: string;
+  files: (ReceivedFile & { account_id: number })[];
+};
+
+export function seedRequests(): DemoRequest[] {
+  const file = (id: number, name: string, size_bytes: number, mime_type: string, age: number, sender_name: string, sender_email: string, waiting = true) =>
+    ({ id, name, size_bytes, mime_type, received_at: daysAgo(age), sender_name, sender_email, waiting, account_id: 1 });
+  return [{
+    id: 1, token: "pW4tY9dF6hJz", folder_id: 30, title: "Signed contracts", message: "Please send your signed copy as a PDF. Thank you!",
+    has_password: false, created_at: daysAgo(6), expires_at: daysAgo(-8), last_used_at: daysAgo(0.05), revoked_at: null,
+    max_files: 20, max_file_bytes: 100 * MB, allowed_ext: ["pdf"], require_review: true, received: 3, created_by: DEMO_ADMIN.email,
+    files: [
+      file(953, "agreement-signed.pdf", 1.3 * MB, "application/pdf", 0.05, "Priya Nair", "priya@example.com"),
+      file(952, "scan 0012.pdf", 4.8 * MB, "application/pdf", 0.8, "", ""),
+      file(951, "contract-lindqvist.pdf", 812_000, "application/pdf", 3, "Jonas Lindqvist", "jonas@example.com", false),
+    ],
+  }];
 }
 
 /**

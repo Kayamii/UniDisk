@@ -10,6 +10,7 @@ import { FilesPage } from "./pages/FilesPage";
 import { PoolPage } from "./pages/PoolPage";
 import { MyStoragePage } from "./pages/MyStoragePage";
 import { LinksPage } from "./pages/LinksPage";
+import { RequestsPage } from "./pages/RequestsPage";
 import { ProvidersPage } from "./pages/ProvidersPage";
 import { TransfersPage } from "./pages/TransfersPage";
 import { TrashPage } from "./pages/TrashPage";
@@ -62,6 +63,7 @@ export default function App() {
           {can("files.delete") && <Route path="/trash" element={<TrashPage key={key} />} />}
           {can("files.view") && <Route path="/pool" element={seesPool(can) ? <PoolPage /> : <MyStoragePage />} />}
           {seesLinks(can) && <Route path="/links" element={<LinksPage />} />}
+          {can("files.upload") && <Route path="/requests" element={<RequestsPage />} />}
           {can("files.view") && <Route path="/keys" element={<ApiKeysPage />} />}
           {can("providers.manage") && <Route path="/providers" element={<ProvidersPage />} />}
           {can("users.manage") && <Route path="/users" element={<UsersPage />} />}

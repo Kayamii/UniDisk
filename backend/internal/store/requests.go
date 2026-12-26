@@ -46,6 +46,9 @@ func (q *UploadRequest) Expired(now time.Time) bool {
 	return q.ExpiresAt != nil && now.After(*q.ExpiresAt)
 }
 
+// Full reports whether it got all the files it takes.
+func (q *UploadRequest) Full() bool { return q.Received >= q.MaxFiles }
+
 // Allows reports whether a file may have this name, going by its extension.
 func (q *UploadRequest) Allows(name string) bool {
 	if len(q.AllowedExt) == 0 {
@@ -296,7 +299,9 @@ func (s *Store) ReceiveFile(ctx context.Context, r *ReceivedFile, uploadID strin
 }
 
 // NoteReceived adds a file that needed no review to a request's history.
-func (s *Store) NoteReceived(ctx context.Context, r *ReceivedFile) error { return addReceived(ctx, s.db, r) }
+func (s *Store) NoteReceived(ctx context.Context, r *ReceivedFile) error {
+	return addReceived(ctx, s.db, r)
+}
 
 func addReceived(ctx context.Context, db interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)

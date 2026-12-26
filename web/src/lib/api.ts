@@ -389,6 +389,63 @@ export interface LinkEvent {
   visitor: number;
 }
 
+/** An address where people without an account can send files into a folder. */
+export interface UploadRequest {
+  id: number;
+  url: string;
+  /** Null once the folder was deleted for good. */
+  folder_id: number | null;
+  /** Empty if the user can't see the folder now. */
+  folder_name: string;
+  title: string;
+  message: string;
+  has_password: boolean;
+  created_at: string;
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  max_files: number;
+  max_file_bytes: number;
+  /** Lowercase, without a dot. Empty: any. */
+  allowed_ext: string[];
+  require_review: boolean;
+  received: number;
+  /** Of those received, for review. */
+  waiting: number;
+  /** Unavailable: its folder is gone, or whoever made it can't add to it now. */
+  status: "working" | "unavailable" | "full" | "expired" | "revoked";
+  mine: boolean;
+  /** Email of who made it, if that's someone else. */
+  created_by?: string;
+}
+
+/** What can be chosen for an upload request. What's left out stays as it is. */
+export interface RequestOptions {
+  title?: string;
+  message?: string;
+  /** "" for none. */
+  password?: string;
+  /** 0 for no end. */
+  expires_in_hours?: number;
+  max_files?: number;
+  max_file_bytes?: number;
+  allowed_ext?: string[];
+  require_review?: boolean;
+}
+
+export interface ReceivedFile {
+  id: number;
+  name: string;
+  size_bytes: number;
+  mime_type: string;
+  /** For review; else it was added to the folder. */
+  waiting: boolean;
+  received_at: string;
+  /** As they say; can be empty. */
+  sender_name: string;
+  sender_email: string;
+}
+
 export interface PoolStats {
   total_bytes: number;
   used_bytes: number;
@@ -714,6 +771,20 @@ export const api = {
   presignedActivity: (id: number) => request<LinkEvent[]>("GET", `/api/presigned/${id}/activity`),
   deletePresigned: (id: number) => request<void>("DELETE", `/api/presigned/${id}`),
 
+  // Upload requests: people without an account send files
+  uploadRequests: () => request<UploadRequest[]>("GET", "/api/upload-requests"),
+  createUploadRequest: (folderId: number, options: RequestOptions) =>
+    request<UploadRequest>("POST", "/api/upload-requests", { folder_id: folderId, ...options }),
+  changeUploadRequest: (id: number, options: RequestOptions) => request<UploadRequest>("PUT", `/api/upload-requests/${id}`, options),
+  closeUploadRequest: (id: number) => request<void>("DELETE", `/api/upload-requests/${id}`),
+  /** How many files wait, sent for the user's own requests. */
+  waitingFiles: () => request<{ waiting: number }>("GET", "/api/upload-requests/waiting"),
+  /** The last 500, what waits first. */
+  receivedFiles: (id: number) => request<ReceivedFile[]>("GET", `/api/upload-requests/${id}/files`),
+  /** top_level: the folder is gone, so they're among the user's own files. failed ones still wait. */
+  reviewFiles: (id: number, what: { accept?: number[]; reject?: number[] }) =>
+    request<{ added: number; rejected: number; failed: number; top_level: boolean }>("POST", `/api/upload-requests/${id}/review`, what),
+
   // Large files in chunks; see lib/chunkedUpload.
   startUpload: (file: File, parentId: number | null, visibility?: Visibility, choice?: UploadChoice) =>
     request<UploadSession>("POST", "/api/uploads", {
@@ -845,6 +916,13 @@ export const api = {
     const { blob } = isDemo ? await (await demo()).demoVersionBlob(id, version)
       : await fetchContent(`/api/files/${id}/versions/${version}/download`);
     saveBlob(blob, name);
+  },
+
+  /** Saves a file that waits for review. */
+  async downloadReceived(requestId: number, file: ReceivedFile): Promise<void> {
+    const { blob } = isDemo ? await (await demo()).demoReceivedBlob(requestId, file.id)
+      : await fetchContent(`/api/upload-requests/${requestId}/files/${file.id}/download`);
+    saveBlob(blob, file.name);
   },
 };
 

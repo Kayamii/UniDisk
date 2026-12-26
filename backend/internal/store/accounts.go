@@ -145,10 +145,10 @@ func (s *Store) scanAccountRows(rows *sql.Rows) (*Account, error) {
 
 // FileBytesByAccount returns the total size of the files UniDisk knows on
 // each of the given accounts: uploaded through UniDisk ('managed'), with their
-// older versions and files that wait for review, plus found by a scan ('discovered'). An object never has both rows: scans skip
-// objects UniDisk manages, and CreateFile removes a discovered row for the
-// same object in its own transaction (writes are serialized), so nothing is
-// counted twice. Accounts without files are absent from the map.
+// older versions and files that wait for review, plus found by a scan
+// ('discovered'). An object never has both rows: scans skip objects UniDisk
+// manages, and CreateFile removes a discovered row for the same object in its
+// own transaction (writes are serialized), so nothing is counted twice. Accounts without files are absent from the map.
 func (s *Store) FileBytesByAccount(ctx context.Context, ids []int64) (map[int64]int64, error) {
 	out := make(map[int64]int64, len(ids))
 	if len(ids) == 0 {

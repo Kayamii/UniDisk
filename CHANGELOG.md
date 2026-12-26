@@ -17,6 +17,11 @@ All notable changes to UniDisk are documented here. The format is based on
 - **Public links can have a password, a download limit and a note**, and can be
   changed later. A new page, **Public links**, lists yours with how they were
   used, to change or revoke them.
+- **Upload requests**: a link where people without an account send files into one of
+  your folders. You choose how many files, how large and of which types, for how
+  long, and whether there's a password. What arrives waits until you accept or reject it,
+  unless you turn that off. Large files are sent in parts and go on after a
+  dropped connection, also after closing the page.
 - `shares.manage`, a privilege to see and revoke everyone's public links. Admins have it.
 
 ### Changed

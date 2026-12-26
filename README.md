@@ -77,6 +77,8 @@ without caring where each file physically lives.
   yours) to use UniDisk as storage from apps, scripts, and web servers.
 - **Public links** — for files and folders, with an expiry, a password and a
   download limit if you like, via the UI or the API. See and revoke them in one place.
+- **Upload requests** — a link where people without an account send files into one of
+  your folders, and you review what arrives
 - **Encryption at rest** — provider credentials/tokens are AES-256-GCM encrypted
   in the database.
 - **Single binary, single container** — Go backend + React SPA, SQLite storage.
@@ -236,7 +238,7 @@ Everything is optional except the bootstrap admin on first run.
 | `UNIDISK_JWT_SECRET` | random each boot | Signs session tokens. **Set a fixed value in production** or users are logged out on restart. |
 | `UNIDISK_ENCRYPTION_KEY` | auto-generated, persisted | Encrypts provider credentials at rest. Leave empty to auto-manage. |
 | `UNIDISK_PUBLIC_URL` | auto-detected | Force a fixed base URL for share links / OAuth redirects. Empty = detect from the request (works by IP, DNS, or behind a proxy). |
-| `UNIDISK_TRUSTED_PROXIES` | empty | Reverse proxies (IPs or CIDR ranges, comma-separated) whose `X-Forwarded-For` identifies the client: for throttling failed sign-ins and wrong passwords of public links, and to tell a link's visitors apart. Set it behind a proxy, to the proxy's own address (e.g. `172.18.0.5`) rather than a wide range, and publish UniDisk's port on `127.0.0.1` only. |
+| `UNIDISK_TRUSTED_PROXIES` | empty | Reverse proxies (IPs or CIDR ranges, comma-separated) whose `X-Forwarded-For` identifies the client: for throttling failed sign-ins, wrong passwords of public links and files sent for upload requests, and to tell a link's visitors apart. Set it behind a proxy, to the proxy's own address (e.g. `172.18.0.5`) rather than a wide range, and publish UniDisk's port on `127.0.0.1` only. |
 | `UNIDISK_ADDR` | `:8080` | Listen address inside the container. |
 | `UNIDISK_DATA_DIR` | `/data` | Where the SQLite DB and key file live (mount a volume here). |
 | `UNIDISK_UPLOAD_SPOOL_GB` | `10` | How much disk space in the data directory [large uploads to pCloud](#large-uploads) may use while their parts come in. `0` turns that off; they're then sent in one request. |
@@ -625,6 +627,31 @@ Making links needs `files.download`. An item's owner sees and can change or remo
 link to it. With `shares.manage` (Admins have it) you see and can revoke everyone's,
 but only get the address if you can manage the item as well.
 
+### Upload requests
+From the menu of a folder you can add to → **Request files**, say what you need and send
+the link, like `https://your-unidisk/u/<token>`. Whoever has it can send files into the
+folder without an account. They see what you wrote and the limits, not the folder's name or what's in it.
+
+- **Review:** what arrives waits under **Upload requests**, where a number in the menu tells you.
+  Until you accept a file it's nowhere else: not in the folder, in searches or in links to the
+  folder. You can download it to have a look; UniDisk doesn't show a preview before that. Rejecting
+  deletes it at the storage provider too. Without review, files go straight into the folder. A name that's
+  taken gets a number, so nothing is replaced.
+- **Limits:** 50 files of up to 1 GB, open for 7 days, unless you choose otherwise. You can also allow
+  only some file types, by their endings: that keeps out mistakes, not somebody who renames a file.
+- **Password** and **time** work as for public links.
+
+Large files are sent in parts. When the connection drops, the page goes on by itself. After closing the
+page, choosing the same file again in that browser continues it, for as long as unfinished uploads are kept
+(24 hours by default). One visitor can have 10 unfinished files for a request, and can start 600 files in 15 minutes.
+All visitors of a request together count as one user for the uploads at a time.
+
+A request works while whoever made it can add to the folder. Its maker, whoever owns the folder and people with
+`files.all` can change it, close it and review what came. Files that wait take up space, and those you
+accept become yours, like an upload. If the folder was deleted for good, what you accept goes to your
+top level. Closed requests and the list of what was sent are kept for 90 days, but nothing
+that still waits is ever deleted by itself. Making and reviewing requests needs `files.upload`.
+
 ---
 
 ## Developer API
@@ -683,9 +710,15 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `PUT` | `/api/accounts/{id}` | Scan the account again every `sync_interval_minutes`: 60 to 43200, or 0 for off |
 | `GET` | `/api/version` | The running version, for signed-in users and API keys |
 | `GET` | `/api/scans` | Latest scan per account: status, progress, items added, updated and removed, error |
+| `GET` / `POST` | `/api/upload-requests` | [Upload requests](#upload-requests) that you manage (signed in, not with an API key, like the next three), or a new one: `{"folder_id":12,"title":"Your documents"}`, optionally with `message`, `max_files`, `max_file_bytes`, `allowed_ext` (a list), `require_review`, `password` and `expires_in_hours` |
+| `PUT` / `DELETE` | `/api/upload-requests/{id}` | Change one (send only what changes), or close it |
+| `GET` | `/api/upload-requests/{id}/files` | What was sent, the last 500, what waits first; `/files/{file}/download` gets one that waits |
+| `POST` | `/api/upload-requests/{id}/review` | `{"accept":[1,2],"reject":[3]}`. Answers with how many were `added`, `rejected` and `failed` to be deleted |
 | `GET` | `/s/{token}` | A public link (no auth): the file, or a page for a folder, a password or a limited download. `404` if it doesn't work, `401` without the password, `410` when it's used up |
 | `POST` | `/s/{token}` | Enter a link's password (form field `password`); `429` after too many wrong ones |
 | `GET` | `/s/{token}/f/{id}`, `/s/{token}/zip?folder=<id>` | A file or folder in a linked folder, and a folder as a ZIP (without `folder`, all of it) |
+| `GET` / `POST` | `/u/{token}` | The page of an upload request (no auth), and its password as above |
+| `POST` | `/u/{token}/uploads` | Send a file for it: `{"name":"a.pdf","size":5000000}`, optionally with `sender_name` and `sender_email`. Then as for `/api/uploads`: `PUT` parts to `/u/{token}/uploads/{id}`, `GET` where it is, `DELETE` to give it up |
 
 ---
 
