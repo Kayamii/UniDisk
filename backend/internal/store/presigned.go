@@ -205,16 +205,6 @@ func (s *Store) NoteLinkOpened(ctx context.Context, id int64, v Visit) error {
 	return err
 }
 
-// DownloadBegun reports whether a visitor started downloading a file through a
-// link since then, so that they may go on with it.
-func (s *Store) DownloadBegun(ctx context.Context, id int64, v Visit, since time.Time) (bool, error) {
-	var found bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM link_events
-		WHERE link_id = ? AND visitor = ? AND file_id = ? AND kind = 'downloaded' AND at > ?)`,
-		id, v.Visitor, v.FileID, since.Unix()).Scan(&found)
-	return found, err
-}
-
 // LinkEvent is one use of a link.
 type LinkEvent struct {
 	At      time.Time `json:"at"`

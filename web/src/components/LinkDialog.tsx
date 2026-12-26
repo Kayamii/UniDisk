@@ -63,8 +63,17 @@ export function LinkFields({ draft, onChange, existing }: {
       <Option id={`${id}l`} label="Limit the downloads" checked={draft.limit} onChange={(limit) => set({ limit })}>
         <Input
           aria-label="Number of downloads" type="number" inputMode="numeric" min={1} max={1_000_000} placeholder="10" className="w-32"
+          aria-describedby={existing ? `${id}u` : undefined}
           value={draft.downloads} onChange={(e) => set({ downloads: e.target.value })}
         />
+        {existing && (
+          <p id={`${id}u`} className="text-xs text-muted-foreground">
+            {existing.downloads === 0 ? "In total. There were none so far."
+              : draft.downloads && Number(draft.downloads) <= existing.downloads
+                ? `There were ${existing.downloads} already, so the link stops working.`
+                : `In total, with the ${existing.downloads} there were already.`}
+          </p>
+        )}
       </Option>
       <div className="space-y-2">
         <Label htmlFor={`${id}n`}>Note <span className="font-normal text-muted-foreground">(only for you)</span></Label>

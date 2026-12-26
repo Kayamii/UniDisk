@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +19,8 @@ import (
 type visitor struct {
 	e      *matrixEnv
 	addr   string
-	cookie *http.Cookie
+	cookie *http.Cookie            // for a password
+	resume map[string]*http.Cookie // for downloads that began
 }
 
 func (v *visitor) do(method, target, form string, header ...string) *httptest.ResponseRecorder {
@@ -32,13 +35,19 @@ func (v *visitor) do(method, target, form string, header ...string) *httptest.Re
 		req.Header.Set(header[i], header[i+1])
 	}
 	// Browsers send a cookie only below its path.
-	if c := v.cookie; c != nil && (req.URL.Path == c.Path || strings.HasPrefix(req.URL.Path, c.Path+"/")) {
-		req.AddCookie(c)
+	for _, c := range append(slices.Collect(maps.Values(v.resume)), v.cookie) {
+		if c != nil && (req.URL.Path == c.Path || strings.HasPrefix(req.URL.Path, c.Path+"/")) {
+			req.AddCookie(c)
+		}
 	}
 	rec := httptest.NewRecorder()
 	v.e.handler.ServeHTTP(rec, req)
 	for _, c := range rec.Result().Cookies() {
-		v.cookie = c
+		if c.Name == linkCookie {
+			v.cookie = c
+		} else {
+			v.resume[c.Name] = c
+		}
 	}
 	return rec
 }
@@ -47,7 +56,9 @@ func (v *visitor) get(target string, header ...string) *httptest.ResponseRecorde
 	return v.do(http.MethodGet, target, "", header...)
 }
 
-func (e *matrixEnv) visitor(addr string) *visitor { return &visitor{e: e, addr: addr} }
+func (e *matrixEnv) visitor(addr string) *visitor {
+	return &visitor{e: e, addr: addr, resume: map[string]*http.Cookie{}}
+}
 
 // link makes a public link, and returns it with the path it's at.
 func (e *matrixEnv) link(actor string, item int64, options map[string]any) (presignedResponse, string) {
@@ -125,7 +136,7 @@ func TestLinkPassword(t *testing.T) {
 	}
 
 	// The cookie is for this link and this password only.
-	forged := &visitor{e: e, addr: v.addr, cookie: &http.Cookie{Name: linkCookie, Value: v.cookie.Value, Path: otherAt}}
+	forged := &visitor{e: e, addr: v.addr, resume: map[string]*http.Cookie{}, cookie: &http.Cookie{Name: linkCookie, Value: v.cookie.Value, Path: otherAt}}
 	if r := forged.get(otherAt); r.Code != 401 {
 		t.Errorf("another link with the same password: %d", r.Code)
 	}
@@ -208,8 +219,20 @@ func TestLinkDownloadLimit(t *testing.T) {
 	if r := b.get(at+"?download=1", "Range", "bytes=8-9"); r.Code != 206 || r.Body.String() != "of" {
 		t.Errorf("going on: %d %q", r.Code, r.Body)
 	}
-	if r := e.visitor("198.51.100.3").get(at+"?download=1", "Range", "bytes=8-9"); r.Code != 410 {
+	// Not somebody else at the same address either, nor for another file or link.
+	if r := e.visitor(b.addr).get(at+"?download=1", "Range", "bytes=8-9"); r.Code != 410 {
 		t.Errorf("a stranger's part: %d, want 410", r.Code)
+	}
+	forged := e.visitor(b.addr)
+	name := resumeCookie + itoa(e.item["inside"])
+	for _, value := range []string{
+		"", "x", e.srv.tokens.SignLink(l.ID, name, time.Now().Add(-time.Second)), e.srv.tokens.SignLink(l.ID+1, name, time.Now().Add(time.Hour)),
+		e.srv.tokens.SignLink(l.ID, resumeCookie+"1", time.Now().Add(time.Hour)), e.srv.tokens.SignLink(l.ID, "", time.Now().Add(time.Hour)),
+	} {
+		forged.resume[name] = &http.Cookie{Name: name, Value: value, Path: at}
+		if r := forged.get(at+"?download=1", "Range", "bytes=8-9"); r.Code != 410 {
+			t.Errorf("a forged cookie %q: %d, want 410", value, r.Code)
+		}
 	}
 	list := decode[[]presignedResponse](t, e.as("owner", "GET", "/api/presigned", nil, nil))
 	if len(list) != 1 || list[0].Downloads != 2 || list[0].Status != "used_up" || list[0].Visitors != 2 || list[0].LastUsedAt == nil {
@@ -441,10 +464,116 @@ func TestManagingLinks(t *testing.T) {
 	if err := e.store.Unshare(ctx, e.item["shared"], store.PrincipalUser, e.ids["viewUser"]); err != nil {
 		t.Fatal(err)
 	}
+	list := decode[[]presignedResponse](t, e.as("viewUser", "GET", "/api/presigned", nil, nil))
+	if len(list) != 2 || list[0].ID != l.ID || list[0].Status != "unavailable" || list[0].CanChange || list[0].FileName+list[0].URL+list[0].Token != "" {
+		t.Errorf("a link to something lost: %+v, want it listed without what it leads to", list[0])
+	}
 	if r := e.change("viewUser", l.ID, `{"label":"x"}`); r.Code != 404 {
 		t.Errorf("changing a link to something lost: %d", r.Code)
 	}
 	if c := e.code("viewUser", "DELETE", "/api/presigned/"+itoa(l.ID)); c != 204 {
 		t.Errorf("revoking it: %d", c)
+	}
+}
+
+// Who may no longer download can't have others do it for them.
+func TestLinksEndWithTheMakersPrivilege(t *testing.T) {
+	e := newMatrixEnv(t)
+	_, at := e.link("owner", e.item["shared"], nil)
+	v := e.visitor("198.51.100.1")
+	if r := v.get(at); r.Code != 200 {
+		t.Fatal(r.Code)
+	}
+	u, err := e.store.UserByID(context.Background(), e.ids["owner"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.UpdateRolePrivileges(context.Background(), *u.RoleID, []store.Privilege{store.PrivFilesView}); err != nil {
+		t.Fatal(err)
+	}
+	if r := v.get(at); r.Code != 404 {
+		t.Errorf("without files.download: %d, want 404", r.Code)
+	}
+}
+
+func TestPublicZipPlaces(t *testing.T) {
+	e := newMatrixEnv(t)
+	l, at := e.link("owner", e.item["shared"], nil)
+	for range linkZipsAtOnce {
+		release, ok := e.srv.transfers.startZip("link:"+itoa(l.ID), linkZipsAtOnce)
+		if !ok {
+			t.Fatal("no place")
+		}
+		defer release()
+	}
+	for _, method := range []string{"GET", "HEAD"} { // both look through the folder
+		if r := e.visitor("198.51.100.1").do(method, at+"/zip", ""); r.Code != 429 || r.Header().Get(retryAfterHeader) == "" {
+			t.Errorf("%s: %d", method, r.Code)
+		}
+	}
+}
+
+// A link that ends while a ZIP is sent: expiring is fine, anything else isn't.
+func TestDownloadsOfALinkThatEnds(t *testing.T) {
+	e := newMatrixEnv(t)
+	ctx := context.Background()
+	past, hash := time.Now().Add(-time.Second), "another"
+	ended := &past
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	for what, end := range map[string]func(l *store.PresignedURL) error{
+		"":        func(*store.PresignedURL) error { return nil },
+		"revoked": func(l *store.PresignedURL) error { return e.store.RevokePresigned(ctx, l.ID) },
+		"expired": func(l *store.PresignedURL) error {
+			return e.store.ChangePresigned(ctx, l.ID, store.LinkChange{ExpiresAt: &ended})
+		},
+		"another password": func(l *store.PresignedURL) error {
+			return e.store.ChangePresigned(ctx, l.ID, store.LinkChange{PasswordHash: &hash})
+		},
+	} {
+		l, _ := e.link("viewUser", e.item["shared"], nil)
+		link, err := e.store.PresignedByID(ctx, l.ID)
+		if err == nil {
+			err = end(link)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.srv.linkGoesOn(r, link); (err == nil) != (what == "" || what == "expired") {
+			t.Errorf("%q: %v", what, err)
+		}
+	}
+	l, _ := e.link("viewUser", e.item["shared"], nil)
+	link, _ := e.store.PresignedByID(ctx, l.ID)
+	if err := e.store.Unshare(ctx, e.item["shared"], store.PrincipalUser, e.ids["viewUser"]); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.srv.linkGoesOn(r, link); err == nil {
+		t.Error("goes on after its maker lost the folder")
+	}
+}
+
+func TestLinkPages(t *testing.T) {
+	e := newMatrixEnv(t)
+	e.srv.publicURL = "https://files.example.com/disk"
+	shared := e.item["shared"]
+	ctx := context.Background()
+	for i := range linkItems {
+		if _, err := e.store.CreateFile(ctx, &store.File{UserID: e.ids["owner"], ParentID: &shared, Name: "f" + itoa(int64(i)), IsDir: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l, _ := e.link("owner", shared, map[string]any{"password": "secret"})
+	at := "/s/" + l.Token
+	v := e.visitor("198.51.100.1")
+	if r := v.do("POST", at, "password=secret"); r.Header().Get("Location") != "/disk"+at || v.cookie == nil || v.cookie.Path != "/disk"+at || v.cookie.Secure {
+		t.Fatalf("below a path: %v, %+v", r.Header(), v.cookie)
+	}
+	v.cookie.Path = at // the proxy takes the path off
+	first, second := v.get(at).Body.String(), v.get(at+"?page=2").Body.String()
+	if strings.Count(first, "<li>") != linkItems || !strings.Contains(first, `href="/disk`+at+`?page=2"`) || strings.Contains(first, "inside.txt") {
+		t.Error("first page")
+	}
+	if strings.Count(second, "<li>") != 1 || !strings.Contains(second, "inside.txt") || !strings.Contains(second, `?page=1"`) || strings.Contains(second, "page=3") {
+		t.Errorf("second page: %s", second)
 	}
 }

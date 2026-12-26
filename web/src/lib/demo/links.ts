@@ -55,7 +55,7 @@ function list(me: User, params: URLSearchParams): PresignedURL[] {
     .filter((l) => manages || l.created_by === me.email)
     .map((l) => view(me, l))
     // Whoever made it isn't told what it's called now.
-    .filter((l) => l.working || manages)
+    .map((l) => (l.working || manages ? l : { ...l, file_name: "", url: "", token: "", can_change: false }))
     .sort((a, b) => b.id - a.id);
 }
 
@@ -64,7 +64,7 @@ function view(me: User, { events: _, ...l }: DemoLink): PresignedURL {
   // In the bin it keeps its name.
   const deleted = db().trash.flatMap((t) => t.files).find((f) => f.id === l.file_id);
   const file = db().files.find((f) => f.id === l.file_id);
-  const working = !!maker && !!file && canSee(maker, file);
+  const working = !!maker && maker.privileges.includes("files.download") && !!file && canSee(maker, file);
   const mine = l.created_by === me.email || ownsFile(me, l.file_id);
   return {
     ...l, working, file_name: (file ?? deleted)?.name ?? "", is_dir: !!(file ?? deleted)?.is_dir, can_change: mine,

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -23,26 +24,48 @@ func (s *Server) caller(r *http.Request) store.Caller {
 	return c
 }
 
-// creatorCanSee reports whether a public link's creator can still see its
-// file, with their current role and privileges. Links are made with a
-// session, so the creator's own privileges apply (no key scope).
-func (s *Server) creatorCanSee(r *http.Request, link *store.PresignedURL) (bool, error) {
-	u, err := s.store.UserByID(r.Context(), link.CreatedBy)
+// maker is who made a public link, as far as that matters for it.
+type maker struct {
+	store.Caller
+	downloads bool // may download files at all
+}
+
+// linkMaker loads who made a public link, with their current role and
+// privileges. Links are made with a session, so there's no key scope.
+func (s *Server) linkMaker(ctx context.Context, id int64) (m maker, err error) {
+	u, err := s.store.UserByID(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
+		return m, nil
 	}
 	if err != nil {
-		return false, err
+		return m, err
 	}
-	c := store.Caller{UserID: u.ID, All: u.Has(store.PrivFilesAll)}
+	m = maker{store.Caller{UserID: u.ID, All: u.Has(store.PrivFilesAll)}, u.Has(store.PrivFilesDownload)}
 	if u.RoleID != nil {
-		c.RoleID = *u.RoleID
+		m.RoleID = *u.RoleID
 	}
-	level, err := s.store.Access(r.Context(), c, link.FileID)
+	return m, nil
+}
+
+// canOpen reports whether a link's maker could download its item themselves.
+func (s *Server) canOpen(ctx context.Context, m maker, fileID int64) (bool, error) {
+	if !m.downloads {
+		return false, nil
+	}
+	level, err := s.store.Access(ctx, m.Caller, fileID)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
 	}
 	return level >= store.AccessView, err
+}
+
+// creatorCanSee is linkMaker and canOpen for one link.
+func (s *Server) creatorCanSee(r *http.Request, link *store.PresignedURL) (bool, error) {
+	m, err := s.linkMaker(r.Context(), link.CreatedBy)
+	if err != nil {
+		return false, err
+	}
+	return s.canOpen(r.Context(), m, link.FileID)
 }
 
 // fileNotFound is the answer for items that don't exist and for items the
