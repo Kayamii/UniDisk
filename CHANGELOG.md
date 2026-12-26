@@ -21,6 +21,9 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ### Changed
 - Removing a public link now keeps it in the list for 90 days, as revoked.
+- A public link stops working when whoever made it loses the privilege to download files.
+- API: `GET /api/presigned` lists your links also when they're revoked or the item can't be
+  opened now. `status` says whether one works; `working` is only about who made it.
 - A public link that doesn't work shows people a page that says so. Programs still get JSON.
 
 ## [1.7.0] — 2026-12-26

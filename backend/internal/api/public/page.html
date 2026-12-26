@@ -31,10 +31,10 @@
 {{else}}
 <main><div class="card">
 <h1>{{.Name}}</h1>
-{{if .Text}}<p{{if .Problem}} class="bad" role="alert"{{end}}>{{.Text}}</p>{{end}}
+{{if .Text}}<p id="text"{{if .Problem}} class="bad"{{end}}>{{.Text}}</p>{{end}}
 {{if eq .Kind "password"}}<form method="post" action="{{.Action}}">
 <label for="password">Password</label>
-<input id="password" name="password" type="password" autocomplete="off" required autofocus>
+<input id="password" name="password" type="password" autocomplete="off" required autofocus aria-describedby="text"{{if .Problem}} aria-invalid="true"{{end}}>
 <button class="btn">Continue</button>
 </form>{{end}}
 {{if eq .Kind "file"}}{{if .Until}}<p>Available until {{.Until}}</p>{{end}}

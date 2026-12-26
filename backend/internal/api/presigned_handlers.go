@@ -60,22 +60,31 @@ func (s *Server) handleListPresigned(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not list links")
 		return
 	}
-	// Links whose creator can no longer see the file don't work (see
-	// openLink), and would reveal its name to them: leave them out.
-	// The file's owner does see them: they'd work again if the file were
-	// shared with their creator again.
+	// Links whose creator can no longer open the file don't work (see
+	// resolveLink), and would tell them what it's called now. They're listed
+	// without that, as they'd work again if the file were shared with them
+	// again, or restored: whoever made one can revoke it.
+	makers := map[int64]maker{}
 	out := []presignedResponse{}
 	creators := make([]int64, 0, len(all))
 	for _, l := range all {
-		works, err := s.creatorCanSee(r, l)
+		m, ok := makers[l.CreatedBy]
+		if !ok {
+			if m, err = s.linkMaker(r.Context(), l.CreatedBy); err != nil {
+				writeError(w, http.StatusInternalServerError, "could not list links")
+				return
+			}
+			makers[l.CreatedBy] = m
+		}
+		works, err := s.canOpen(r.Context(), m, l.FileID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "could not list links")
 			return
 		}
-		if !works && !manages {
-			continue
-		}
 		view := s.viewLink(r, l, works)
+		if !works && !manages {
+			view.FileName, view.URL, view.Token, view.CanChange = "", "", "", false
+		}
 		if everyone && l.CreatedBy != userID(r) {
 			// Seeing that there's a link isn't being allowed to open it.
 			level, err := s.store.Access(r.Context(), s.caller(r), l.FileID)

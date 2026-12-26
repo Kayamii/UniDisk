@@ -80,8 +80,9 @@ func rangeNumber(s string) (int64, bool) {
 
 // serveContent sends the content, or the part asked for. started, if not nil,
 // is called with where it starts, once the provider has begun to send it. If it
-// returns false it has answered instead, and nothing is sent.
-func serveContent(w http.ResponseWriter, r *http.Request, name string, asInline bool, c *pool.Content, started func(offset int64) bool) {
+// returns false it has answered instead, and nothing is sent. fail answers when
+// that isn't possible.
+func serveContent(w http.ResponseWriter, r *http.Request, name string, asInline bool, c *pool.Content, started func(offset int64) bool, fail func(status int, msg string)) {
 	h := w.Header()
 	part, err := byteRange{length: c.Size}, error(nil)
 	if r.Method == http.MethodGet { // HTTP defines ranges for no other method
@@ -89,7 +90,7 @@ func serveContent(w http.ResponseWriter, r *http.Request, name string, asInline 
 	}
 	if err != nil {
 		h.Set("Content-Range", fmt.Sprintf("bytes */%d", c.Size))
-		writeError(w, http.StatusRequestedRangeNotSatisfiable, "the file ends before the part you asked for")
+		fail(http.StatusRequestedRangeNotSatisfiable, "the file ends before the part you asked for")
 		return
 	}
 
@@ -101,7 +102,7 @@ func serveContent(w http.ResponseWriter, r *http.Request, name string, asInline 
 			body, err = c.Open(r.Context())
 		}
 		if err != nil {
-			downloadFailed(w, name, err)
+			fail(downloadProblem(name, err))
 			return
 		}
 		defer func() { _ = body.Close() }()
@@ -138,18 +139,28 @@ func serveContent(w http.ResponseWriter, r *http.Request, name string, asInline 
 }
 
 func downloadFailed(w http.ResponseWriter, name string, err error) {
+	status, msg := downloadProblem(name, err)
+	writeError(w, status, msg)
+}
+
+// downloadProblem says what to answer when a file can't be sent.
+func downloadProblem(name string, err error) (status int, msg string) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		fileNotFound(w)
+		return http.StatusNotFound, "file not found"
 	case errors.Is(err, pool.ErrNotDownloadable):
-		writeError(w, http.StatusConflict, err.Error())
+		return http.StatusConflict, err.Error()
 	case errors.Is(err, provider.ErrContentChanged):
 		// Not a 5xx: trying again won't help.
-		writeError(w, http.StatusConflict, "the file was changed at its storage provider, so it can only be downloaded whole; if a scan found it there, scan the account again")
-	default:
-		log.Printf("download of %q failed: %v", name, err)
-		writeError(w, http.StatusBadGateway, "download failed: the storage provider returned an error")
+		return http.StatusConflict, "the file was changed at its storage provider, so it can only be downloaded whole; if a scan found it there, scan the account again"
 	}
+	log.Printf("download of %q failed: %v", name, err)
+	return http.StatusBadGateway, "download failed: the storage provider returned an error"
+}
+
+// failWith answers with an error as the API does.
+func failWith(w http.ResponseWriter) func(status int, msg string) {
+	return func(status int, msg string) { writeError(w, status, msg) }
 }
 
 // inline reads ?inline=1, which serves a file for in-browser preview rather
@@ -183,7 +194,7 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 			s.recordUse(r, id, used)
 		}
 		return true
-	})
+	}, failWith(w))
 }
 
 // playable says whether a browser's player may load a file by itself.
@@ -253,5 +264,5 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	// The address is a secret, so nothing in between should keep the answer.
 	w.Header().Set("Cache-Control", "private")
-	serveContent(w, r, f.Name, true, content, nil)
+	serveContent(w, r, f.Name, true, content, nil, failWith(w))
 }

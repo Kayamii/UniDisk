@@ -236,7 +236,7 @@ Everything is optional except the bootstrap admin on first run.
 | `UNIDISK_JWT_SECRET` | random each boot | Signs session tokens. **Set a fixed value in production** or users are logged out on restart. |
 | `UNIDISK_ENCRYPTION_KEY` | auto-generated, persisted | Encrypts provider credentials at rest. Leave empty to auto-manage. |
 | `UNIDISK_PUBLIC_URL` | auto-detected | Force a fixed base URL for share links / OAuth redirects. Empty = detect from the request (works by IP, DNS, or behind a proxy). |
-| `UNIDISK_TRUSTED_PROXIES` | empty | Reverse proxies (IPs or CIDR ranges, comma-separated) whose `X-Forwarded-For` identifies the client, for throttling failed sign-ins. Set it behind a proxy, to the proxy's own address (e.g. `172.18.0.5`) rather than a wide range, and publish UniDisk's port on `127.0.0.1` only. |
+| `UNIDISK_TRUSTED_PROXIES` | empty | Reverse proxies (IPs or CIDR ranges, comma-separated) whose `X-Forwarded-For` identifies the client: for throttling failed sign-ins and wrong passwords of public links, and to tell a link's visitors apart. Set it behind a proxy, to the proxy's own address (e.g. `172.18.0.5`) rather than a wide range, and publish UniDisk's port on `127.0.0.1` only. |
 | `UNIDISK_ADDR` | `:8080` | Listen address inside the container. |
 | `UNIDISK_DATA_DIR` | `/data` | Where the SQLite DB and key file live (mount a volume here). |
 | `UNIDISK_UPLOAD_SPOOL_GB` | `10` | How much disk space in the data directory [large uploads to pCloud](#large-uploads) may use while their parts come in. `0` turns that off; they're then sent in one request. |
@@ -328,7 +328,7 @@ still apply on top: a Viewer can't upload even with an edit share. Content
 indexed from a provider is visible to `files.all` users until it's shared.
 Anything else answers 404, so private files can't be discovered by id.
 A [public link](#public-links) works only while the person who created it can still see
-the item. Deleting a user keeps their files and connected accounts: they move to
+the item, and may download files. Deleting a user keeps their files and connected accounts: they move to
 whoever deleted them. Note that whoever can manage roles or users can
 give themselves `files.all`, so treat those privileges as full access to
 files.
@@ -606,15 +606,17 @@ all of it as a ZIP.
   changed but not shown again;
 - a **limit** of downloads, after which the link answers `410 Gone`. A ZIP counts as
   one download, and so does each file downloaded from a folder. Looking doesn't count.
-  Whoever started a download can go on with it for a day if it broke off;
+  A browser that started a download can go on with it for a day if it broke off;
 - a **note** that only you, the item's owner and whoever manages links see.
 
 With a password or a limit, the link opens a page with a download button first. Programs add
 `?download=1` to a link to a file; for a password they send it as the form field
-`password` in a `POST` to the link, and keep the cookie.
+`password` in a `POST` to the link, and keep the cookie. With a limit, a cookie from the
+download also lets them get the rest of it without counting again.
 
 **Public links** in the menu lists yours, with how often they were downloaded and when they
-were last used. There you change them, see the last 50 uses, or revoke them, which works at once.
+were last used, also those that don't work now because the item was deleted or isn't shared with
+you any more. There you change them, see the last 50 uses, or revoke them, which works at once.
 Revoked links stay in the list for 90 days, and uses are remembered as long.
 UniDisk doesn't store visitors' addresses, only a code that tells one link's visitors
 apart; people behind the same connection count as one.

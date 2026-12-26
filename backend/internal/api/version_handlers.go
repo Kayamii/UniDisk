@@ -143,7 +143,7 @@ func (s *Server) handleDownloadVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	w, done := s.trackDownload(w, r, f, content.Size)
 	defer done()
-	serveContent(w, r, f.Name, inline(r), content, nil)
+	serveContent(w, r, f.Name, inline(r), content, nil, failWith(w))
 }
 
 // handleRestoreVersion makes a version the file's current content again. What

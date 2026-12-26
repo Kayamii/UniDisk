@@ -115,3 +115,16 @@ test("the links page fits a phone", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Revoke the link to quarterly-report.pdf" })).toBeInViewport();
   expect(await page.evaluate(() => document.querySelector("main")!.scrollWidth - document.querySelector("main")!.clientWidth)).toBe(0);
 });
+
+test("a link to a deleted file is listed without its name, and can be revoked", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("button", { name: "Actions for quarterly-report.pdf" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await expect(page.getByRole("button", { name: "quarterly-report.pdf", exact: true })).toHaveCount(0);
+  await openLinks(page);
+  await page.getByRole("button", { name: "Ended (1)" }).click();
+  await expect(row(page, "Something you can’t open now")).toContainText("it was deleted");
+  await page.getByRole("button", { name: "Revoke the link to Something you can’t open now" }).click();
+  await page.getByRole("button", { name: "Revoke link" }).click();
+  await expect(row(page, "Revoked")).toBeVisible();
+});

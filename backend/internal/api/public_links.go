@@ -43,7 +43,8 @@ var (
 )
 
 const (
-	linkCookie = "unidisk_link"
+	linkCookie   = "unidisk_link"
+	resumeCookie = "unidisk_resume_" // and the file
 	// linkUnlocked is how long a password doesn't have to be entered again.
 	linkUnlocked = 12 * time.Hour
 	// resumeWithin is how long after its start a download may go on without
@@ -178,7 +179,7 @@ func (s *Server) askPassword(w http.ResponseWriter, r *http.Request, status int,
 	p := linkPage{Kind: "password", Title: "Password needed", Name: "This link has a password",
 		Text: "Whoever sent you the link can tell you.", Action: s.linkPath(r, r.PathValue("token"))}
 	if problem != "" {
-		p.Text, p.Problem = problem, true
+		p.Title, p.Text, p.Problem = "Wrong password", problem, true
 	}
 	sendPage(w, status, p)
 }
@@ -215,11 +216,7 @@ func (s *Server) handleLinkPassword(w http.ResponseWriter, r *http.Request) {
 		}
 		s.limiter.succeeded(mine, from)
 		s.limiter.succeeded(mine, all)
-		http.SetCookie(w, &http.Cookie{
-			Name: linkCookie, Value: s.tokens.SignLink(link.ID, link.PasswordHash, time.Now().Add(linkUnlocked)),
-			Path: path, MaxAge: int(linkUnlocked / time.Second),
-			HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: strings.HasPrefix(s.baseURL(r), "https://"),
-		})
+		s.setLinkCookie(w, r, link, linkCookie, link.PasswordHash, linkUnlocked)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, path, http.StatusSeeOther)
@@ -376,30 +373,49 @@ func (s *Server) linkedFolder(w http.ResponseWriter, r *http.Request, link *stor
 // linkedFile sends a file through a link.
 func (s *Server) linkedFile(w http.ResponseWriter, r *http.Request, link *store.PresignedURL, f *store.File) {
 	visit := s.visit(r, link, f)
-	// With a limit, only who began a download may ask for the rest of it.
-	begun := false
+	// With a limit, only who began a download may ask for the rest of it. A
+	// cookie says so: many people can have the same address.
+	begun, resume := false, resumeCookie+strconv.FormatInt(f.ID, 10)
 	if link.MaxDownloads != nil {
-		var err error
-		if begun, err = s.store.DownloadBegun(r.Context(), link.ID, visit, time.Now().Add(-resumeWithin)); err != nil {
-			linkProblem(w, r, http.StatusInternalServerError, "Something went wrong", "try again in a moment.")
-			return
-		}
+		c, err := r.Cookie(resume)
+		begun = err == nil && s.tokens.CheckLink(c.Value, link.ID, resume)
 		if link.UsedUp() && !begun {
 			linkUsedUp(w, r)
 			return
 		}
 	}
+	fail := func(status int, msg string) {
+		linkProblem(w, r, status, "This file can't be downloaded now", msg+".")
+	}
 	content, err := s.pool.FileContent(f)
 	if err != nil {
-		downloadFailed(w, f.Name, err)
+		fail(downloadProblem(f.Name, err))
 		return
 	}
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	w.Header().Set("Cache-Control", "private, no-cache") // no proxy may answer for us
 	serveContent(w, r, f.Name, false, content, func(offset int64) bool {
 		if offset > 0 && (begun || link.MaxDownloads == nil) {
 			return true
 		}
-		return s.countDownload(w, r, link, visit)
+		if !s.countDownload(w, r, link, visit) {
+			return false
+		}
+		if link.MaxDownloads != nil {
+			s.setLinkCookie(w, r, link, resume, resume, resumeWithin)
+		}
+		return true
+	}, fail)
+}
+
+// setLinkCookie remembers something about a visitor of a link, which vouches
+// for what (see TokenManager.SignLink).
+func (s *Server) setLinkCookie(w http.ResponseWriter, r *http.Request, link *store.PresignedURL, name, what string, ttl time.Duration) {
+	http.SetCookie(w, &http.Cookie{
+		Name: name, Value: s.tokens.SignLink(link.ID, what, time.Now().Add(ttl)),
+		Path: s.linkPath(r, link.Token), MaxAge: int(ttl / time.Second), HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		// By how they came here, not by the public URL: a browser would drop it.
+		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
 	})
 }
 
@@ -435,34 +451,46 @@ func (s *Server) handlePublicZip(w http.ResponseWriter, r *http.Request) {
 		linkUsedUp(w, r)
 		return
 	}
+	// Before the folder is looked through, which takes time.
+	visitor := s.visit(r, link, path[len(path)-1])
+	all := "link:" + strconv.FormatInt(link.ID, 10)
+	for who, limit := range map[string]int{all: linkZipsAtOnce, all + ":" + visitor.Visitor: zipsAtOnce} {
+		release, ok := s.transfers.startZip(who, limit)
+		if !ok {
+			w.Header().Set(retryAfterHeader, "60")
+			linkProblem(w, r, http.StatusTooManyRequests, "Too many downloads at a time", "try again when another one is done.")
+			return
+		}
+		defer release()
+	}
 	z, status, msg := s.zipOf(r, path[len(path)-1])
 	if z == nil {
 		linkProblem(w, r, status, "This folder can't be downloaded as a whole", msg+".")
 		return
 	}
 	if r.Method != http.MethodHead {
-		visit := s.visit(r, link, z.folder)
-		visit.Name += ".zip"
-		all := "link:" + strconv.FormatInt(link.ID, 10)
-		for who, limit := range map[string]int{all: linkZipsAtOnce, all + ":" + visit.Visitor: zipsAtOnce} {
-			release, ok := s.transfers.startZip(who, limit)
-			if !ok {
-				w.Header().Set(retryAfterHeader, "60")
-				linkProblem(w, r, http.StatusTooManyRequests, "Too many downloads at a time", "try again when another one is done.")
-				return
-			}
-			defer release()
-		}
-		if !s.countDownload(w, r, link, visit) {
+		visitor.Name += ".zip"
+		if !s.countDownload(w, r, link, visitor) {
 			return
 		}
 	}
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
-	s.writeZip(w, r, z, func() error {
-		now, _, err := s.resolveLink(r)
-		if err == nil && now.PasswordHash != link.PasswordHash {
-			err = errors.New("the link has another password now")
-		}
+	s.writeZip(w, r, z, func() error { return s.linkGoesOn(r, link) })
+}
+
+// linkGoesOn says why a download that began may not go on, if so. That the link
+// expired or was used up meanwhile is no reason: it began in time.
+func (s *Server) linkGoesOn(r *http.Request, link *store.PresignedURL) error {
+	now, err := s.store.PresignedByID(r.Context(), link.ID)
+	if err != nil {
 		return err
-	})
+	}
+	if now.RevokedAt != nil || now.PasswordHash != link.PasswordHash {
+		return errors.New("the link was revoked or has another password now")
+	}
+	ok, err := s.creatorCanSee(r, now)
+	if err == nil && !ok {
+		err = errors.New("whoever made the link can't open the item any more")
+	}
+	return err
 }

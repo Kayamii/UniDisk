@@ -46,7 +46,7 @@ export function LinksPage() {
 
   async function revoke(l: PresignedURL) {
     if (!(await confirm({
-      title: `Revoke the link to “${l.file_name}”?`,
+      title: l.file_name ? `Revoke the link to “${l.file_name}”?` : "Revoke this link?",
       description: "It stops working at once, for everyone who has it. That can’t be undone, but a new link can be made.",
       confirmLabel: "Revoke link", destructive: true,
     }))) return;
@@ -113,6 +113,7 @@ export function LinksPage() {
         <ul aria-label="Links" className="divide-y rounded-lg border">
           {shown.map((l) => {
             const { Icon, tint } = fileIcon({ name: l.file_name, is_dir: l.is_dir });
+            const name = l.file_name || "Something you can’t open now";
             const about = [
               linkState(l), linkDownloads(l),
               l.last_used_at ? `last used ${formatAgo(l.last_used_at)}` : "never used",
@@ -123,7 +124,7 @@ export function LinksPage() {
                 <Icon className={cn("h-4 w-4 shrink-0", tint)} />
                 <div className="min-w-0 flex-1 basis-40">
                   <p className="flex items-center gap-1.5 text-sm font-medium">
-                    <span className="truncate" title={l.file_name}>{l.file_name}</span>
+                    <span className="truncate" title={name}>{name}</span>
                     {l.has_password && (
                       <span title="Has a password" className="shrink-0 text-muted-foreground">
                         <LockKeyhole className="h-3.5 w-3.5" aria-hidden />
@@ -149,7 +150,7 @@ export function LinksPage() {
                       </Button>
                     )}
                     <Button variant="ghost" size="icon" className="h-10 w-10 sm:h-8 sm:w-8" title="Revoke" disabled={busy === l.id}
-                      aria-label={`Revoke the link to ${l.file_name}`} onClick={() => revoke(l)}>
+                      aria-label={`Revoke the link to ${name}`} onClick={() => revoke(l)}>
                       <Link2Off className="h-4 w-4" />
                     </Button>
                   </div>

@@ -21,7 +21,7 @@ export function linkState(l: PresignedURL): string {
     case "used_up":
       return "All its downloads are used up";
     case "unavailable":
-      return "Not working: whoever made it can’t open it now";
+      return l.file_name ? "Not working: whoever made it can’t open it now" : "Not working: it was deleted, or isn’t shared with you any more";
     default:
       return l.expires_at ? `Works until ${moment(l.expires_at)}` : "Never expires";
   }
