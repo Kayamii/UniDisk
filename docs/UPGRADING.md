@@ -18,7 +18,8 @@ before it happens. Nothing moves at the storage provider.
 anything away from its owner, but they can move things between that owner's
 folders they can edit, and so change who can open them. Before, only the owner
 and admins could. If that matters, check who has *Can edit* on more than one of
-your folders.
+your folders, or on a folder with subfolders that are shared with other people
+too.
 
 **UniDisk now remembers the last 200 files each person opened, downloaded or
 uploaded**, starting with the upgrade. Only they can see their list, and what's
