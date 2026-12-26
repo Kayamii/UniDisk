@@ -183,7 +183,7 @@ func (s *Store) changeContent(ctx context.Context, c Caller, id int64, now time.
 	if err != nil {
 		return nil, err
 	}
-	if err := completeUpload(ctx, tx, content.UploadID, id, true); err != nil {
+	if err := completeUpload(ctx, tx, content.UploadID, &id, true); err != nil {
 		return nil, err
 	}
 	return f, tx.Commit()

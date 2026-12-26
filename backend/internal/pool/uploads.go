@@ -89,7 +89,11 @@ func (s *Service) chunkUploader(p provider.Provider, id string) provider.ChunkUp
 // goes; the account, chunk size and times are chosen here.
 func (s *Service) StartUpload(ctx context.Context, u *store.UploadSession) error {
 	now := time.Now()
-	if n, err := s.store.ActiveUploads(ctx, u.UserID, now); err != nil {
+	if u.RequestID != nil {
+		if err := s.roomFor(ctx, u, now); err != nil {
+			return err
+		}
+	} else if n, err := s.store.ActiveUploads(ctx, u.UserID, now); err != nil {
 		return err
 	} else if n >= maxOpenUploads {
 		return ErrTooManyUploads
@@ -281,6 +285,9 @@ func (s *Service) storeChunk(ctx context.Context, by store.Caller, id string, of
 // recordUpload adds the file of a finished upload, which completes the session,
 // and shares it as planned. After an error, the object isn't used.
 func (s *Service) recordUpload(ctx context.Context, by store.Caller, u *store.UploadSession, c store.FileContent, note bool) error {
+	if u.RequestID != nil {
+		return s.recordReceived(ctx, by, u, c)
+	}
 	var f *store.File
 	var err error
 	replaced := u.ReplaceID != nil

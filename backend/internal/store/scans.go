@@ -264,8 +264,9 @@ func (s *Store) CommitScanPage(ctx context.Context, p ScanPage) (ScanPageResult,
 		version := false
 		if origin != OriginManaged {
 			if err := tx.QueryRowContext(ctx,
-				`SELECT EXISTS (SELECT 1 FROM file_versions WHERE account_id = ? AND remote_id = ?)`,
-				p.Account.ID, it.RemoteID).Scan(&version); err != nil {
+				`SELECT EXISTS (SELECT 1 FROM file_versions WHERE account_id = ? AND remote_id = ?)
+				     OR EXISTS (SELECT 1 FROM received_files WHERE account_id = ? AND remote_id = ? AND status = 'waiting')`,
+				p.Account.ID, it.RemoteID, p.Account.ID, it.RemoteID).Scan(&version); err != nil {
 				return result, err
 			}
 		}
@@ -488,8 +489,11 @@ func (s *Store) stopScan(ctx context.Context, scanID, accountID int64, status st
 			AND m.remote_id < substr(scan_queue.remote_id, 1, length(scan_queue.remote_id) - 1) || '0')
 		    OR EXISTS (SELECT 1 FROM file_versions v WHERE v.account_id = ?
 			AND v.remote_id > scan_queue.remote_id
-			AND v.remote_id < substr(scan_queue.remote_id, 1, length(scan_queue.remote_id) - 1) || '0'))`,
-		scanID, accountID, accountID); err != nil {
+			AND v.remote_id < substr(scan_queue.remote_id, 1, length(scan_queue.remote_id) - 1) || '0')
+		    OR EXISTS (SELECT 1 FROM received_files r WHERE r.account_id = ? AND r.status = 'waiting'
+			AND r.remote_id > scan_queue.remote_id
+			AND r.remote_id < substr(scan_queue.remote_id, 1, length(scan_queue.remote_id) - 1) || '0'))`,
+		scanID, accountID, accountID, accountID); err != nil {
 		return err
 	}
 	// Pruning only removes empty folders that held UniDisk's own files, so it

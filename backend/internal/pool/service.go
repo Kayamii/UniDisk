@@ -45,6 +45,9 @@ type Service struct {
 	deleting         sync.Map
 	deletingVersions sync.Map
 
+	// reviewing holds the ids of received files being accepted or rejected.
+	reviewing sync.Map
+
 	// uploading holds the ids of upload sessions that are being worked on, and
 	// uploads waits for them.
 	uploading sync.Map

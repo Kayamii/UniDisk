@@ -148,6 +148,8 @@ func (s *Store) DeleteUser(ctx context.Context, userID, transferTo int64) error 
 		`UPDATE files SET user_id = ? WHERE user_id = ?`,
 		`UPDATE accounts SET user_id = ? WHERE user_id = ?`,
 		`UPDATE trash SET owner_id = ? WHERE owner_id = ?`,
+		// Closed, like their public links; what waits for review isn't lost with them.
+		`UPDATE upload_requests SET created_by = ?, revoked_at = COALESCE(revoked_at, unixepoch()) WHERE created_by = ?`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, transferTo, userID); err != nil {
 			return err
