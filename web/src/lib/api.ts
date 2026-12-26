@@ -212,6 +212,48 @@ export interface Settings {
   default_upload_visibility: "private" | "everyone";
   /** How long deleted items stay in the recycle bin; 0 deletes them right away. */
   trash_retention_days: number;
+  /** How many older versions of a file are kept (1 to 100). */
+  versions_keep: number;
+  /** For how many days after they were replaced; 0: no limit. */
+  versions_max_age_days: number;
+}
+
+/** What a file contains, or contained before. */
+export interface FileVersion {
+  /** Absent for the current content. */
+  id?: number;
+  size_bytes: number;
+  mime_type: string;
+  uploaded_at: string;
+  /** Email; empty if they're gone or it isn't the user's to know. */
+  uploaded_by: string;
+  replaced_at?: string;
+}
+
+export interface FileVersions {
+  current: FileVersion;
+  /** The last replaced first. */
+  versions: FileVersion[];
+  can_delete: boolean;
+  keep: number;
+  max_age_days: number;
+}
+
+/** An item whose name is taken by something to upload. */
+export interface NameConflict {
+  id: number;
+  name: string;
+  is_dir: boolean;
+}
+
+/** What to do with a file to upload whose name is taken. */
+export interface UploadChoice {
+  /** The file it becomes the new content of. */
+  replace?: number;
+  /** That file's name, if it differs. */
+  name?: string;
+  /** Gets a number after its name if that's taken. */
+  rename?: boolean;
 }
 
 /** An item in the recycle bin. */
@@ -288,6 +330,8 @@ export interface PoolContent {
   by_type: TypeUsage[];
   /** In the recycle bin, not counted above. */
   trash: Totals;
+  /** Older versions of all files, not counted above. */
+  versions: Totals;
   /** The 10 largest files; only for those who may see all files. */
   largest?: LargeFile[];
 }
@@ -313,6 +357,8 @@ export interface MyUsage {
   shared_with_me: number;
   /** In the recycle bin, not counted above. */
   trash: Totals;
+  /** Older versions of their files, not counted above. */
+  versions: Totals;
   /** Free space for everyone together. */
   available_bytes: number;
   /** Some of the storage has no known size limit. */
@@ -509,6 +555,20 @@ export const api = {
   /** Without keep, it depends on the server whether it's for good; with keep, it's refused (409) if there's no recycle bin. */
   deleteFile: (id: number, keep = false) => request<void>("DELETE", `/api/files/${id}${keep ? "?permanent=false" : ""}`),
 
+  // Older versions
+  versions: (id: number) => request<FileVersions>("GET", `/api/files/${id}/versions`),
+  restoreVersion: (id: number, version: number) =>
+    request<FileNode>("POST", `/api/files/${id}/versions/${version}/restore`),
+  deleteVersion: (id: number, version: number) => request<void>("DELETE", `/api/files/${id}/versions/${version}`),
+  /** Which of the names are taken in a folder, or at the user's own top level. */
+  conflicts: async (parentId: number | null, names: string[]) => {
+    const taken: NameConflict[] = [];
+    for (let i = 0; i < names.length; i += 500) { // the most one request may ask for
+      taken.push(...await request<NameConflict[]>("POST", "/api/files/conflicts", { parent_id: parentId, names: names.slice(i, i + 500) }));
+    }
+    return taken;
+  },
+
   // The recycle bin
   trash: (everyones: boolean, page: Page) =>
     request<TrashItem[]>("GET", `/api/trash${pageQuery(page)}${everyones ? "&owner=all" : ""}`),
@@ -573,9 +633,10 @@ export const api = {
     file: File,
     parent: number | null,
     onProgress?: (p: { loaded: number; total: number; bps: number }) => void,
-    visibility?: Visibility
+    visibility?: Visibility,
+    choice?: UploadChoice
   ): Promise<FileNode> {
-    if (isDemo) return demo().then((d) => d.demoUpload(file, parent, onProgress, visibility));
+    if (isDemo) return demo().then((d) => d.demoUpload(file, parent, onProgress, visibility, choice));
 
     return new Promise<FileNode>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -589,7 +650,9 @@ export const api = {
           q.set("roles", idsOf(visibility, "role").join(","));
         }
       }
-      xhr.open("POST", `/api/files/upload?${q}`);
+      if (choice?.rename) q.set("on_conflict", "rename");
+      if (choice?.replace != null) xhr.open("PUT", `/api/files/${choice.replace}/content`);
+      else xhr.open("POST", `/api/files/upload?${q}`);
       xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name));
       xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
       const token = getToken();
@@ -661,37 +724,44 @@ export const api = {
       saveBlob(blob, name);
       return;
     }
+    saveBlob(await fetchContent(`/api/files/${id}/download`, onProgress), name);
+  },
 
-    const headers: Record<string, string> = {};
-    const token = getToken();
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-    const res = await fetch(`/api/files/${id}/download`, { headers });
-    if (!res.ok) {
-      const text = await res.text();
-      throw new ApiError(res.status, text || "download failed");
-    }
-
-    const total = Number(res.headers.get("Content-Length") || 0);
-    let blob: Blob;
-    if (res.body && onProgress) {
-      const reader = res.body.getReader();
-      const chunks: BlobPart[] = [];
-      let loaded = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        chunks.push(value);
-        loaded += value.length;
-        onProgress({ loaded, total });
-      }
-      blob = new Blob(chunks);
-    } else {
-      blob = await res.blob();
-    }
-
-    saveBlob(blob, name);
+  /** Saves an older version of a file. */
+  async downloadVersion(id: number, version: number, name: string): Promise<void> {
+    saveBlob(isDemo ? (await (await demo()).demoVersionBlob(id, version)).blob
+      : await fetchContent(`/api/files/${id}/versions/${version}/download`), name);
   },
 };
+
+async function fetchContent(path: string, onProgress?: (p: { loaded: number; total: number }) => void): Promise<Blob> {
+  const headers: Record<string, string> = {};
+  const token = getToken();
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  const res = await fetch(path, { headers });
+  if (!res.ok) {
+    const text = await res.text();
+    let message = text;
+    try {
+      message = JSON.parse(text).error ?? text;
+    } catch { /* not from UniDisk */ }
+    throw new ApiError(res.status, message || "download failed");
+  }
+
+  const total = Number(res.headers.get("Content-Length") || 0);
+  if (!res.body || !onProgress) return res.blob();
+  const reader = res.body.getReader();
+  const chunks: BlobPart[] = [];
+  let loaded = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.length;
+    onProgress({ loaded, total });
+  }
+  return new Blob(chunks);
+}
 
 /** saveBlob triggers a browser download of an in-memory blob. */
 function saveBlob(blob: Blob, name: string) {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -95,7 +96,7 @@ func (d *deletion) delete(ctx context.Context, fileID, trashedAt int64) error {
 	if f.Discovered() {
 		return ErrReadOnly
 	}
-	total := 0
+	total := map[int64]bool{} // files
 	for {
 		// Listed again after each round, for files added meanwhile.
 		objects, err := s.store.StoredUnder(ctx, fileID)
@@ -113,22 +114,38 @@ func (d *deletion) delete(ctx context.Context, fileID, trashedAt int64) error {
 			}
 			continue
 		}
-		total += len(objects)
-		failed := 0
-		for len(objects) > 0 {
-			batch := objects[:min(deleteBatch, len(objects))]
-			objects = objects[len(batch):]
-			deleted := d.batch(ctx, batch)
-			failed += len(batch) - len(deleted)
-			if !f.IsDir && failed == 0 {
-				return s.store.DeleteFile(ctx, fileID)
-			}
-			if err := s.store.DeleteFiles(ctx, deleted); err != nil {
-				return err
+		// Older versions first: a file is only forgotten with its last one.
+		current := slices.IndexFunc(objects, func(o store.StoredObject) bool { return o.VersionID == 0 })
+		if current < 0 {
+			current = len(objects)
+		}
+		failed := map[int64]bool{}
+		for _, part := range [][]store.StoredObject{objects[:current], objects[current:]} {
+			for len(part) > 0 {
+				batch := make([]store.StoredObject, 0, deleteBatch)
+				for _, o := range part[:min(deleteBatch, len(part))] {
+					total[o.FileID] = true
+					if !failed[o.FileID] {
+						batch = append(batch, o)
+					}
+				}
+				part = part[min(deleteBatch, len(part)):]
+				deleted := d.batch(ctx, batch)
+				for _, o := range batch {
+					if !slices.Contains(deleted, o) {
+						failed[o.FileID] = true
+					}
+				}
+				if err := s.store.Forget(ctx, deleted); err != nil {
+					return err
+				}
 			}
 		}
-		if failed > 0 {
-			return &DeleteError{Failed: failed, Total: total}
+		if len(failed) > 0 {
+			return &DeleteError{Failed: len(failed), Total: len(total)}
+		}
+		if !f.IsDir && current < len(objects) {
+			return nil // nothing can be added to it meanwhile
 		}
 	}
 }
@@ -173,9 +190,9 @@ func (d *deletion) refreshUsage() {
 	}()
 }
 
-// batch deletes objects from their providers and returns the ids of the
-// files whose bytes are gone.
-func (d *deletion) batch(ctx context.Context, objects []store.StoredObject) []int64 {
+// batch deletes objects from their providers and returns those whose bytes are
+// gone.
+func (d *deletion) batch(ctx context.Context, objects []store.StoredObject) []store.StoredObject {
 	// Per batch, so that tokens are renewed during a long deletion.
 	accounts := map[int64]access{}
 	for _, o := range objects {
@@ -200,7 +217,7 @@ func (d *deletion) batch(ctx context.Context, objects []store.StoredObject) []in
 
 	var (
 		wg      sync.WaitGroup
-		deleted []int64
+		deleted []store.StoredObject
 	)
 	for _, o := range objects {
 		a, usable := accounts[o.AccountID]
@@ -227,7 +244,7 @@ func (d *deletion) batch(ctx context.Context, objects []store.StoredObject) []in
 			if !a.gone {
 				d.used[o.AccountID] = a
 			}
-			deleted = append(deleted, o.FileID)
+			deleted = append(deleted, o)
 		}()
 	}
 	wg.Wait()

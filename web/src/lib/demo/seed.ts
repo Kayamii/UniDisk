@@ -91,7 +91,7 @@ export function seedAccounts(): Account[] {
 }
 
 export function seedSettings(): Settings {
-  return { fill_threshold_pct: 80, default_upload_visibility: "private", trash_retention_days: 30 };
+  return { fill_threshold_pct: 80, default_upload_visibility: "private", trash_retention_days: 30, versions_keep: 10, versions_max_age_days: 0 };
 }
 
 export function seedApiKeys(): APIKey[] {
@@ -128,6 +128,34 @@ export interface SeedFile extends FileNode {
   body?: string;
   /** Who created it (the demo admin unless set). */
   owner_id?: number;
+  /** Who gave it its current content and when, if that was later. */
+  content_by?: number;
+  content_at?: string;
+}
+
+/** What a file contained before. */
+export interface DemoVersion {
+  id: number;
+  file_id: number;
+  account_id: number;
+  size_bytes: number;
+  mime_type: string;
+  uploaded_by: number;
+  uploaded_at: string;
+  replaced_at: string;
+  body?: string;
+}
+
+/** Earlier drafts of two of the admin's files, one of them last edited by devbot. */
+export function seedVersions(): DemoVersion[] {
+  const v = (id: number, file_id: number, account_id: number, size_bytes: number, mime_type: string, age: number, replaced: number, body?: string, uploaded_by = 1): DemoVersion =>
+    ({ id, file_id, account_id, size_bytes, mime_type, uploaded_by, uploaded_at: daysAgo(age), replaced_at: daysAgo(replaced), body });
+  return [
+    v(901, 21, 3, 1.9 * MB, "application/pdf", 12, 6),
+    v(902, 21, 1, 2.2 * MB, "application/pdf", 6, 3),
+    v(903, 61, 2, 4_900, "text/markdown", 19, 5,
+      "# Roadmap\n\n## Shipped\n- Round-robin routing across accounts\n\n## Next\n- Presigned share links\n- Scoped API keys\n", 3),
+  ];
 }
 
 export function seedFiles(): SeedFile[] {

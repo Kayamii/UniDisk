@@ -35,6 +35,9 @@ type Usage struct {
 	SharedWithMe int64 `json:"shared_with_me"`
 	// Trash is what the user has in the recycle bin; the rest leaves it out.
 	Trash Totals `json:"trash"`
+	// Versions is the older versions of the user's files, including those in
+	// the recycle bin; the rest leaves them out.
+	Versions Totals `json:"versions"`
 }
 
 // ownTreeCTE lists everything in a user's own trees as mine(id). Every item
@@ -61,6 +64,13 @@ func (s *Store) UserUsage(ctx context.Context, c Caller) (*Usage, error) {
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(*), COALESCE(SUM(f.size_bytes), 0) FROM trash t JOIN files f ON f.trash_id = t.file_id
 		  WHERE t.owner_id = ? AND f.is_dir = 0`, c.UserID).Scan(&u.Trash.Files, &u.Trash.Bytes); err != nil {
+		return nil, err
+	}
+	if err := s.db.QueryRowContext(ctx, ownTreeCTE+`
+		SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM file_versions
+		 WHERE file_id IN (SELECT id FROM mine UNION ALL
+			SELECT f.id FROM trash t JOIN files f ON f.trash_id = t.file_id WHERE t.owner_id = ?)`,
+		c.UserID, c.UserID).Scan(&u.Versions.Files, &u.Versions.Bytes); err != nil {
 		return nil, err
 	}
 	err := s.db.QueryRowContext(ctx, ownTreeCTE+`

@@ -42,6 +42,7 @@ var migrations = []migration{
 	{version: 6, name: "search index", up: migrateSearchIndex},
 	{version: 7, name: "recent files and favorites", up: migratePersonalLists},
 	{version: 8, name: "recycle bin", up: migrateTrash},
+	{version: 9, name: "file versions", up: migrateVersions},
 }
 
 // SchemaVersion is the schema version this binary expects.

@@ -204,7 +204,8 @@ type ScanPage struct {
 // ScanPageResult reports what CommitScanPage did.
 type ScanPageResult struct {
 	// SkippedManaged is true when the page contained objects that are
-	// already UniDisk-managed files (they are never re-indexed).
+	// already UniDisk-managed files or older versions of them (they are never
+	// re-indexed).
 	SkippedManaged bool
 }
 
@@ -260,7 +261,15 @@ func (s *Store) CommitScanPage(ctx context.Context, p ScanPage) (ScanPageResult,
 		} else if err != nil {
 			return result, err
 		}
-		if origin == OriginManaged {
+		version := false
+		if origin != OriginManaged {
+			if err := tx.QueryRowContext(ctx,
+				`SELECT EXISTS (SELECT 1 FROM file_versions WHERE account_id = ? AND remote_id = ?)`,
+				p.Account.ID, it.RemoteID).Scan(&version); err != nil {
+				return result, err
+			}
+		}
+		if origin == OriginManaged || version {
 			result.SkippedManaged = true
 			continue
 		}
@@ -474,10 +483,13 @@ func (s *Store) stopScan(ctx context.Context, scanID, accountID int64, status st
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE scan_queue SET held_managed = 1
 		 WHERE scan_id = ? AND done = 0 AND substr(remote_id, -1) = '/'
-		   AND EXISTS (SELECT 1 FROM files m WHERE m.account_id = ? AND m.origin = 'managed'
+		   AND (EXISTS (SELECT 1 FROM files m WHERE m.account_id = ? AND m.origin = 'managed'
 			AND m.remote_id > scan_queue.remote_id
-			AND m.remote_id < substr(scan_queue.remote_id, 1, length(scan_queue.remote_id) - 1) || '0')`,
-		scanID, accountID); err != nil {
+			AND m.remote_id < substr(scan_queue.remote_id, 1, length(scan_queue.remote_id) - 1) || '0')
+		    OR EXISTS (SELECT 1 FROM file_versions v WHERE v.account_id = ?
+			AND v.remote_id > scan_queue.remote_id
+			AND v.remote_id < substr(scan_queue.remote_id, 1, length(scan_queue.remote_id) - 1) || '0'))`,
+		scanID, accountID, accountID); err != nil {
 		return err
 	}
 	// Pruning only removes empty folders that held UniDisk's own files, so it

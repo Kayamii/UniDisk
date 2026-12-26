@@ -17,11 +17,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		FillThresholdPct        *int    `json:"fill_threshold_pct"`
-		DefaultUploadVisibility *string `json:"default_upload_visibility"`
-		TrashRetentionDays      *int    `json:"trash_retention_days"`
-	}
+	var body store.SettingsChange
 	if !decodeJSON(w, r, &body) {
 		return
 	}
@@ -33,6 +29,14 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("trash_retention_days must be 0 (off) to %d", store.MaxTrashDays))
 		return
 	}
+	if n := body.VersionsKeep; n != nil && (*n < 1 || *n > store.MaxVersionsKeep) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("versions_keep must be 1 to %d", store.MaxVersionsKeep))
+		return
+	}
+	if d := body.VersionsMaxAgeDays; d != nil && (*d < 0 || *d > store.MaxVersionsDays) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("versions_max_age_days must be 0 (no limit) to %d", store.MaxVersionsDays))
+		return
+	}
 	// Clamp to a sane range. 100 effectively disables the soft cap (always
 	// round-robin); a tiny value pushes everything to the fallback.
 	if p := body.FillThresholdPct; p != nil {
@@ -40,7 +44,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	// Only the fields given change, in one statement (an older client
 	// sends only the threshold; two admins can't overwrite each other).
-	if err := s.store.UpdateSettingsFields(r.Context(), body.FillThresholdPct, body.DefaultUploadVisibility, body.TrashRetentionDays); err != nil {
+	if err := s.store.ChangeSettings(r.Context(), body); err != nil {
 		writeError(w, http.StatusInternalServerError, "could not save settings")
 		return
 	}

@@ -7,6 +7,7 @@ import { ApiError, type TrashItem, type User } from "../api";
 import { accessRank, fileById, ownerId, totals } from "./access";
 import type { DemoTrash, SeedFile } from "./seed";
 import { db, persist } from "./store";
+import { forgetVersions } from "./versions";
 
 const DAY = 86_400_000;
 
@@ -112,6 +113,7 @@ export function deleteForGood(items: DemoTrash[]) {
     if (account && !f.is_dir) account.used_bytes = Math.max(0, account.used_bytes - f.size_bytes);
   }
   const gone = new Set(files.map((f) => f.id));
+  forgetVersions(state.versions.filter((v) => gone.has(v.file_id)));
   const stays = (x: { file_id: number }) => !gone.has(x.file_id);
   state.trash = state.trash.filter((t) => !items.includes(t));
   state.presigned = state.presigned.filter(stays);

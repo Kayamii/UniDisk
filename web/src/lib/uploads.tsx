@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { api, ApiError, type Visibility } from "@/lib/api";
+import { api, ApiError, type UploadChoice, type Visibility } from "@/lib/api";
 
 export interface UploadProgress {
   name: string;
@@ -16,7 +16,8 @@ interface Uploads {
   waiting: number;
   /** Goes up when a batch is done: lists should be read again. */
   finished: number;
-  upload: (files: File[], folder: number | null, visibility?: Visibility) => void;
+  /** choices: what to do with those whose names are taken; without one, they fail. */
+  upload: (files: File[], folder: number | null, visibility?: Visibility, choices?: Map<File, UploadChoice>) => void;
 }
 
 const UploadsContext = createContext<Uploads | null>(null);
@@ -39,26 +40,30 @@ export function UploadsProvider({ children }: { children: ReactNode }) {
     return () => { gone.current = true; };
   }, []);
 
-  const upload = useCallback((files: File[], folder: number | null, visibility?: Visibility) => {
+  const upload = useCallback((files: File[], folder: number | null, visibility?: Visibility, choices?: Map<File, UploadChoice>) => {
     setWaiting((n) => n + files.length);
     queue.current = queue.current.then(async () => {
-      const failed: { name: string; why: string }[] = [];
+      const failed: { file: File; name: string; why: string }[] = [];
       for (const f of files) {
         if (gone.current) return;
         setWaiting((n) => n - 1);
         setCurrent({ name: f.name, loaded: 0, total: f.size, bps: 0 });
         try {
-          await api.upload(f, folder, (p) => setCurrent({ name: f.name, ...p }), visibility);
+          await api.upload(f, folder, (p) => setCurrent({ name: f.name, ...p }), visibility, choices?.get(f));
         } catch (e) {
           // One bad file (a name that's taken, say) doesn't stop the others.
-          failed.push({ name: f.name, why: e instanceof ApiError ? e.message : "Upload failed" });
+          failed.push({ file: f, name: f.name, why: e instanceof ApiError ? e.message : "Upload failed" });
         }
       }
       if (gone.current) return;
       setCurrent(null);
       setFinished((n) => n + 1);
       const done = files.length - failed.length;
-      if (done === 1) toast.success(`Uploaded ${files.find((f) => !failed.some((x) => x.name === f.name))?.name ?? "1 file"}`);
+      if (done === 1) {
+        const file = files.find((f) => !failed.some((x) => x.file === f))!;
+        const choice = choices?.get(file);
+        toast.success(`Uploaded ${choice?.replace != null ? "a new version of " : ""}${choice?.name ?? file.name}`);
+      }
       else if (done > 1) toast.success(`Uploaded ${done} files`);
       if (failed.length === 1) toast.error(`Couldn’t upload ${failed[0].name}`, { description: failed[0].why });
       else if (failed.length > 1) {

@@ -13,8 +13,16 @@ All notable changes to UniDisk are documented here. The format is based on
   the storage provider. Admins choose under Storage Pool how long things are
   kept, or turn the bin off. API: `GET` and `DELETE /api/trash`,
   `POST /api/trash/{id}/restore`, `DELETE /api/trash/{id}`.
-- Storage Pool and My storage say how much is in the recycle bin. API: `trash` in
-  `GET /api/me/usage` and in `content` of `GET /api/stats`.
+- **File versions**: uploading a file whose name is taken asks whether to replace
+  it, keep both or skip it, instead of failing. A replaced file keeps its sharing
+  and links, and what it contained stays as an older version: **Version history**
+  in its menu lists them to download, restore or delete. The last 10 of each file
+  are kept; admins choose how many, and for how long, under Storage Pool. API:
+  `?on_conflict=version|rename` for uploads, `POST /api/files/conflicts`,
+  `PUT /api/files/{id}/content`, and `/api/files/{id}/versions`.
+- Storage Pool and My storage say how much the recycle bin and older versions
+  take. API: `trash` and `versions` in `GET /api/me/usage` and in `content` of
+  `GET /api/stats`.
 
 ### Changed
 - **`DELETE /api/files/{id}` moves the item to the recycle bin** instead of
@@ -22,8 +30,12 @@ All notable changes to UniDisk are documented here. The format is based on
   `?permanent=true` for what it did before, which only the owner or `files.all`
   can do; or turn the bin off, with `trash_retention_days` 0 in
   `PUT /api/settings`.
-- The database moves to schema version 8, after a backup. Earlier versions
+- The database moves to schema version 9, after a backup. Earlier versions
   can't use it afterwards.
+
+### Fixed
+- Uploading to a Box account failed when it already held a file with that name,
+  for example from another UniDisk folder.
 
 ## [1.5.0] — 2026-12-26
 

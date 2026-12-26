@@ -347,7 +347,7 @@ func TestTrashExpiresAsPromised(t *testing.T) {
 	at := func(day int) time.Time { return start.AddDate(0, 0, day) }
 	days := func(n int) {
 		t.Helper()
-		if err := f.st.UpdateSettingsFields(ctx, nil, nil, &n); err != nil {
+		if err := f.st.ChangeSettings(ctx, SettingsChange{TrashRetentionDays: &n}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -378,7 +378,7 @@ func TestTrashExpiresAsPromised(t *testing.T) {
 		t.Errorf("with the bin off: %v", err)
 	}
 	for _, bad := range []int{-1, MaxTrashDays + 1} {
-		if err := f.st.UpdateSettingsFields(ctx, nil, nil, &bad); err == nil {
+		if err := f.st.ChangeSettings(ctx, SettingsChange{TrashRetentionDays: &bad}); err == nil {
 			t.Errorf("%d days were accepted", bad)
 		}
 	}
@@ -442,7 +442,7 @@ func TestSearchIndexCoversWithoutTheTrash(t *testing.T) {
 }
 
 // From a 1.5.0 database: everything is still there, and nothing is deleted.
-func TestMigrateToTheRecycleBin(t *testing.T) {
+func TestMigrateFromBeforeTheRecycleBin(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "unidisk.db")
 	all := migrations
 	defer func() { migrations = all }()
@@ -463,14 +463,21 @@ func TestMigrateToTheRecycleBin(t *testing.T) {
 	defer func() { _ = st.Close() }()
 	ctx := context.Background()
 	set, err := st.GetSettings(ctx)
-	if err != nil || set.TrashRetentionDays != 30 {
-		t.Errorf("settings = %+v (%v), want 30 days", set, err)
+	if err != nil || set.TrashRetentionDays != 30 || set.VersionsKeep != 10 || set.VersionsMaxAgeDays != 0 {
+		t.Errorf("settings = %+v (%v), want 30 days, and 10 versions of any age", set, err)
+	}
+	f, err := st.FileByID(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := st.CurrentVersion(ctx, f); err != nil || v.UploadedBy != "a@x" || v.UploadedAt.Unix() != f.CreatedAt.Unix() {
+		t.Errorf("content from before: %+v, %v", v, err)
 	}
 	found, _, err := st.Search(ctx, Caller{UserID: 1}, SearchQuery{Limit: 10})
 	if err != nil || len(found) != 2 {
 		t.Errorf("search finds %d items (%v), want 2", len(found), err)
 	}
-	if b, _ := filepath.Glob(path + ".pre-v8-*.bak"); len(b) != 1 {
+	if b, _ := filepath.Glob(fmt.Sprintf("%s.pre-v%d-*.bak", path, SchemaVersion())); len(b) != 1 {
 		t.Errorf("backups: %v", b)
 	}
 }

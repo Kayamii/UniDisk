@@ -91,6 +91,15 @@ expiry date is set when the item is deleted: changing the retention later never
 shortens it. Scans still recognise the files in the bin as UniDisk's. Every hour
 the server deletes for good what has expired (`backend/internal/pool/trash.go`).
 
+Replacing a file's content always uploads a new object, and only then points the
+`files` row to it. What the row had becomes a row in `file_versions`, in the same
+transaction. So the file keeps its id, and with it its shares, links and
+favorites, and a failed upload changes nothing. Restoring a version swaps the
+two without touching the provider. The hourly job also deletes the versions the
+settings say not to keep, except those of files in the recycle bin
+(`backend/internal/pool/versions.go`). Providers' own versioning isn't used, and
+scans recognise version objects as UniDisk's.
+
 Deleting for good goes to the providers first, for a folder with every file in it at any
 depth. A record goes only once the provider has deleted the object (or no
 longer has it), so nothing is forgotten while it still uses space; what a

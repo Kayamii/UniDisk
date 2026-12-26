@@ -35,6 +35,7 @@ type Content struct {
 	ByAccount []AccountContent `json:"by_account"` // only accounts with files
 	ByType    []TypeUsage      `json:"by_type"`    // most bytes first, only types with files
 	Trash     Totals           `json:"trash"`      // in the recycle bin, not counted above
+	Versions  Totals           `json:"versions"`   // older versions of all files, not counted above
 }
 
 // PoolContent adds up every file. It reads all of idx_files_search once,
@@ -91,6 +92,11 @@ func (s *Store) PoolContent(ctx context.Context) (*Content, error) {
 	err = s.db.QueryRowContext(ctx,
 		`SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM files WHERE trash_id IS NOT NULL AND is_dir = 0`).
 		Scan(&c.Trash.Files, &c.Trash.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM file_versions`).
+		Scan(&c.Versions.Files, &c.Versions.Bytes)
 	return c, err
 }
 

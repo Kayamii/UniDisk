@@ -9,7 +9,7 @@
 
 import { ApiError, type Account, type APIKey, type FileNode, type PresignedURL, type RecentItem,
   type Principal, type Privilege, type ProviderDescriptor, type Role, type Settings,
-  type User, type Visibility } from "../api";
+  type UploadChoice, type User, type Visibility } from "../api";
 import { canSee, changeShares, directory, fileAccess, grant, listRoot, moveFiles, myUsage, ownsFile,
   requireModifiable, requirePrivilege, requireVisible, requireWritableFolder, sharedByMe, sharedWithMe,
   poolContent, requirePool, seesPool, usageByUser, view } from "./access";
@@ -18,8 +18,9 @@ import { favorites, recent, recordUse, setFavorite } from "./personal";
 import { listing, search as searchFiles } from "./search";
 import { DEMO_PASSWORD } from "./credentials";
 import { deleteForGood, emptyTrash, purge, restore, trash, trashFile } from "./trash";
-import { ALL_PRIVILEGES, DEMO_ADMIN, GB } from "./seed";
+import { ALL_PRIVILEGES, DEMO_ADMIN, GB, type SeedFile } from "./seed";
 import { db, getBlob, nextId, persist, putBlob } from "./store";
+import { conflicts, deleteVersion, freeName, pruneVersions, replaceContent, restoreVersion, versionContent, versions } from "./versions";
 
 /** Simulated latency, so loading states and skeletons are actually visible. */
 function delay<T>(value: T, ms = 180): Promise<T> {
@@ -312,6 +313,7 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     // Uploads stay listed, on no account.
     state.files = state.files.filter((f) => !(isDiscoveredNode(f) && f.account_id === id))
       .map((f) => (f.account_id === id ? { ...f, account_id: undefined } : f));
+    state.versions = state.versions.filter((v) => v.account_id !== id);
     state.scans = state.scans.filter((s) => s.account_id !== id);
     persist();
     return send(undefined);
@@ -428,6 +430,28 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     return send(undefined);
   }
 
+  // --- Older versions -----------------------------------------------------
+  if (method === "POST" && path === "/api/files/conflicts") {
+    const { parent_id, names } = b as unknown as { parent_id: number | null; names: string[] };
+    requirePrivilege(currentUser(), "files.upload");
+    requireWritableFolder(currentUser(), parent_id);
+    return send(conflicts(currentUser(), parent_id, names));
+  }
+  const versionPath = path.match(/^\/api\/files\/(\d+)\/versions(?:\/(\d+)(\/restore)?)?$/);
+  if (versionPath) {
+    const me = currentUser();
+    const [id, version] = [Number(versionPath[1]), Number(versionPath[2])];
+    if (method === "GET" && !versionPath[2]) return send(versions(me, id));
+    if (method === "POST" && versionPath[3]) {
+      requirePrivilege(me, "files.upload");
+      return send(view(me, restoreVersion(me, id, version)));
+    }
+    if (method === "DELETE" && versionPath[2] && !versionPath[3]) {
+      requirePrivilege(me, "files.delete");
+      return send(deleteVersion(me, id, version));
+    }
+  }
+
   const fileId = path.match(/^\/api\/files\/(\d+)$/);
   if (method === "PUT" && fileId) {
     requirePrivilege(currentUser(), "files.upload");
@@ -508,9 +532,12 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     const change = b as unknown as Partial<Settings>;
     const days = change.trash_retention_days ?? 0;
     if (!Number.isInteger(days) || days < 0 || days > 3650) throw new ApiError(400, "trash_retention_days must be 0 (off) to 3650");
+    const { versions_keep: keep = 1, versions_max_age_days: age = 0 } = change;
+    if (!Number.isInteger(keep) || keep < 1 || keep > 100) throw new ApiError(400, "versions_keep must be 1 to 100");
+    if (!Number.isInteger(age) || age < 0 || age > 3650) throw new ApiError(400, "versions_max_age_days must be 0 (no limit) to 3650");
     state.settings = { ...state.settings, ...change };
     state.settings.fill_threshold_pct = Math.min(100, Math.max(1, state.settings.fill_threshold_pct));
-    persist();
+    pruneVersions();
     return send(state.settings);
   }
 
@@ -624,7 +651,8 @@ export function demoUpload(
   file: File,
   parent: number | null,
   onProgress?: (p: { loaded: number; total: number; bps: number }) => void,
-  visibility?: Visibility
+  visibility?: Visibility,
+  choice?: UploadChoice
 ): Promise<FileNode> {
   return new Promise((resolve, reject) => {
     const state = db();
@@ -632,13 +660,14 @@ export function demoUpload(
     let shares: ReturnType<typeof newItemShares>;
     try {
       requirePrivilege(me, "files.upload");
-      requireWritableFolder(me, parent);
+      if (choice?.replace != null) requireModifiable(me, choice.replace);
+      else requireWritableFolder(me, parent);
       shares = newItemShares(me, parent, visibility);
     } catch (e) {
       reject(e);
       return;
     }
-    if (state.files.some((f) => parent != null && f.parent_id === parent && f.name === file.name)) {
+    if (!choice && state.files.some((f) => parent != null && f.parent_id === parent && f.name === file.name)) {
       reject(new ApiError(409, "a file with that name already exists here"));
       return;
     }
@@ -667,11 +696,23 @@ export function demoUpload(
         return;
       }
 
+      if (choice?.replace != null) {
+        try {
+          const replaced = replaceContent(me, choice.replace, file, account.id);
+          account.used_bytes += total;
+          recordUse(me, replaced.id, "uploaded");
+          resolve(view(me, replaced));
+        } catch (e) {
+          reject(e);
+        }
+        return;
+      }
+
       const node: FileNode & { owner_id: number } = {
         id: nextId(),
         owner_id: me.id,
         parent_id: parent,
-        name: file.name,
+        name: choice?.rename ? freeName(me, parent, file.name) : file.name,
         is_dir: false,
         size_bytes: total,
         mime_type: file.type || "application/octet-stream",
@@ -699,11 +740,18 @@ export function demoUpload(
 export async function demoBlob(id: number, used: RecentItem["used"]): Promise<{ blob: Blob; type: string }> {
   requirePrivilege(currentUser(), "files.download");
   if (requireVisible(currentUser(), id).downloadable !== false) recordUse(currentUser(), id, used);
-  const uploaded = getBlob(id);
+  return contentOf(requireVisible(currentUser(), id));
+}
+
+export async function demoVersionBlob(id: number, version: number) {
+  requirePrivilege(currentUser(), "files.download");
+  return contentOf(versionContent(currentUser(), id, version));
+}
+
+function contentOf(file: SeedFile): { blob: Blob; type: string } {
+  const uploaded = getBlob(file.id);
   if (uploaded) return { blob: uploaded, type: uploaded.type || "application/octet-stream" };
 
-  const file = db().files.find((f) => f.id === id);
-  if (!file) throw new ApiError(404, "file not found");
   if (file.downloadable === false) {
     throw new ApiError(409, "this item cannot be downloaded from its provider");
   }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 	"time"
 )
 
@@ -144,8 +143,8 @@ func (s *Store) scanAccountRows(rows *sql.Rows) (*Account, error) {
 }
 
 // FileBytesByAccount returns the total size of the files UniDisk knows on
-// each of the given accounts: uploaded through UniDisk ('managed') plus
-// found by a scan ('discovered'). An object never has both rows: scans skip
+// each of the given accounts: uploaded through UniDisk ('managed'), with their
+// older versions, plus found by a scan ('discovered'). An object never has both rows: scans skip
 // objects UniDisk manages, and CreateFile removes a discovered row for the
 // same object in its own transaction (writes are serialized), so nothing is
 // counted twice. Accounts without files are absent from the map.
@@ -154,16 +153,15 @@ func (s *Store) FileBytesByAccount(ctx context.Context, ids []int64) (map[int64]
 	if len(ids) == 0 {
 		return out, nil
 	}
-	args := make([]any, len(ids))
-	marks := make([]string, len(ids))
-	for i, id := range ids {
-		args[i] = id
-		marks[i] = "?"
-	}
+	marks, args := inList(ids)
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT account_id, COALESCE(SUM(size_bytes), 0) FROM files
-		 WHERE is_dir = 0 AND account_id IN (`+strings.Join(marks, ",")+`)
-		 GROUP BY account_id`, args...)
+		`SELECT account_id, SUM(n) FROM (
+			SELECT account_id, SUM(size_bytes) AS n FROM files
+			 WHERE is_dir = 0 AND account_id IN (`+marks+`) GROUP BY account_id
+			UNION ALL
+			SELECT account_id, SUM(size_bytes) FROM file_versions
+			 WHERE account_id IN (`+marks+`) GROUP BY account_id
+		 ) GROUP BY account_id`, append(args, args...)...)
 	if err != nil {
 		return nil, err
 	}
