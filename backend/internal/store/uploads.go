@@ -153,15 +153,37 @@ func (s *Store) UploadByID(ctx context.Context, userID int64, id string, now tim
 
 // AdvanceUpload records that a session's chunks up to offset are stored.
 func (s *Store) AdvanceUpload(ctx context.Context, id string, offset int64, state string, now, expires time.Time) error {
-	return s.changeUpload(ctx, `UPDATE upload_sessions SET offset = ?, state = ?, updated_at = ?, expires_at = ?
+	return s.changeUpload(ctx, `UPDATE upload_sessions SET offset = ?, state = ?, error = '', updated_at = ?, expires_at = ?
 		WHERE id = ? AND status = 'active'`, offset, state, now.Unix(), expires.Unix(), id)
 }
 
-// CompleteUpload records what a session became. It stays until it expires, as
-// the answer that says so may get lost.
-func (s *Store) CompleteUpload(ctx context.Context, id string, fileID int64, replaced bool, now time.Time) error {
-	return s.changeUpload(ctx, `UPDATE upload_sessions SET status = 'completed', offset = size_bytes, state = '',
-		file_id = ?, replaced = ?, updated_at = ? WHERE id = ? AND status = 'active'`, fileID, replaced, now.Unix(), id)
+// KeepUpload makes sure that a session doesn't expire before a chunk of it is
+// stored.
+func (s *Store) KeepUpload(ctx context.Context, id string, until time.Time) error {
+	return s.changeUpload(ctx, `UPDATE upload_sessions SET error = '', expires_at = MAX(expires_at, ?)
+		WHERE id = ? AND status = 'active'`, until.Unix(), id)
+}
+
+// NoteUploadError records why the last chunk wasn't stored. It can be sent again.
+func (s *Store) NoteUploadError(ctx context.Context, id, why string) error {
+	return s.changeUpload(ctx, `UPDATE upload_sessions SET error = ? WHERE id = ? AND status = 'active'`, why, id)
+}
+
+// completeUpload records what a session became, along with that file, so that
+// there's never one without the other. It stays until it expires, as the
+// answer that says so may get lost.
+func completeUpload(ctx context.Context, tx *sql.Tx, id string, fileID int64, replaced bool) error {
+	if id == "" {
+		return nil
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE upload_sessions SET status = 'completed', offset = size_bytes, state = '', error = '',
+		file_id = ?, replaced = ?, updated_at = ? WHERE id = ? AND status = 'active'`, fileID, replaced, time.Now().Unix(), id)
+	if err := affected(res, err); errors.Is(err, ErrNotFound) {
+		return ErrUploadOver
+	} else if err != nil {
+		return err
+	}
+	return nil
 }
 
 // FailUpload ends a session for good. why is told to its user.
@@ -170,10 +192,16 @@ func (s *Store) FailUpload(ctx context.Context, id, why string, now time.Time) e
 		WHERE id = ? AND status = 'active'`, why, now.Unix(), id)
 }
 
-// CancelUpload ends a session that its user, or its time, gave up.
+// CancelUpload ends a session that its user gave up.
 func (s *Store) CancelUpload(ctx context.Context, id string, now time.Time) error {
 	return s.changeUpload(ctx, `UPDATE upload_sessions SET status = 'cancelled', updated_at = ?
 		WHERE id = ? AND status = 'active'`, now.Unix(), id)
+}
+
+// ExpireUpload ends a session unless a chunk came in time after all.
+func (s *Store) ExpireUpload(ctx context.Context, id string, now time.Time) error {
+	return s.changeUpload(ctx, `UPDATE upload_sessions SET status = 'cancelled', updated_at = ?
+		WHERE id = ? AND status = 'active' AND expires_at <= ?`, now.Unix(), id, now.Unix())
 }
 
 func (s *Store) changeUpload(ctx context.Context, query string, args ...any) error {

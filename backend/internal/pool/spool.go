@@ -38,6 +38,9 @@ type spooled struct {
 	id    string
 }
 
+// keepFree is how much of the disk the spool leaves for everything else.
+const keepFree = 512 << 20
+
 func (s *spool) path(id string) string { return filepath.Join(s.dir, filepath.Base(id)) }
 
 func (u spooled) StartUpload(_ context.Context, _ map[string]string, name string, size, chunk int64) (string, int64, error) {
@@ -54,12 +57,19 @@ func (s *spool) reserve(id string, size int64) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
-	taken := size
-	err := s.each(func(_ string, info fs.FileInfo) { taken += info.Size() })
+	taken, toCome := size, size
+	err := s.each(func(_ string, info fs.FileInfo) {
+		taken += info.Size()
+		toCome += unwritten(info)
+	})
 	if err != nil {
 		return err
 	}
 	if taken > s.max {
+		return ErrNoSessions
+	}
+	// The database is on the same disk.
+	if free, ok := diskFree(s.dir); ok && toCome > free-keepFree {
 		return ErrNoSessions
 	}
 	f, err := os.OpenFile(s.path(id), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -79,6 +89,10 @@ func (u spooled) SendChunk(ctx context.Context, creds map[string]string, name st
 	}
 	defer func() { _ = f.Close() }()
 	if _, err := f.WriteAt(chunk, offset); err != nil {
+		return "", "", fmt.Errorf("collect upload: %w", err)
+	}
+	// The database is about to say that it's there, also after a power cut.
+	if err := f.Sync(); err != nil {
 		return "", "", fmt.Errorf("collect upload: %w", err)
 	}
 	if offset+int64(len(chunk)) < size {

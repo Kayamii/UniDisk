@@ -10,6 +10,8 @@ export const CHUNKED_FROM = 16 * 1024 * 1024;
 /** How often sending is tried again without getting any further. */
 const RETRIES = 8;
 const LONGEST_WAIT = 30_000;
+/** An upload from before that gets nowhere is started over after so many. */
+const RETRIES_OLD = 3;
 /** A connection on which nothing has moved for so long is given up. */
 const STALLED = 60_000;
 
@@ -17,8 +19,8 @@ export interface Progress {
   loaded: number;
   total: number;
   bps: number;
-  /** The connection broke off, and it's about to try again. */
-  retrying?: boolean;
+  /** Why it's about to try again: no connection, or the server couldn't store it. */
+  retrying?: "connection" | "server";
 }
 
 type OnProgress = (p: Progress) => void;
@@ -75,17 +77,21 @@ const passing = (status: number) => [0, 408, 422, 500, 502, 503, 504].includes(s
 async function sendInChunks(file: File, parent: number | null, onProgress: OnProgress, visibility?: Visibility, choice?: UploadChoice): Promise<boolean> {
   const key = keyOf(file, parent, visibility, choice);
   let session: UploadSession | null = null;
-  let failures = 0;
+  let failures = 0; // in a row, without getting any further
+  let reached = 0;
+  let old = false; // it goes on with one from before
   let startedAt = Date.now();
   let startedFrom = 0;
-  const report = (loaded: number, retrying = false) => onProgress({
+  const report = (loaded: number, retrying?: Progress["retrying"]) => onProgress({
     loaded, total: file.size, retrying,
     bps: retrying ? 0 : (loaded - startedFrom) / Math.max(0.001, (Date.now() - startedAt) / 1000),
   });
 
   for (;;) {
     try {
-      session ??= await begin(file, parent, key, visibility, choice, (from) => { [startedAt, startedFrom] = [Date.now(), from]; });
+      session ??= await begin(file, parent, key, visibility, choice, (from, isOld) => {
+        [startedAt, startedFrom, reached, old] = [Date.now(), from, from, isOld];
+      });
       if (!session) return false;
       if (session.status === "completed") {
         remember(key, null);
@@ -97,25 +103,34 @@ async function sendInChunks(file: File, parent: number | null, onProgress: OnPro
       }
       if (session.busy) {
         // The provider is still storing the last chunk.
-        report(session.offset);
+        report(Math.min(session.offset + session.chunk_size, file.size));
         await sleep(2000);
         session = await api.uploadSession(session.id);
-        failures = 0;
-        continue;
+      } else {
+        session = await sendChunk(session, file, report);
       }
-      const before = session.offset;
-      session = await sendChunk(session, file, report);
-      if (session.offset > before) failures = 0;
+      if (session.offset > reached) [reached, failures, old] = [session.offset, 0, false];
+      else if (session.status === "active" && !session.busy) {
+        throw new ApiError(502, session.error || "the storage provider returned an error");
+      }
     } catch (e) {
       if (!(e instanceof ApiError) || !passing(e.status)) {
         throw e instanceof ApiError && e.status === 404 && session ? expired(key) : e;
       }
-      if (navigator.onLine && ++failures > RETRIES) {
+      if (navigator.onLine) failures++;
+      if (old && session && e.status === 502 && failures > RETRIES_OLD) {
+        // Its storage account may be full or gone. A new upload can go to another.
+        await api.cancelUpload(session.id).catch(() => {});
+        remember(key, null);
+        [session, failures] = [null, 0];
+        continue;
+      }
+      if (failures > RETRIES) {
         throw new ApiError(e.status, session
           ? `${e.message}. What was sent is kept: choose the same file again to go on.`
           : e.message);
       }
-      report(session?.offset ?? 0, true);
+      report(session?.offset ?? 0, e.status === 0 ? "connection" : "server");
       await backOff(failures);
       // How far did it get? Something may have arrived without an answer.
       if (session) {
@@ -137,7 +152,7 @@ function expired(key: string) {
 
 /** Goes on with an upload of the same file, or starts one. */
 async function begin(file: File, parent: number | null, key: string, visibility: Visibility | undefined, choice: UploadChoice | undefined,
-  from: (offset: number) => void): Promise<UploadSession | null> {
+  from: (offset: number, old: boolean) => void): Promise<UploadSession | null> {
   const id = remembered()[key];
   if (id) {
     const old = await api.uploadSession(id).catch((e) => {
@@ -146,7 +161,7 @@ async function begin(file: File, parent: number | null, key: string, visibility:
     });
     // One that's completed is this file if the page was closed before it knew.
     if (old && (old.status === "active" || (old.status === "completed" && old.file))) {
-      from(old.offset);
+      from(old.offset, true);
       return old;
     }
     remember(key, null);
@@ -154,7 +169,7 @@ async function begin(file: File, parent: number | null, key: string, visibility:
   try {
     const session = await api.startUpload(file, parent, visibility, choice);
     remember(key, session.id);
-    from(0);
+    from(0, false);
     return session;
   } catch (e) {
     if (e instanceof ApiError && e.status === 501) return null;

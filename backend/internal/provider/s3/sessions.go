@@ -44,7 +44,8 @@ func (p *Provider) StartUpload(ctx context.Context, creds map[string]string, nam
 		return "", 0, provider.ErrTooLarge
 	}
 	key := path.Join(randomPrefix(), name)
-	out, err := client.CreateMultipartUpload(ctx, &awss3.CreateMultipartUploadInput{Bucket: &bucket, Key: &key})
+	out, err := client.CreateMultipartUpload(ctx, &awss3.CreateMultipartUploadInput{Bucket: &bucket, Key: &key,
+		ChecksumAlgorithm: types.ChecksumAlgorithmCrc32}) // what the SDK adds to each part; some servers refuse it if it isn't announced
 	if err != nil {
 		return "", 0, fmt.Errorf("start upload to s3: %w", err)
 	}

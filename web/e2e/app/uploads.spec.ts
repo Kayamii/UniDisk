@@ -15,7 +15,9 @@ class Uploads {
   starts = 0;
   status = "active";
   error = "";
+  cancelled = 0;
   busy = 0; // GETs that say the last chunk is still being stored
+  stored = () => { this.status = "completed"; }; // after being busy
   started: Record<string, unknown> = {};
   chunks: string[] = [];
   fault: ((n: number, req: IncomingMessage, res: ServerResponse, body: Buffer, store: () => void) => boolean) | null = null;
@@ -41,8 +43,12 @@ class Uploads {
       },
       "GET /api/uploads/u1": (_: IncomingMessage, res: ServerResponse) => {
         const view = this.view();
-        if (this.busy > 0 && --this.busy === 0) this.status = "completed";
+        if (this.busy > 0 && --this.busy === 0) this.stored();
         json(res, 200, view);
+      },
+      "DELETE /api/uploads/u1": (_: IncomingMessage, res: ServerResponse) => {
+        this.cancelled++;
+        res.writeHead(204).end();
       },
       "PUT /api/uploads/u1": async (req: IncomingMessage, res: ServerResponse) => {
         const chunk = await body(req).catch(() => null);
@@ -70,6 +76,17 @@ async function choose(page: Page, name = "big.bin") {
   await page.getByRole("dialog").getByRole("button", { name: /^Upload/ }).click();
 }
 
+/**
+ * A file of the same name and size but with another date isn't the same; a
+ * chosen buffer has the time it was chosen at, so that's fixed here.
+ */
+const sameDate = (page: Page) => page.evaluate(() => {
+  const [[key, id]] = Object.entries(JSON.parse(localStorage.getItem("unidisk_uploads")!));
+  const parts = JSON.parse(key);
+  Object.defineProperty(File.prototype, "lastModified", { get: () => parts[2] });
+  if (id !== "u1") throw new Error(String(id));
+});
+
 test("a large file is sent in parts, and goes on after failures", async ({ page }) => {
   const up = new Uploads();
   let [cut, failed] = [false, false];
@@ -89,7 +106,7 @@ test("a large file is sent in parts, and goes on after failures", async ({ page 
   };
   await openApp(page, [], up.handlers());
   await choose(page);
-  await expect(page.getByText("Connection lost, trying again…")).toBeVisible();
+  await expect(page.getByText("Storage problem, trying again…")).toBeVisible();
   await expect(page.getByText("Uploaded big.bin")).toBeVisible({ timeout: 15_000 });
   expect(sha(up.got)).toBe(sha(content));
   const [a, b, c] = [`bytes 0-${8 * MB - 1}`, `bytes ${8 * MB}-${16 * MB - 1}`, `bytes ${16 * MB}-${20 * MB - 1}`].map((s) => `${s}/${20 * MB}`);
@@ -108,14 +125,7 @@ test("after a reload, choosing the same file goes on", async ({ page }) => {
   await expect.poll(() => up.chunks.length).toBe(2);
   up.fault = null;
   await page.reload();
-  // A file of the same name and size but with another date isn't the same; a
-  // chosen buffer has the time it was chosen at, so that's fixed here.
-  await page.evaluate(() => {
-    const [[key, id]] = Object.entries(JSON.parse(localStorage.getItem("unidisk_uploads")!));
-    const parts = JSON.parse(key);
-    Object.defineProperty(File.prototype, "lastModified", { get: () => parts[2] });
-    if (id !== "u1") throw new Error(String(id));
-  });
+  await sameDate(page);
   await choose(page);
   await expect(page.getByText("Uploaded big.bin")).toBeVisible();
   expect(up.starts).toBe(1);
@@ -136,6 +146,65 @@ test("the server takes its time with the last part", async ({ page }) => {
   await openApp(page, [], up.handlers());
   await choose(page);
   await expect(page.getByText("Uploaded big.bin")).toBeVisible({ timeout: 15_000 });
+  expect(up.chunks).toHaveLength(3);
+});
+
+test("the last part fails after a while, and is sent again", async ({ page }) => {
+  const up = new Uploads();
+  up.stored = () => { up.error = "upload failed: no space"; };
+  up.fault = (n, _req, res) => {
+    if (n !== 3) return false;
+    up.busy = 1;
+    json(res, 202, up.view());
+    return true;
+  };
+  await openApp(page, [], up.handlers());
+  await choose(page);
+  await expect(page.getByText("Storage problem, trying again…")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText("Uploaded big.bin")).toBeVisible({ timeout: 10_000 });
+  expect(up.chunks).toHaveLength(4);
+});
+
+test("an upload from before that gets nowhere is started over", async ({ page }) => {
+  test.slow(); // it waits 7 seconds between its tries
+  const up = new Uploads();
+  up.fault = (n) => n === 2; // never answered
+  await openApp(page, [], up.handlers());
+  await choose(page);
+  await expect.poll(() => up.chunks.length).toBe(2);
+  up.fault = (_n, _req, res) => {
+    if (up.cancelled) return false;
+    json(res, 502, { ...up.view(), error: "upload failed" });
+    return true;
+  };
+  await page.reload();
+  await sameDate(page);
+  await choose(page);
+  await expect(page.getByText("Uploaded big.bin")).toBeVisible({ timeout: 45_000 });
+  expect([up.starts, up.cancelled]).toEqual([2, 1]);
+  expect(sha(up.got)).toBe(sha(content));
+});
+
+test("the connection breaks off while the last part is stored", async ({ page }) => {
+  const up = new Uploads();
+  up.fault = (n, _req, res, _chunk, store) => {
+    if (n < 3) return false;
+    store();
+    [up.status, up.busy] = ["active", 2];
+    json(res, 202, up.view());
+    return true;
+  };
+  const handlers = up.handlers();
+  const ask = handlers["GET /api/uploads/u1"];
+  let cuts = 3; // the browser tries once more by itself
+  handlers["GET /api/uploads/u1"] = (req, res) => {
+    if (--cuts < 0) return ask(req, res);
+    res.destroy();
+  };
+  await openApp(page, [], handlers);
+  await choose(page);
+  await expect(page.getByText("Connection lost, trying again…")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText("Uploaded big.bin")).toBeVisible({ timeout: 20_000 });
   expect(up.chunks).toHaveLength(3);
 });
 

@@ -23,6 +23,12 @@ const fileCols = `id, user_id, parent_id, name, is_dir, size_bytes, mime_type,
 // If the folder was deleted meanwhile, it returns ErrFolderNotFound: the file
 // would be hidden in the recycle bin with it.
 func (s *Store) CreateFile(ctx context.Context, f *File) (*File, error) {
+	return s.CreateUploaded(ctx, f, "")
+}
+
+// CreateUploaded is CreateFile that also completes the upload session the file
+// was sent in, if any. ErrUploadOver: it ended meanwhile, and there's no file.
+func (s *Store) CreateUploaded(ctx context.Context, f *File, uploadID string) (*File, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -58,6 +64,9 @@ func (s *Store) CreateFile(ctx context.Context, f *File) (*File, error) {
 	// a file that seems not to be recorded loses its bytes (see pool.Upload).
 	created, err := s.scanFile(tx.QueryRowContext(ctx, `SELECT `+fileCols+` FROM files WHERE id = ?`, id))
 	if err != nil {
+		return nil, err
+	}
+	if err := completeUpload(ctx, tx, uploadID, id, false); err != nil {
 		return nil, err
 	}
 	return created, tx.Commit()
@@ -209,13 +218,6 @@ func (s *orEmpty) Scan(v any) error {
 	err := n.Scan(v)
 	*s = orEmpty(n.String)
 	return err
-}
-
-// FileByRemote returns the file that UniDisk recorded for an object it uploaded
-// to an account, as its current content.
-func (s *Store) FileByRemote(ctx context.Context, accountID int64, remoteID string) (*File, error) {
-	return s.scanFile(s.db.QueryRowContext(ctx,
-		`SELECT `+fileCols+` FROM files WHERE account_id = ? AND remote_id = ? AND origin = 'managed' AND trash_id IS NULL LIMIT 1`, accountID, remoteID))
 }
 
 // ErrNameTaken is returned when a folder already holds an item of that name.

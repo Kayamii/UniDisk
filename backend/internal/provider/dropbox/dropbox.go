@@ -306,15 +306,26 @@ func appendChunk(ctx context.Context, c *http.Client, sessionID string, offset i
 	return nil
 }
 
-// finish stores the last chunk of a session and makes it a file.
+// finish stores the last chunk of a session and makes it a file. If an earlier
+// try stored the chunk but made no file (its answer got lost, or there was no
+// space, say), only the latter is left to do.
 func finish(ctx context.Context, c *http.Client, sessionID string, offset int64, chunk []byte, commit map[string]any) (string, error) {
 	var meta struct {
 		ID string `json:"id"`
 	}
-	cursor := map[string]any{"session_id": sessionID, "offset": offset}
+	end := offset + int64(len(chunk))
 	err := provider.RetryChunk(ctx, func() error {
-		return contentCall(ctx, c, "/2/files/upload_session/finish",
-			map[string]any{"cursor": cursor, "commit": commit}, chunk, &meta)
+		send := func() error {
+			cursor := map[string]any{"session_id": sessionID, "offset": offset}
+			return contentCall(ctx, c, "/2/files/upload_session/finish",
+				map[string]any{"cursor": cursor, "commit": commit}, chunk, &meta)
+		}
+		err := send()
+		if correct, ok := incorrectOffset(err); ok && correct > offset && correct <= end {
+			chunk, offset = chunk[correct-offset:], correct
+			err = send()
+		}
+		return err
 	}, nil)
 	if err != nil {
 		return "", fmt.Errorf("upload to dropbox: finish at byte %d: %w", offset, gone(err))
@@ -449,22 +460,34 @@ func contentCall(ctx context.Context, c *http.Client, path string, arg map[strin
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
-// incorrectOffset extracts correct_offset from an append error.
+// incorrectOffset extracts correct_offset from the error of an append, or of a
+// finish, which has it one level deeper.
 func incorrectOffset(err error) (int64, bool) {
 	var se *provider.StatusError
 	if !errors.As(err, &se) || se.Code != http.StatusConflict {
 		return 0, false
 	}
+	type lookup struct {
+		Tag           string `json:".tag"`
+		CorrectOffset *int64 `json:"correct_offset"`
+	}
 	var body struct {
 		Error struct {
-			Tag           string `json:".tag"`
-			CorrectOffset *int64 `json:"correct_offset"`
+			lookup
+			Lookup lookup `json:"lookup_failed"`
 		} `json:"error"`
 	}
-	if json.Unmarshal([]byte(se.Body), &body) != nil || body.Error.Tag != "incorrect_offset" || body.Error.CorrectOffset == nil {
+	if json.Unmarshal([]byte(se.Body), &body) != nil {
 		return 0, false
 	}
-	return *body.Error.CorrectOffset, true
+	at := body.Error.lookup
+	if at.Tag == "lookup_failed" {
+		at = body.Error.Lookup
+	}
+	if at.Tag != "incorrect_offset" || at.CorrectOffset == nil {
+		return 0, false
+	}
+	return *at.CorrectOffset, true
 }
 
 func (p *Provider) Download(ctx context.Context, creds map[string]string, remoteID string) (io.ReadCloser, error) {

@@ -442,6 +442,8 @@ async function request<T>(
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+  }).catch(() => {
+    throw new ApiError(0, "Can’t reach UniDisk. Check your connection and try again.");
   });
 
   onResponse?.(res);
@@ -659,6 +661,7 @@ export const api = {
       }),
     }),
   uploadSession: (id: string) => request<UploadSession>("GET", `/api/uploads/${id}`),
+  cancelUpload: (id: string) => request<void>("DELETE", `/api/uploads/${id}`),
 
   /**
    * Upload streams a File to the backend (which streams it to a provider).

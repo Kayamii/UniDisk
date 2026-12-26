@@ -536,24 +536,34 @@ can't go on after a break.
 People with `settings.manage` set the size of the parts (5 to 60 MB, 8 by default)
 and how long an interrupted upload can go on (up to 6 days) under **Storage Pool**.
 A proxy in front of UniDisk only has to allow requests of that size, not of the
-whole file. OneDrive, Dropbox and Box may want parts of another size than you set: Box
-picks up to 32 MB or so by itself.
+whole file. The providers may want parts of another size than you set: Box picks up to
+32 MB or so by itself, and S3 takes at most 10,000 of them, so with 8 MB they get larger
+from 78 GB on. However it's set, an upload has to be done within 6 days, as the providers
+drop it after a week.
 
 From a script:
 
 ```bash
 api="https://your-unidisk/api/uploads"; key="X-API-Key: udk_xxxxxxxx"; f=movie.mkv
-size=$(stat -c %s "$f")
-up=$(curl -s "$api" -H "$key" -d "{\"name\":\"$f\",\"parent_id\":null,\"size\":$size}")
-id=$(jq -r .id <<<"$up"); chunk=$(jq .chunk_size <<<"$up"); at=0
-while [ "$at" -lt "$size" ]; do
-  end=$((at + chunk < size ? at + chunk : size))
-  tail -c +$((at + 1)) "$f" | head -c $((end - at)) |
-    curl -s -X PUT "$api/$id" -H "$key" -H "Content-Range: bytes $at-$((end - 1))/$size" --data-binary @- >/dev/null || sleep 5
-  up=$(curl -s "$api/$id" -H "$key")
-  [ "$(jq -r .status <<<"$up")" = failed ] && { jq -r .error <<<"$up"; break; }
-  at=$(jq '.offset // empty' <<<"$up"); at=${at:-0}
+size=$(stat -c %s "$f"); part=$(mktemp); trap 'rm -f "$part"' EXIT
+call() { curl -s --fail-with-body --retry 5 --retry-all-errors -H "$key" "$@"; }
+
+up=$(call "$api" -d "$(jq -n --arg n "$f" --argjson s "$size" '{name: $n, size: $s}')") || { echo "$up"; exit 1; }
+id=$(jq -r .id <<<"$up"); chunk=$(jq .chunk_size <<<"$up"); at=0; tries=0
+while [ "$(jq -r .status <<<"$up")" = active ]; do
+  if [ "$(jq .busy <<<"$up")" = true ]; then
+    sleep 3 # the last part sent is still being stored
+  else
+    now=$(jq .offset <<<"$up")
+    if [ "$now" -gt "$at" ]; then at=$now tries=0; else tries=$((tries + 1)); fi
+    [ "$tries" -gt 8 ] && { echo "gave up: $(jq -r .error <<<"$up")"; exit 1; }
+    end=$((at + chunk < size ? at + chunk : size)); sleep $((tries > 1 ? tries * 2 : 0))
+    tail -c +$((at + 1)) "$f" | head -c $((end - at)) >"$part"
+    curl -s -o /dev/null -X PUT "$api/$id" -H "$key" -H "Content-Range: bytes $at-$((end - 1))/$size" --data-binary "@$part"
+  fi
+  up=$(call "$api/$id") || { echo "$up"; exit 1; }
 done
+jq -r '.error // "uploaded, sha256 \(.file.sha256)"' <<<"$up"
 ```
 
 UniDisk computes the SHA-256 of everything uploaded, in parts or not. The API

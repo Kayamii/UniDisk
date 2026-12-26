@@ -14,7 +14,6 @@ All notable changes to UniDisk are documented here. The format is based on
   itself, and so do downloads through public links in browsers and tools that can.
   Files found by a scan start over, as they may have changed. API: downloads,
   public links and older versions take a `Range` header and send an `ETag`.
-
 - **Large uploads go on after the connection breaks off**, also after a reload once
   the same file is chosen again. Files from 16 MB on are sent in parts, so a proxy in
   front of UniDisk no longer has to allow requests as large as the file. Admins choose the

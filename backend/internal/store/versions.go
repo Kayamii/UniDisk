@@ -75,6 +75,7 @@ type FileContent struct {
 	SizeBytes int64
 	MimeType  string
 	SHA256    string // in hex; empty if unknown
+	UploadID  string // the session it was sent in, if any, which this completes
 }
 
 // Version is content a file had, or its current one (without ID and
@@ -180,6 +181,9 @@ func (s *Store) changeContent(ctx context.Context, c Caller, id int64, now time.
 	}
 	f, err = s.scanFile(tx.QueryRowContext(ctx, `SELECT `+fileCols+` FROM files WHERE id = ?`, id))
 	if err != nil {
+		return nil, err
+	}
+	if err := completeUpload(ctx, tx, content.UploadID, id, true); err != nil {
 		return nil, err
 	}
 	return f, tx.Commit()

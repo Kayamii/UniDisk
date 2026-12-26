@@ -30,7 +30,8 @@ type uploadView struct {
 	Offset    int64  `json:"offset"` // how much is stored
 	Status    string `json:"status"` // active, completed or failed
 	// Busy: the last chunk sent is still being stored. Ask again.
-	Busy  bool   `json:"busy,omitempty"`
+	Busy bool `json:"busy,omitempty"`
+	// Error: why it failed, or while it's active, why the last part wasn't stored.
 	Error string `json:"error,omitempty"`
 	// What it became, unless that's gone by now.
 	File     *store.File `json:"file,omitempty"`
@@ -162,7 +163,7 @@ func parseContentRange(h string) (first, last, size int64, ok bool) {
 // bytes, Upload-Checksum: sha256=<hex> optional). It answers with the upload:
 // 200, or 202 if storing it takes longer, or 409 if it isn't the next one.
 func (s *Server) handleSendChunk(w http.ResponseWriter, r *http.Request) {
-	u, _, ok := s.loadUpload(w, r)
+	u, busy, ok := s.loadUpload(w, r)
 	if !ok {
 		return
 	}
@@ -178,16 +179,19 @@ func (s *Server) handleSendChunk(w http.ResponseWriter, r *http.Request) {
 		return
 	case u.Status != store.UploadActive || first != u.Offset:
 		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, u.ChunkSize)) // as in refuseUpload
-		s.answerChunk(w, r, u, store.ErrUploadOver)
+		s.answerChunk(w, r, store.ErrUploadOver)
 		return
-	}
-	// Still allowed? The upload may have started a while ago.
-	if u.ReplaceID == nil && !s.checkParent(w, r, u.ParentID) {
+	case busy:
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, u.ChunkSize))
+		s.answerChunk(w, r, pool.ErrUploadBusy)
 		return
 	}
 	// All of it first: only a chunk that's complete goes to the provider.
 	chunk := bytes.NewBuffer(make([]byte, 0, length))
-	if n, err := io.Copy(chunk, io.LimitReader(r.Body, length+1)); err != nil || n != length {
+	body, done := s.receiving.receive(w, r, u.ID)
+	n, err := io.Copy(chunk, io.LimitReader(body, length+1))
+	done()
+	if err != nil || n != length {
 		writeError(w, http.StatusBadRequest, "the body doesn't have the length that Content-Range says")
 		return
 	}
@@ -198,16 +202,20 @@ func (s *Server) handleSendChunk(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	err := s.pool.SendChunk(r.Context(), s.caller(r), u.ID, first, chunk.Bytes(), !isAPIKeyRequest(r))
-	s.answerChunk(w, r, u, err)
+	// Still allowed? The upload may have started a while ago. Not asked before
+	// the body was read, as a browser would only see a broken connection.
+	if u.ReplaceID == nil && !s.checkParent(w, r, u.ParentID) {
+		return
+	}
+	err = s.pool.SendChunk(r.Context(), s.caller(r), u.ID, first, chunk.Bytes(), !isAPIKeyRequest(r))
+	s.answerChunk(w, r, err)
 }
 
-func (s *Server) answerChunk(w http.ResponseWriter, r *http.Request, u *store.UploadSession, err error) {
+func (s *Server) answerChunk(w http.ResponseWriter, r *http.Request, err error) {
 	if r.Context().Err() != nil {
 		return // the client has left
 	}
-	name := u.Name
-	u, busy, ok := s.loadUpload(w, r) // as it is now
+	u, busy, ok := s.loadUpload(w, r)
 	if !ok {
 		return
 	}
@@ -218,7 +226,6 @@ func (s *Server) answerChunk(w http.ResponseWriter, r *http.Request, u *store.Up
 	case u.Status == store.UploadFailed:
 		status := http.StatusConflict // it had failed before
 		if !errors.Is(err, store.ErrUploadOver) {
-			log.Printf("upload %q failed: %v", name, err)
 			status = uploadStatus(err)
 		}
 		writeJSON(w, status, view)
@@ -233,7 +240,6 @@ func (s *Server) answerChunk(w http.ResponseWriter, r *http.Request, u *store.Up
 		view.Error = pool.ErrUploadOffset.Error()
 		writeJSON(w, http.StatusConflict, view)
 	default:
-		log.Printf("upload %q: part at byte %d failed: %v", name, u.Offset, err)
 		view.Error = pool.UploadProblem(err)
 		writeJSON(w, http.StatusBadGateway, view)
 	}

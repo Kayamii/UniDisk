@@ -179,7 +179,7 @@ func (s *Service) pick(ctx context.Context, size int64) (*store.Account, error) 
 }
 
 func (s *Service) createUploaded(ctx context.Context, createdBy int64, parentID *int64, name string, c store.FileContent) (*store.File, error) {
-	return s.store.CreateFile(ctx, &store.File{
+	return s.store.CreateUploaded(ctx, &store.File{
 		UserID:    createdBy,
 		ParentID:  parentID,
 		Name:      name,
@@ -188,7 +188,7 @@ func (s *Service) createUploaded(ctx context.Context, createdBy int64, parentID 
 		AccountID: &c.AccountID,
 		RemoteID:  &c.RemoteID,
 		SHA256:    c.SHA256,
-	})
+	}, c.UploadID)
 }
 
 // upload streams r into the pool: it routes to an account, pushes the bytes to

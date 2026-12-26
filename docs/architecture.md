@@ -85,10 +85,11 @@ checked before the provider gets it, so at most one part per upload is in memory
 the provider has it does the session's row in `upload_sessions` move on. The row also
 holds, encrypted, what the next part needs: the provider's session, which can be
 enough to write to the account, and the state of the SHA-256. If the answer gets
-lost, on either side, the same part can be sent again.
+lost, on either side, the same part can be sent again. If a part comes in on a new
+connection while an old one still seems to send it, the new one takes over.
 
 The last part completes the object, and then the file is recorded like any other
-upload. Storing a part goes on if the client leaves. If it takes over 25 seconds, as
+upload, in one transaction with the end of the session. Storing a part goes on if the client leaves. If it takes over 25 seconds, as
 large files can at the end, the client is told to ask again later, because many
 proxies end longer requests. The hourly job gives up sessions that weren't
 continued in time, also at the provider. pCloud takes no parts, so for it they are

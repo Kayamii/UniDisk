@@ -30,7 +30,7 @@ func newVersionFixture(t *testing.T) *versionFixture {
 func (f *versionFixture) replace(t *testing.T, id int64, by Caller, remote string, size int64) {
 	t.Helper()
 	f.now = f.now.Add(time.Minute)
-	n, err := f.st.ReplaceContent(context.Background(), by, id, FileContent{f.acct.ID, remote, size, "text/plain", "sum of " + remote}, f.now, noneDeleting)
+	n, err := f.st.ReplaceContent(context.Background(), by, id, FileContent{f.acct.ID, remote, size, "text/plain", "sum of " + remote, ""}, f.now, noneDeleting)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestReplaceNeedsAccess(t *testing.T) {
 	f := newVersionFixture(t)
 	ctx := context.Background()
 	try := func(c Caller) error {
-		_, err := f.st.ReplaceContent(ctx, c, f.plan, FileContent{f.acct.ID, "x", 1, "text/plain", ""}, f.now, noneDeleting)
+		_, err := f.st.ReplaceContent(ctx, c, f.plan, FileContent{f.acct.ID, "x", 1, "text/plain", "", ""}, f.now, noneDeleting)
 		return err
 	}
 	if err := try(f.bob); !errors.Is(err, ErrNotFound) {
@@ -167,7 +167,7 @@ func TestReplaceNeedsAccess(t *testing.T) {
 func TestReplaceIsRefused(t *testing.T) {
 	f := newVersionFixture(t)
 	ctx := context.Background()
-	c := FileContent{f.acct.ID, "new", 1, "text/plain", "sum of new"}
+	c := FileContent{f.acct.ID, "new", 1, "text/plain", "sum of new", ""}
 	inFolder := func(id int64) bool { return id == f.projects }
 	for _, tc := range []struct {
 		what     string
@@ -260,7 +260,7 @@ func TestVersionsAreStoredAndCounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.replace(t, f.plan, f.alice, "two", 20)
-	if _, err := f.st.ReplaceContent(ctx, f.alice, f.plan, FileContent{other.ID, "three", 300, "text/plain", ""}, f.now, noneDeleting); err != nil {
+	if _, err := f.st.ReplaceContent(ctx, f.alice, f.plan, FileContent{other.ID, "three", 300, "text/plain", "", ""}, f.now, noneDeleting); err != nil {
 		t.Fatal(err)
 	}
 	stored := func() string {

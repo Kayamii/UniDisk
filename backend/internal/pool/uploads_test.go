@@ -179,28 +179,57 @@ func TestUploadInChunksOverANameTakenMeanwhile(t *testing.T) {
 	}
 }
 
-// UniDisk stops after recording the file, before completing the session. The
-// provider answers the last chunk with the same object once more.
-func TestLastChunkAgainAfterACrash(t *testing.T) {
+// The answer to the last chunk gets lost, and the file is gone from where it was
+// when the client sends the chunk again: its content stays.
+func TestLastChunkAgain(t *testing.T) {
 	svc, st, fake, _, c := trashFixture(t, 0)
 	fake.ChunkSize = 10
 	ctx := context.Background()
 	u := start(t, svc, c, store.UploadSession{Name: "a.txt", SizeBytes: 5})
-	remote := fake.AddFile("", "a.txt", []byte("12345"))
-	content := store.FileContent{AccountID: u.AccountID, RemoteID: remote, SizeBytes: 5, MimeType: "text/plain"}
-	f, err := svc.createUploaded(ctx, c.UserID, nil, "a.txt", content)
-	if err != nil {
+	if err := send(svc, c, u, []byte("12345"), 0, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.recordUpload(ctx, c, u, content, true); err != nil {
+	id := *session(t, svc, u).FileID
+	if _, err := svc.Replace(ctx, c, mustFile(t, st, id), 1, "", strings.NewReader("2")); err != nil {
 		t.Fatal(err)
 	}
-	if now := session(t, svc, u); now.Status != store.UploadCompleted || *now.FileID != f.ID {
-		t.Errorf("%+v, want it to be file %d", now, f.ID)
+	if err := send(svc, c, u, []byte("12345"), 0, 1); !errors.Is(err, store.ErrUploadOver) {
+		t.Errorf("the last chunk again: %v", err)
+	}
+	if err := svc.CancelUpload(ctx, c.UserID, u.ID); !errors.Is(err, store.ErrUploadOver) {
+		t.Errorf("cancel after the end: %v", err)
+	}
+	if n := len(fake.Deletes()); n != 0 {
+		t.Errorf("%d objects deleted", n)
 	}
 	if all, err := st.ListRootOwnedBy(ctx, c.UserID, store.Listing{Type: store.TypeAny, Sort: store.SortName}); err != nil || len(all) != 1 {
 		t.Errorf("%d files, %v; want one", len(all), err)
 	}
+
+	// The file and the end of the session are one step: none without the other.
+	u = start(t, svc, c, store.UploadSession{Name: "b.txt", SizeBytes: 5})
+	if err := svc.CancelUpload(ctx, c.UserID, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	content := store.FileContent{AccountID: u.AccountID, RemoteID: "r", SizeBytes: 5, UploadID: u.ID}
+	for _, replace := range []*int64{nil, &id} {
+		u.ReplaceID = replace
+		if err := svc.recordUpload(ctx, c, u, content, true); !errors.Is(err, store.ErrUploadOver) {
+			t.Errorf("replace %v: recorded for a cancelled upload: %v", replace != nil, err)
+		}
+	}
+	if all, err := st.ListRootOwnedBy(ctx, c.UserID, store.Listing{Type: store.TypeAny, Sort: store.SortName}); err != nil || len(all) != 1 || all[0].SizeBytes != 1 {
+		t.Errorf("a cancelled upload left something: %+v, %v", all, err)
+	}
+}
+
+func mustFile(t *testing.T, st *store.Store, id int64) *store.File {
+	t.Helper()
+	f, err := st.FileByID(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
 }
 
 func TestUploadsThatEnd(t *testing.T) {
@@ -310,6 +339,43 @@ func TestSlowChunk(t *testing.T) {
 	}
 	if n := len(fake.Uploads()); n != 1 {
 		t.Errorf("%d uploads", n)
+	}
+}
+
+// Storing a chunk fails after its client was told to ask again: it hears why.
+// And however long the last one takes, the upload doesn't expire meanwhile.
+func TestSlowChunkFails(t *testing.T) {
+	svc, st, fake, _, c := trashFixture(t, 0)
+	fake.ChunkSize = 10
+	ctx := context.Background()
+	old := answerWithin
+	answerWithin = 20 * time.Millisecond
+	t.Cleanup(func() { answerWithin = old })
+	u := start(t, svc, c, store.UploadSession{Name: "a", SizeBytes: 5})
+	if err := st.AdvanceUpload(ctx, u.ID, 0, u.State, time.Now(), time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan error)
+	fake.SendHook = func(int64) error { return <-release }
+	if err := send(svc, c, u, []byte("12345"), 0, 1); !errors.Is(err, ErrUploadBusy) {
+		t.Fatalf("%v, want ErrUploadBusy", err)
+	}
+	svc.cleanUploads(ctx, time.Now().Add(time.Hour))
+	release <- errors.New("secret detail")
+	svc.WaitForUploads(ctx)
+	now, busy, err := svc.UploadSession(ctx, c.UserID, u.ID)
+	if err != nil || busy || now.Status != store.UploadActive || now.Offset != 0 || now.Error == "" || strings.Contains(now.Error, "secret") {
+		t.Fatalf("%+v, busy %v, %v", now, busy, err)
+	}
+	if time.Until(now.ExpiresAt) < finishTimeout {
+		t.Errorf("expires at %v, before the last chunk had to be stored", now.ExpiresAt)
+	}
+	fake.SendHook = nil
+	if err := send(svc, c, u, []byte("12345"), 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	if now := session(t, svc, u); now.Status != store.UploadCompleted || now.Error != "" {
+		t.Errorf("%+v", now)
 	}
 }
 

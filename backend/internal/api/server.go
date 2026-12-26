@@ -33,7 +33,8 @@ type Server struct {
 	trustedProxies     []netip.Prefix
 	warnUntrustedProxy sync.Once
 
-	content contentCache // what the pool holds (dashboard_handlers.go)
+	receiving receivers    // chunks of uploads (receive.go)
+	content   contentCache // what the pool holds (dashboard_handlers.go)
 
 	// routes lists the registered route patterns (set by Handler).
 	routes []string

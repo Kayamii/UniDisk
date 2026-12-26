@@ -148,6 +148,13 @@ func (s *Service) SendChunk(ctx context.Context, by store.Caller, id string, off
 	go func() {
 		defer s.uploads.Done()
 		err := s.storeChunk(context.WithoutCancel(ctx), by, id, offset, chunk, note)
+		if err != nil && offered(err) {
+			// Also for a client that has left or doesn't wait any longer.
+			log.Printf("upload %s: part at byte %d: %v", id, offset, err)
+			if err := s.store.NoteUploadError(context.WithoutCancel(ctx), id, UploadProblem(err)); err != nil && !errors.Is(err, store.ErrUploadOver) {
+				log.Printf("upload %s: %v", id, err)
+			}
+		}
 		s.uploading.Delete(id)
 		done <- err
 	}()
@@ -161,6 +168,17 @@ func (s *Service) SendChunk(ctx context.Context, by store.Caller, id string, off
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// offered reports whether err is about storing a chunk, not about a chunk that
+// wasn't even tried.
+func offered(err error) bool {
+	for _, not := range []error{store.ErrNotFound, store.ErrUploadOver, ErrUploadOffset, ErrUploadChunk} {
+		if errors.Is(err, not) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Service) storeChunk(ctx context.Context, by store.Caller, id string, offset int64, chunk []byte, note bool) error {
@@ -185,6 +203,9 @@ func (s *Service) storeChunk(ctx context.Context, by store.Caller, id string, of
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
+	if err := s.store.KeepUpload(ctx, id, time.Now().Add(limit+time.Minute)); err != nil {
+		return err
+	}
 	state, sum, err := s.openState(u.State)
 	if err != nil {
 		return err
@@ -198,10 +219,10 @@ func (s *Service) storeChunk(ctx context.Context, by store.Caller, id string, of
 		return err
 	}
 	next, remoteID, err := s.chunkUploader(p, id).SendChunk(ctx, creds, state, offset, u.SizeBytes, chunk)
+	if err != nil && last {
+		provider.LogPossibleOrphan(p.Name(), u.Name, err)
+	}
 	if errors.Is(err, provider.ErrUploadGone) {
-		if last {
-			provider.LogPossibleOrphan(p.Name(), u.Name, err)
-		}
 		s.failUpload(ctx, u, err)
 		return err
 	}
@@ -232,7 +253,7 @@ func (s *Service) storeChunk(ctx context.Context, by store.Caller, id string, of
 		return fmt.Errorf("%s returned no id for the uploaded file", p.Name())
 	}
 	c := store.FileContent{AccountID: u.AccountID, RemoteID: remoteID, SizeBytes: u.SizeBytes, MimeType: u.MimeType,
-		SHA256: hex.EncodeToString(sum.Sum(nil))}
+		SHA256: hex.EncodeToString(sum.Sum(nil)), UploadID: id}
 	if err := s.recordUpload(ctx, by, u, c, note); err != nil {
 		// As in upload: don't leak the object.
 		undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), deleteTimeout)
@@ -248,30 +269,19 @@ func (s *Service) storeChunk(ctx context.Context, by store.Caller, id string, of
 	return nil
 }
 
-// recordUpload adds the file of a finished upload, shares it as planned, and
-// completes the session. After an error, the object isn't used.
+// recordUpload adds the file of a finished upload, which completes the session,
+// and shares it as planned. After an error, the object isn't used.
 func (s *Service) recordUpload(ctx context.Context, by store.Caller, u *store.UploadSession, c store.FileContent, note bool) error {
-	if now, err := s.store.UploadByID(ctx, by.UserID, u.ID, time.Now()); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return store.ErrUploadOver // cancelled during the last chunk
-		}
-		return err
-	} else if now.Status != store.UploadActive {
-		return store.ErrUploadOver
-	}
-	// Recorded already if UniDisk stopped right after that, before it could
-	// complete the session, and the client then sent the last chunk again.
-	f, err := s.store.FileByRemote(ctx, c.AccountID, c.RemoteID)
-	replaced := u.ReplaceID != nil || err == nil && f.CreatedAt.Before(u.CreatedAt)
-	if errors.Is(err, store.ErrNotFound) {
-		switch {
-		case u.ReplaceID != nil:
-			f, err = s.store.ReplaceContent(ctx, by, *u.ReplaceID, c, time.Now(), s.isDeleting)
-		case u.OnConflict == "version" || u.OnConflict == "rename":
-			f, replaced, err = s.recordOver(ctx, by, u.ParentID, u.Name, u.OnConflict == "version", c)
-		default:
-			f, err = s.createUploaded(ctx, by.UserID, u.ParentID, u.Name, c)
-		}
+	var f *store.File
+	var err error
+	replaced := u.ReplaceID != nil
+	switch {
+	case replaced:
+		f, err = s.store.ReplaceContent(ctx, by, *u.ReplaceID, c, time.Now(), s.isDeleting)
+	case u.OnConflict == "version" || u.OnConflict == "rename":
+		f, replaced, err = s.recordOver(ctx, by, u.ParentID, u.Name, u.OnConflict == "version", c)
+	default:
+		f, err = s.createUploaded(ctx, by.UserID, u.ParentID, u.Name, c)
 	}
 	if err != nil {
 		return err
@@ -285,10 +295,6 @@ func (s *Service) recordUpload(ctx context.Context, by store.Caller, u *store.Up
 		if err := s.store.RecordUse(ctx, by.UserID, f.ID, store.UsedUploaded); err != nil {
 			log.Printf("recent files: %v", err)
 		}
-	}
-	// The file is there, so the upload worked, whatever happens to its session.
-	if err := s.store.CompleteUpload(ctx, u.ID, f.ID, replaced, time.Now()); err != nil {
-		log.Printf("upload %s: complete: %v", u.ID, err)
 	}
 	return nil
 }
@@ -413,7 +419,7 @@ func (s *Service) cleanUploads(ctx context.Context, now time.Time) {
 		if _, busy := s.uploading.Load(u.ID); busy {
 			continue
 		}
-		if err := s.store.CancelUpload(ctx, u.ID, now); err != nil {
+		if err := s.store.ExpireUpload(ctx, u.ID, now); err != nil && !errors.Is(err, store.ErrUploadOver) {
 			log.Printf("upload %s: %v", u.ID, err)
 		}
 	}

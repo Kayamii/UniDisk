@@ -18,7 +18,7 @@ export function UploadCard() {
           <span className="shrink-0 tabular-nums text-muted-foreground">
             {starting
               ? u.total > 0 ? "Starting…" : "Uploading…"
-              : u.retrying ? "Connection lost, trying again…"
+              : u.retrying ? u.retrying === "connection" ? "Connection lost, trying again…" : "Storage problem, trying again…"
               : `${Math.round(pct)}% · ${formatBytes(u.bps)}/s`}
           </span>
         </div>
