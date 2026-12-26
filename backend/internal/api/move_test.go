@@ -92,7 +92,9 @@ func TestMoveDuringDeletion(t *testing.T) {
 		return nil
 	}
 	done := make(chan int)
-	go func() { done <- e.as("owner", http.MethodDelete, "/api/files/"+itoa(doomed), nil, nil).Code }()
+	go func() {
+		done <- e.as("owner", http.MethodDelete, "/api/files/"+itoa(doomed)+"?permanent=true", nil, nil).Code
+	}()
 	<-started
 	in, _ := e.move("owner", `{"ids":[`+itoa(e.item["private"])+`],"parent_id":`+itoa(sub)+`}`)
 	out, _ := e.move("owner", `{"ids":[`+itoa(sub)+`],"parent_id":null}`)

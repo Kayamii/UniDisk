@@ -91,7 +91,7 @@ export function seedAccounts(): Account[] {
 }
 
 export function seedSettings(): Settings {
-  return { fill_threshold_pct: 80, default_upload_visibility: "private" };
+  return { fill_threshold_pct: 80, default_upload_visibility: "private", trash_retention_days: 30 };
 }
 
 export function seedApiKeys(): APIKey[] {
@@ -198,6 +198,35 @@ function seedManagedFiles(): SeedFile[] {
     f(90, 5, "unidisk-linux-amd64.tar.gz", false, 24 * MB, "application/gzip", 2, 4, undefined, 3),
     f(91, 5, "checksums.txt", false, 412, "text/plain", 1, 4,
       "9f2c1e  unidisk-linux-amd64.tar.gz\n", 3),
+  ];
+}
+
+/** Something deleted: the item, then everything in it. */
+export interface DemoTrash {
+  owner_id: number;
+  /** The folder it was in. */
+  parent_id: number | null;
+  deleted_by: number;
+  deleted_at: string;
+  expires_at: string;
+  files: SeedFile[];
+}
+
+/** What the demo admin deleted lately, and a file devbot has in the bin. */
+export function seedTrash(): DemoTrash[] {
+  const f = (id: number, parent_id: number | null, name: string, is_dir: boolean, size_bytes: number, mime_type: string, account_id?: number): SeedFile =>
+    ({ id, parent_id, name, is_dir, size_bytes, mime_type, account_id, created_at: daysAgo(80), updated_at: daysAgo(60) });
+  const t = (age: number, parent_id: number | null, files: SeedFile[], owner_id = 1): DemoTrash =>
+    ({ owner_id, parent_id, deleted_by: 1, deleted_at: daysAgo(age), expires_at: daysAgo(age - 30), files });
+  return [
+    t(2, 1, [f(100, null, "budget-draft.xlsx", false, 88_064, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", 3)]),
+    t(9, null, [
+      f(101, null, "Old website", true, 0, ""),
+      f(102, 101, "index.html", false, 9_216, "text/html", 1),
+      f(103, 101, "hero.jpg", false, 2.6 * MB, "image/jpeg", 2),
+      f(104, 101, "assets.zip", false, 41 * MB, "application/zip", 5),
+    ]),
+    t(26, 5, [{ ...f(105, null, "unidisk-windows-old.zip", false, 23 * MB, "application/zip", 2), owner_id: 3 }], 3),
   ];
 }
 

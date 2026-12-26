@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import { ChevronRight, Share2, Users, type LucideIcon } from "lucide-react";
+import { ChevronRight, Share2, Trash2, Users, type LucideIcon } from "lucide-react";
 import { api, type MyUsage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useUploads } from "@/lib/uploads";
@@ -80,10 +80,21 @@ export function MyStoragePage() {
           <section className="space-y-3">
             <h2 className="text-sm font-medium text-muted-foreground">Sharing</h2>
             <div className="divide-y rounded-lg border">
-              <SharingLink Icon={Users} text={usage.shared_with_me === 0 ? "Nothing is shared with you" : `${count(usage.shared_with_me, "item", "items")} shared with you`} />
-              {(can("files.upload") || usage.shared_by_me > 0) && <SharingLink Icon={Share2} byMe text={usage.shared_by_me === 0 ? "You’re not sharing anything" : `You share ${count(usage.shared_by_me, "item", "items")}`} />}
+              <RowLink to="/shared" Icon={Users} text={usage.shared_with_me === 0 ? "Nothing is shared with you" : `${count(usage.shared_with_me, "item", "items")} shared with you`} />
+              {(can("files.upload") || usage.shared_by_me > 0) && <RowLink to="/shared" state="by-me" Icon={Share2} text={usage.shared_by_me === 0 ? "You’re not sharing anything" : `You share ${count(usage.shared_by_me, "item", "items")}`} />}
             </div>
           </section>
+
+          {usage.trash.files > 0 && (
+            <section className="space-y-3">
+              <h2 className="text-sm font-medium text-muted-foreground">Deleted</h2>
+              <div className="rounded-lg border">
+                {can("files.delete")
+                  ? <RowLink to="/trash" Icon={Trash2} text={`${count(usage.trash.files, "file", "files")} (${formatBytes(usage.trash.bytes)}) in the recycle bin`} />
+                  : <p className="px-4 py-3 text-sm">{count(usage.trash.files, "file", "files")} ({formatBytes(usage.trash.bytes)}) in the recycle bin</p>}
+              </div>
+            </section>
+          )}
         </>
       )}
 
@@ -103,11 +114,11 @@ function Room({ usage }: { usage: MyUsage }) {
   );
 }
 
-function SharingLink({ Icon, text, byMe }: { Icon: LucideIcon; text: string; byMe?: boolean }) {
+function RowLink({ Icon, text, to, state }: { Icon: LucideIcon; text: string; to: string; state?: string }) {
   return (
     <Link
-      to="/shared"
-      state={byMe ? "by-me" : undefined}
+      to={to}
+      state={state}
       className="flex min-h-11 items-center gap-3 px-4 py-2 text-sm transition-colors duration-150 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
     >
       <Icon className="h-4 w-4 text-muted-foreground" />

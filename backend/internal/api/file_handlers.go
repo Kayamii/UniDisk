@@ -353,6 +353,10 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, store.ErrNameTaken.Error())
 			return
 		}
+		if errors.Is(err, store.ErrFolderNotFound) { // deleted during the upload
+			writeError(w, http.StatusConflict, "the folder was deleted during the upload")
+			return
+		}
 		// Provider errors can include upstream response bodies and request
 		// details; keep them in the server log rather than the response.
 		log.Printf("upload %q failed: %v", name, err)
@@ -440,24 +444,78 @@ func (s *Server) handleRenameFile(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleDeleteFile moves an item to the recycle bin, or deletes it for good if
+// the bin is off. With ?permanent=true it's deleted for good either way; with
+// ?permanent=false never, so that nobody who counts on the bin loses a file.
 func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
 		return
 	}
+	var permanent, only bool
+	if raw := r.URL.Query().Get("permanent"); raw != "" {
+		var err error
+		if permanent, err = strconv.ParseBool(raw); err != nil {
+			writeError(w, http.StatusBadRequest, "permanent must be true or false")
+			return
+		}
+		only = !permanent
+	}
 	if !s.checkMutable(w, r, id) {
 		return
 	}
-	err := s.pool.Delete(r.Context(), id)
+	if permanent {
+		if ok, err := s.canDeleteForGood(r, id); err != nil {
+			writeError(w, http.StatusInternalServerError, "could not check access")
+			return
+		} else if !ok {
+			writeError(w, http.StatusForbidden, "only the owner can delete this for good; you can move it to the recycle bin")
+			return
+		}
+	} else {
+		err := s.pool.Trash(r.Context(), id, userID(r))
+		if errors.Is(err, store.ErrTrashOff) {
+			if only {
+				writeError(w, http.StatusConflict, "the recycle bin was turned off: deleting this would be permanent")
+				return
+			}
+			permanent = true
+		} else if err != nil {
+			s.deleteFailed(w, id, err)
+			return
+		}
+	}
+	if permanent {
+		if err := s.pool.Delete(r.Context(), id); err != nil {
+			s.deleteFailed(w, id, err)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// canDeleteForGood reports whether the caller may skip the recycle bin: with
+// an edit share, only while there's no bin to skip.
+func (s *Server) canDeleteForGood(r *http.Request, id int64) (bool, error) {
+	level, err := s.store.Access(r.Context(), s.caller(r), id)
+	if err != nil || level == store.AccessFull {
+		return err == nil, err
+	}
+	set, err := s.store.GetSettings(r.Context())
+	return err == nil && set.TrashRetentionDays == 0, err
+}
+
+// deleteFailed answers a delete that failed.
+func (s *Server) deleteFailed(w http.ResponseWriter, id int64, err error) {
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "file not found")
 		return
 	}
-	if errors.Is(err, pool.ErrReadOnly) {
+	if errors.Is(err, pool.ErrReadOnly) || errors.Is(err, store.ErrReadOnlyItem) {
 		writeError(w, http.StatusForbidden, readOnlyMessage)
 		return
 	}
-	if errors.Is(err, pool.ErrDeleting) {
+	if errors.Is(err, pool.ErrDeleting) || errors.Is(err, store.ErrBeingDeleted) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -470,10 +528,6 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, what+"; try again, or ask an admin to check the storage accounts")
 		return
 	}
-	if err != nil {
-		log.Printf("delete of file %d failed: %v", id, err)
-		writeError(w, http.StatusInternalServerError, "could not delete file")
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	log.Printf("delete of file %d failed: %v", id, err)
+	writeError(w, http.StatusInternalServerError, "could not delete file")
 }

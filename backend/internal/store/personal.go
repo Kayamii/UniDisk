@@ -64,7 +64,7 @@ func (s *Store) RecordUse(ctx context.Context, userID, fileID int64, used string
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO recent_files (user_id, file_id, used, used_at)
-		 SELECT ?, id, ?, ? FROM files WHERE id = ?
+		 SELECT ?, id, ?, ? FROM files WHERE id = ? AND trash_id IS NULL
 		 ON CONFLICT (user_id, file_id) DO UPDATE SET used = excluded.used, used_at = excluded.used_at`,
 		userID, used, time.Now().UnixMicro(), fileID); err != nil {
 		return err
@@ -174,7 +174,7 @@ func (s *Store) AddFavorite(ctx context.Context, c Caller, fileID int64) error {
 func (s *Store) addFavorite(ctx context.Context, userID, fileID int64) error {
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO favorites (user_id, file_id)
-		 SELECT ?, id FROM files WHERE id = ?
+		 SELECT ?, id FROM files WHERE id = ? AND trash_id IS NULL
 		    AND (SELECT COUNT(*) FROM favorites WHERE user_id = ?) < ?
 		 ON CONFLICT DO NOTHING`, userID, fileID, userID, MaxFavorites)
 	if err := affected(res, err); !errors.Is(err, ErrNotFound) {
@@ -183,7 +183,7 @@ func (s *Store) addFavorite(ctx context.Context, userID, fileID int64) error {
 	// Nothing was added: it already is one, it's gone, or there are too many.
 	var is, exists bool
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM favorites WHERE user_id = ? AND file_id = ?), EXISTS (SELECT 1 FROM files WHERE id = ?)`,
+		`SELECT EXISTS (SELECT 1 FROM favorites WHERE user_id = ? AND file_id = ?), EXISTS (SELECT 1 FROM files WHERE id = ? AND trash_id IS NULL)`,
 		userID, fileID, fileID).Scan(&is, &exists); err != nil {
 		return err
 	}

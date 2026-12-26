@@ -33,13 +33,15 @@ type Usage struct {
 	// SharedByMe and SharedWithMe count the rows of those two lists.
 	SharedByMe   int64 `json:"shared_by_me"`
 	SharedWithMe int64 `json:"shared_with_me"`
+	// Trash is what the user has in the recycle bin; the rest leaves it out.
+	Trash Totals `json:"trash"`
 }
 
 // ownTreeCTE lists everything in a user's own trees as mine(id). Every item
 // has one parent, so a walk down from the top visits each once. Its
 // parameter is the user id.
 const ownTreeCTE = `WITH RECURSIVE mine(id) AS (
-	SELECT id FROM files WHERE parent_id IS NULL AND origin = 'managed' AND user_id = ?
+	SELECT id FROM files WHERE parent_id IS NULL AND trash_id IS NULL AND origin = 'managed' AND user_id = ?
 	UNION ALL
 	SELECT f.id FROM files f JOIN mine ON f.parent_id = mine.id
 )`
@@ -54,6 +56,11 @@ func (s *Store) UserUsage(ctx context.Context, c Caller) (*Usage, error) {
 		return nil, err
 	}
 	if err := s.largest(ctx, c.UserID, u); err != nil {
+		return nil, err
+	}
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*), COALESCE(SUM(f.size_bytes), 0) FROM trash t JOIN files f ON f.trash_id = t.file_id
+		  WHERE t.owner_id = ? AND f.is_dir = 0`, c.UserID).Scan(&u.Trash.Files, &u.Trash.Bytes); err != nil {
 		return nil, err
 	}
 	err := s.db.QueryRowContext(ctx, ownTreeCTE+`
@@ -165,7 +172,7 @@ type UserTotal struct {
 // single connection, so other requests wait for this.
 func (s *Store) UsageByUser(ctx context.Context) ([]UserTotal, error) {
 	rows, err := s.db.QueryContext(ctx, `WITH RECURSIVE dirs(id, owner) AS (
-			SELECT id, user_id FROM files WHERE parent_id IS NULL AND origin = 'managed' AND is_dir = 1
+			SELECT id, user_id FROM files WHERE parent_id IS NULL AND trash_id IS NULL AND origin = 'managed' AND is_dir = 1
 			UNION ALL
 			SELECT f.id, dirs.owner FROM files f JOIN dirs ON f.parent_id = dirs.id WHERE f.is_dir = 1
 		), parts(owner, files, bytes) AS (
@@ -173,7 +180,7 @@ func (s *Store) UsageByUser(ctx context.Context) ([]UserTotal, error) {
 			  FROM dirs CROSS JOIN files f ON f.parent_id = dirs.id WHERE f.is_dir = 0 GROUP BY dirs.owner
 			UNION ALL
 			SELECT user_id, COUNT(*), SUM(size_bytes) FROM files
-			 WHERE parent_id IS NULL AND origin = 'managed' AND is_dir = 0 GROUP BY user_id
+			 WHERE parent_id IS NULL AND trash_id IS NULL AND origin = 'managed' AND is_dir = 0 GROUP BY user_id
 		), used(owner, files, bytes) AS (
 			SELECT owner, SUM(files), SUM(bytes) FROM parts GROUP BY owner
 		)

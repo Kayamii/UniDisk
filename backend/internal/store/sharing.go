@@ -170,7 +170,7 @@ func (s *Store) ChangeShares(ctx context.Context, fileIDs []int64, add, remove [
 	}
 	for _, id := range fileIDs {
 		var origin string
-		if err := tx.QueryRowContext(ctx, `SELECT origin FROM files WHERE id = ?`, id).Scan(&origin); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT origin FROM files WHERE id = ? AND trash_id IS NULL`, id).Scan(&origin); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrNotFound
 			}
@@ -261,7 +261,7 @@ type SharedItem struct {
 const matchingEntriesCTE = `WITH RECURSIVE
 	cand(id) AS (SELECT DISTINCT a.file_id FROM file_access a WHERE ` + matchesCaller + `),
 	up(cand, id, parent_id, user_id, origin, depth) AS (
-		SELECT f.id, f.id, f.parent_id, f.user_id, f.origin, 0 FROM files f JOIN cand ON f.id = cand.id
+		SELECT f.id, f.id, f.parent_id, f.user_id, f.origin, 0 FROM files f JOIN cand ON f.id = cand.id WHERE f.trash_id IS NULL
 		UNION ALL
 		SELECT up.cand, f.id, f.parent_id, f.user_id, f.origin, up.depth + 1
 		  FROM files f JOIN up ON f.id = up.parent_id WHERE up.depth < 256
@@ -377,7 +377,7 @@ func (s *Store) newestSharers(ctx context.Context, c Caller, ids []int64) (map[i
 func (s *Store) SharedByMe(ctx context.Context, c Caller, limit, offset int) ([]*SharedItem, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`WITH RECURSIVE mine(id, depth) AS (
-			SELECT id, 0 FROM files WHERE parent_id IS NULL AND origin = 'managed' AND user_id = ?
+			SELECT id, 0 FROM files WHERE parent_id IS NULL AND trash_id IS NULL AND origin = 'managed' AND user_id = ?
 			UNION ALL
 			SELECT f.id, mine.depth + 1 FROM files f JOIN mine ON f.parent_id = mine.id WHERE mine.depth < 256
 		)
@@ -427,7 +427,7 @@ func (s *Store) SharedByMe(ctx context.Context, c Caller, limit, offset int) ([]
 
 func (s *Store) filesByID(ctx context.Context, ids []int64) (map[int64]*File, error) {
 	marks, args := inList(ids)
-	rows, err := s.db.QueryContext(ctx, `SELECT `+fileCols+` FROM files WHERE id IN (`+marks+`)`, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+fileCols+` FROM files WHERE trash_id IS NULL AND id IN (`+marks+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -568,12 +568,13 @@ func migrateUploadVisibility(ctx context.Context, tx *sql.Tx) error {
 
 // UpdateSettingsFields changes only the given fields, in one statement, so
 // two admins saving different fields don't overwrite each other.
-func (s *Store) UpdateSettingsFields(ctx context.Context, fillThreshold *int, defaultVisibility *string) error {
+func (s *Store) UpdateSettingsFields(ctx context.Context, fillThreshold *int, defaultVisibility *string, trashDays *int) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE settings SET
 		   fill_threshold_pct = COALESCE(?, fill_threshold_pct),
-		   default_upload_visibility = COALESCE(?, default_upload_visibility)
-		 WHERE id = 1`, fillThreshold, defaultVisibility)
+		   default_upload_visibility = COALESCE(?, default_upload_visibility),
+		   trash_retention_days = COALESCE(?, trash_retention_days)
+		 WHERE id = 1`, fillThreshold, defaultVisibility, trashDays)
 	return err
 }
 

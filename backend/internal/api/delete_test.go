@@ -59,7 +59,7 @@ func TestDeletingAFolderDeletesItsFilesAtTheProvider(t *testing.T) {
 	for _, id := range append(e.stored(top, "a", 5), e.stored(sub, "b", 230)...) { // several batches
 		want[id] = true
 	}
-	if rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top), nil, nil); rec.Code != http.StatusNoContent {
+	if rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top)+"?permanent=true", nil, nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
 	}
 	got := e.prov.Deletes()
@@ -105,7 +105,7 @@ func TestFilesTheProviderKeepsStayInUniDisk(t *testing.T) {
 		}
 		return nil
 	}
-	rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top), nil, nil)
+	rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top)+"?permanent=true", nil, nil)
 	if body := rec.Body.String(); rec.Code != http.StatusBadGateway || !strings.Contains(body, "1 of 7 files") || strings.Contains(body, "secret") {
 		t.Fatalf("partly failed delete: %d %s", rec.Code, body)
 	}
@@ -115,7 +115,7 @@ func TestFilesTheProviderKeepsStayInUniDisk(t *testing.T) {
 
 	// A single file is kept the same way.
 	for _, f := range decode[[]fileJSON](t, e.as("owner", http.MethodGet, "/api/files?parent="+itoa(sub), nil, nil)) {
-		if rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(f.ID), nil, nil); rec.Code != http.StatusBadGateway {
+		if rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(f.ID)+"?permanent=true", nil, nil); rec.Code != http.StatusBadGateway {
 			t.Errorf("failed file delete: %d %s", rec.Code, rec.Body)
 		}
 	}
@@ -124,7 +124,7 @@ func TestFilesTheProviderKeepsStayInUniDisk(t *testing.T) {
 	}
 
 	e.prov.DeleteHook = nil
-	if rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top), nil, nil); rec.Code != http.StatusNoContent {
+	if rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top)+"?permanent=true", nil, nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("second try: %d %s", rec.Code, rec.Body)
 	}
 	if d := e.prov.Deletes(); len(d) != 7 {
@@ -138,7 +138,7 @@ func TestDeleteRetriesAndGivesUpOnAFailingAccount(t *testing.T) {
 	e.stored(top, "a", 60)
 	var calls atomic.Int64
 	e.prov.DeleteHook = func(string) error { calls.Add(1); return errors.New("down") }
-	rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top), nil, nil)
+	rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top)+"?permanent=true", nil, nil)
 	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "60 of 60 files") {
 		t.Fatalf("delete with the provider down: %d %s", rec.Code, rec.Body)
 	}
@@ -155,7 +155,7 @@ func TestDeleteRetriesAndGivesUpOnAFailingAccount(t *testing.T) {
 		}
 		return nil
 	}
-	if rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top), nil, nil); rec.Code != http.StatusNoContent {
+	if rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top)+"?permanent=true", nil, nil); rec.Code != http.StatusNoContent {
 		t.Errorf("delete with one hiccup: %d %s", rec.Code, rec.Body)
 	}
 }
@@ -168,7 +168,7 @@ func TestDeleteAFolderAfterItsAccountWasDisconnected(t *testing.T) {
 	if rec := e.as("admin", http.MethodDelete, "/api/accounts/"+itoa(accounts[0].ID), nil, nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("disconnect: %d %s", rec.Code, rec.Body)
 	}
-	if rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top), nil, nil); rec.Code != http.StatusNoContent {
+	if rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top)+"?permanent=true", nil, nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
 	}
 	if d := e.prov.Deletes(); len(d) != 0 {
@@ -184,7 +184,7 @@ func TestDeleteFinishesWhenTheClientLeaves(t *testing.T) {
 	ctx, leave := context.WithCancel(context.Background())
 	defer leave()
 	e.prov.DeleteHook = func(string) error { leave(); return nil }
-	req := httptest.NewRequest(http.MethodDelete, "/api/files/"+itoa(top), nil).WithContext(ctx)
+	req := httptest.NewRequest(http.MethodDelete, "/api/files/"+itoa(top)+"?permanent=true", nil).WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer "+e.tok["owner"])
 	e.handler.ServeHTTP(httptest.NewRecorder(), req)
 	if n := len(e.prov.Deletes()); n != 150 {
@@ -206,11 +206,11 @@ func TestDeleteWhileOthersActOnTheFolder(t *testing.T) {
 	e.prov.DeleteHook = func(string) error {
 		once.Do(func() {
 			e.upload("owner", &top, "late.txt")
-			second = e.as("owner", http.MethodDelete, "/api/files/"+itoa(top), nil, nil).Code
+			second = e.as("owner", http.MethodDelete, "/api/files/"+itoa(top)+"?permanent=true", nil, nil).Code
 		})
 		return nil
 	}
-	if rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top), nil, nil); rec.Code != http.StatusNoContent {
+	if rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top)+"?permanent=true", nil, nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
 	}
 	if second != http.StatusConflict {
@@ -229,7 +229,9 @@ func TestDeleteIsPatientWithRateLimitsAndNotWithRefusals(t *testing.T) {
 	top := e.folder("owner", nil, "Top")
 	e.stored(top, "a", 1)
 	var calls atomic.Int64
-	del := func() int { return e.as("owner", http.MethodDelete, "/api/files/"+itoa(top), nil, nil).Code }
+	del := func() int {
+		return e.as("owner", http.MethodDelete, "/api/files/"+itoa(top)+"?permanent=true", nil, nil).Code
+	}
 
 	e.prov.DeleteHook = func(string) error { calls.Add(1); return &provider.StatusError{Code: http.StatusForbidden} }
 	if code := del(); code != http.StatusBadGateway || calls.Load() != 1 {
@@ -277,7 +279,7 @@ func TestDeleteGivesUpPerAccountOnlyWhenItKeepsFailing(t *testing.T) {
 		}
 		return nil
 	}
-	rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top), nil, nil)
+	rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top)+"?permanent=true", nil, nil)
 	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "21 of 101 files") {
 		t.Errorf("delete: %d %s, want 21 of 101 kept", rec.Code, rec.Body)
 	}
@@ -295,7 +297,7 @@ func TestDeletingRefreshesHowFullTheAccountIs(t *testing.T) {
 	if err := e.store.UpdateAccountUsage(ctx, accounts[0].ID, 1000, 1000); err != nil { // full
 		t.Fatal(err)
 	}
-	if rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top), nil, nil); rec.Code != http.StatusNoContent {
+	if rec := e.as("owner", http.MethodDelete, "/api/files/"+itoa(top)+"?permanent=true", nil, nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
 	}
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {

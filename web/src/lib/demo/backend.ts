@@ -17,6 +17,7 @@ import { advanceScans, isDiscoveredNode, latestScans, nextSync, startScan, stopS
 import { favorites, recent, recordUse, setFavorite } from "./personal";
 import { listing, search as searchFiles } from "./search";
 import { DEMO_PASSWORD } from "./credentials";
+import { deleteForGood, emptyTrash, purge, restore, trash, trashFile } from "./trash";
 import { ALL_PRIVILEGES, DEMO_ADMIN, GB } from "./seed";
 import { db, getBlob, nextId, persist, putBlob } from "./store";
 
@@ -96,22 +97,6 @@ function pickAccount(): Account | undefined {
 /** Same as the server: free space of accounts with a quota, per account. */
 function availableBytes(accounts: Account[]): number {
   return accounts.reduce((s, a) => s + (a.quota_bytes > 0 ? Math.max(0, a.quota_bytes - a.used_bytes) : 0), 0);
-}
-
-/** collectDescendants returns a node's id plus every id beneath it. */
-function collectDescendants(id: number): number[] {
-  const out = [id];
-  const queue = [id];
-  while (queue.length) {
-    const parent = queue.shift()!;
-    for (const f of db().files) {
-      if (f.parent_id === parent) {
-        out.push(f.id);
-        queue.push(f.id);
-      }
-    }
-  }
-  return out;
 }
 
 /** The window of a list that ?limit=&offset= asks for. */
@@ -230,6 +215,7 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     if (id === DEMO_ADMIN.id) throw new ApiError(400, "cannot delete the last admin");
     // Their files go to whoever deletes them; what was shared with them goes.
     for (const f of state.files) if (f.owner_id === id) f.owner_id = currentUser().id;
+    for (const t of state.trash) if (t.owner_id === id) t.owner_id = currentUser().id;
     state.shares = state.shares.filter((s) => !(s.kind === "user" && s.id === id));
     state.users = state.users.filter((u) => u.id !== id);
     persist();
@@ -458,23 +444,31 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   }
   if (method === "DELETE" && fileId) {
     const id = Number(fileId[1]);
-    requirePrivilege(currentUser(), "files.delete");
-    requireModifiable(currentUser(), id);
-    const doomed = new Set(collectDescendants(id));
-    // Give the freed space back to the accounts that held the bytes.
-    for (const f of state.files) {
-      if (doomed.has(f.id) && !f.is_dir && f.account_id) {
-        const account = state.accounts.find((a) => a.id === f.account_id);
-        if (account) account.used_bytes = Math.max(0, account.used_bytes - f.size_bytes);
-      }
+    const me = currentUser();
+    requirePrivilege(me, "files.delete");
+    const file = requireModifiable(me, id);
+    // The bin off, or skipped.
+    if (state.settings.trash_retention_days === 0 && params.get("permanent") === "false") {
+      throw new ApiError(409, "the recycle bin was turned off: deleting this would be permanent");
     }
-    state.files = state.files.filter((f) => !doomed.has(f.id));
-    state.presigned = state.presigned.filter((p) => !doomed.has(p.file_id));
-    state.shares = state.shares.filter((s) => !doomed.has(s.file_id));
-    state.recent = state.recent.filter((r) => !doomed.has(r.file_id));
-    state.favorites = state.favorites.filter((f) => !doomed.has(f.file_id));
-    persist();
+    const permanent = params.get("permanent") === "true";
+    if (permanent && state.settings.trash_retention_days > 0 && !ownsFile(me, id)) {
+      throw new ApiError(403, "only the owner can delete this for good; you can move it to the recycle bin");
+    }
+    trashFile(me, file);
+    if (permanent || state.settings.trash_retention_days === 0) deleteForGood(state.trash.filter((t) => t.files[0].id === id));
     return send(undefined);
+  }
+
+  // --- Recycle bin --------------------------------------------------------
+  const trashId = path.match(/^\/api\/trash\/(\d+)(\/restore)?$/);
+  if (path === "/api/trash" || trashId) {
+    const me = currentUser();
+    requirePrivilege(me, "files.delete");
+    if (method === "GET" && !trashId) return send(page(trash(me, params.get("owner")), params));
+    if (method === "DELETE" && !trashId) return send(emptyTrash(me, params.get("owner")));
+    if (method === "POST" && trashId?.[2]) return send(restore(me, Number(trashId[1])));
+    if (method === "DELETE" && trashId && !trashId[2]) return send(purge(me, Number(trashId[1])));
   }
 
   // --- Stats & settings ---------------------------------------------------
@@ -512,6 +506,8 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
   if (method === "PUT" && path === "/api/settings") {
     // Only the fields sent change; the threshold is clamped, as on the server.
     const change = b as unknown as Partial<Settings>;
+    const days = change.trash_retention_days ?? 0;
+    if (!Number.isInteger(days) || days < 0 || days > 3650) throw new ApiError(400, "trash_retention_days must be 0 (off) to 3650");
     state.settings = { ...state.settings, ...change };
     state.settings.fill_threshold_pct = Math.min(100, Math.max(1, state.settings.fill_threshold_pct));
     persist();

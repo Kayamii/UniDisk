@@ -15,7 +15,8 @@ import (
 
 // modifiedExpr is a file's modified time as the UI shows it, in Unix seconds:
 // the provider's for indexed files, otherwise when it last changed in UniDisk.
-// It's part of idx_files_search, so changing it takes a migration.
+// It's part of idx_files_search (see migrateTrash for what that is now), so
+// changing it takes a migration.
 const modifiedExpr = `COALESCE(unixepoch(COALESCE(provider_modified_at, updated_at)), 0)`
 
 func migrateSearchIndex(ctx context.Context, tx *sql.Tx) error {
@@ -155,7 +156,7 @@ func (s *Store) Search(ctx context.Context, c Caller, q SearchQuery) ([]*File, *
 
 // searchMatches returns the first matches after q.From, whoever they belong to.
 func (s *Store) searchMatches(ctx context.Context, c Caller, q SearchQuery, limit int) ([]SearchCursor, error) {
-	where := []string{"1"}
+	where := []string{"trash_id IS NULL"}
 	var args []any
 	and := func(cond string, a ...any) {
 		where = append(where, cond)

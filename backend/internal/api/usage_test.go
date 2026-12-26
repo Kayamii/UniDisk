@@ -154,7 +154,7 @@ func TestUsageIsCountedFromFilesForProvidersWithoutUsage(t *testing.T) {
 	check("after the deleted object's row is swept", 100+70+40)
 
 	// Deleting a file in UniDisk is reflected straight away.
-	if rec := base.do(http.MethodDelete, "/api/files/"+itoa(a.ID), nil, nil); rec.Code != http.StatusNoContent {
+	if rec := base.do(http.MethodDelete, "/api/files/"+itoa(a.ID)+"?permanent=true", nil, nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
 	}
 	check("after a delete", 70+40)

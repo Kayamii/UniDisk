@@ -19,18 +19,18 @@ export interface DemoShare {
 const RANK: Record<Access, number> = { view: 1, edit: 2, full: 3 };
 const LEVELS: (Access | null)[] = [null, "view", "edit", "full"];
 
-function byId(id: number | null | undefined): SeedFile | undefined {
+export function fileById(id: number | null | undefined): SeedFile | undefined {
   return id == null ? undefined : db().files.find((f) => f.id === id);
 }
 
 /** The file, then each folder above it. */
 function chain(file: SeedFile): SeedFile[] {
   const out: SeedFile[] = [];
-  for (let f: SeedFile | undefined = file; f; f = byId(f.parent_id)) out.push(f);
+  for (let f: SeedFile | undefined = file; f; f = fileById(f.parent_id)) out.push(f);
   return out;
 }
 
-function ownerId(file: SeedFile): number | null {
+export function ownerId(file: SeedFile): number | null {
   const top = chain(file).at(-1)!;
   return top.origin === "discovered" ? null : (top.owner_id ?? 1);
 }
@@ -44,7 +44,7 @@ function sharesOn(fileId: number): DemoShare[] {
 }
 
 /** 0 none, 1 view, 2 edit, 3 full. withAll=false ignores files.all. */
-function rank(user: User, file: SeedFile | undefined, withAll = true): number {
+export function accessRank(user: User, file: SeedFile | undefined, withAll = true): number {
   if (!file) return 0;
   if ((withAll && user.privileges.includes("files.all")) || ownerId(file) === user.id) return 3;
   return Math.max(0, ...chain(file).flatMap((f) => sharesOn(f.id).filter((s) => applies(s, user)).map((s) => RANK[s.permission])));
@@ -57,11 +57,11 @@ function plain({ body: _body, owner_id: _owner, ...node }: SeedFile): FileNode {
 
 /** The item as a listing returns it, with what the user can do with it. */
 export function view(user: User, file: SeedFile): FileNode {
-  const level = rank(user, file);
+  const level = accessRank(user, file);
   return {
     ...plain(file),
     access: LEVELS[level] ?? undefined,
-    can_modify: file.origin !== "discovered" && (level === 3 || rank(user, byId(file.parent_id)) >= 2),
+    can_modify: file.origin !== "discovered" && (level === 3 || accessRank(user, fileById(file.parent_id)) >= 2),
     shared: level === 3 && chain(file).some((f) => sharesOn(f.id).length > 0),
     favorite: db().favorites.some((f) => f.user_id === user.id && f.file_id === file.id),
   };
@@ -76,11 +76,11 @@ export function pathTo(user: User, file: SeedFile): PathFolder[] {
 }
 
 export function canSee(user: User, file: SeedFile): boolean {
-  return rank(user, file) > 0;
+  return accessRank(user, file) > 0;
 }
 
 export function requireVisible(user: User, id: number): SeedFile {
-  const file = byId(id);
+  const file = fileById(id);
   if (!file || !canSee(user, file)) throw new ApiError(404, "file not found");
   return file;
 }
@@ -94,27 +94,27 @@ export function requireModifiable(user: User, id: number): SeedFile {
 
 export function requireWritableFolder(user: User, parentId: number | null) {
   if (parentId == null) return;
-  const parent = byId(parentId);
+  const parent = fileById(parentId);
   if (!parent || !canSee(user, parent)) throw new ApiError(400, "parent folder not found");
   if (parent.origin === "discovered") throw new ApiError(403, READ_ONLY);
-  if (rank(user, parent) < 2) throw new ApiError(403, "this folder is shared with you to view only");
+  if (accessRank(user, parent) < 2) throw new ApiError(403, "this folder is shared with you to view only");
 }
 
 /** Mirrors store.MoveFiles: all of them, or none. preview only says what changes. */
 export function moveFiles(user: User, ids: number[], parentId: number | null, preview = false): MoveEffects | undefined {
   requirePrivilege(user, "files.upload");
   if (ids.length === 0 || ids.length > 1000) throw new ApiError(400, "ids must list 1-1000 items");
-  const parent = byId(parentId);
+  const parent = fileById(parentId);
   if (parentId != null) {
     if (!parent || !canSee(user, parent)) throw new ApiError(400, "the folder to move to wasn't found");
     if (!parent.is_dir) throw new ApiError(400, "items can only be moved into a folder");
     if (parent.origin === "discovered") throw new ApiError(403, READ_ONLY);
-    if (rank(user, parent) < 2) throw new ApiError(403, "the folder to move to is shared with you to view only");
+    if (accessRank(user, parent) < 2) throw new ApiError(403, "the folder to move to is shared with you to view only");
   }
   const items = [...new Set(ids)].map((id) => requireModifiable(user, id));
   const names = new Set(db().files.filter((f) => parentId != null && f.parent_id === parentId && !items.includes(f)).map((f) => f.name));
   for (const item of items) {
-    if (rank(user, item) < 3 && (!parent || ownerId(item) !== ownerId(parent))) {
+    if (accessRank(user, item) < 3 && (!parent || ownerId(item) !== ownerId(parent))) {
       throw new ApiError(403, "only its owner can move this out of their files");
     }
     if (parent && chain(parent).includes(item)) throw new ApiError(400, "a folder can't be moved into itself");
@@ -133,7 +133,7 @@ export function moveFiles(user: User, ids: number[], parentId: number | null, pr
 /** Mirrors backend/internal/store/move_preview.go. */
 function effectsOfMove(user: User, items: SeedFile[], parent: SeedFile | undefined): MoveEffects {
   const EVERYONE = "everyone:0";
-  const hidden = items.some((f) => rank(user, f) < 3) || (parent != null && rank(user, parent) < 3);
+  const hidden = items.some((f) => accessRank(user, f) < 3) || (parent != null && accessRank(user, parent) < 3);
   const out: MoveEffects = { owner_changes: 0, audience_changes: false, changes: [] };
   const level = (n: number): Access | "none" => LEVELS[n] ?? "none";
   const keyOf = (s: DemoShare) => `${s.kind}:${s.id}`;
@@ -184,12 +184,12 @@ export function requirePrivilege(user: User, privilege: Privilege) {
 }
 
 export function ownsFile(user: User, id: number): boolean {
-  return rank(user, byId(id)) === 3;
+  return accessRank(user, fileById(id)) === 3;
 }
 
 function requireManager(user: User, id: number): SeedFile {
   const file = requireVisible(user, id);
-  if (rank(user, file) < 3) throw new ApiError(403, "only the owner can change who this is shared with");
+  if (accessRank(user, file) < 3) throw new ApiError(403, "only the owner can change who this is shared with");
   return file;
 }
 
@@ -260,7 +260,7 @@ const newestFirst = (a: SharedItem, b: SharedItem) => b.shared_at.localeCompare(
 export function sharedWithMe(user: User): SharedItem[] {
   return db().files.flatMap((f) => {
     const mine = sharesOn(f.id).filter((s) => applies(s, user));
-    if (mine.length === 0 || ownerId(f) === user.id || rank(user, byId(f.parent_id), false) > 0) return [];
+    if (mine.length === 0 || ownerId(f) === user.id || accessRank(user, fileById(f.parent_id), false) > 0) return [];
     const newest = mine.reduce((a, b) => (b.at > a.at ? b : a));
     return [{
       ...view(user, f), parent_id: null, shared_by: newest.by, shared_at: newest.at,
@@ -298,7 +298,7 @@ const ownFiles = (userId: number) =>
   db().files.filter((f) => !f.is_dir && f.origin !== "discovered" && ownerId(f) === userId);
 const bytesOf = (files: SeedFile[]) => files.reduce((n, f) => n + f.size_bytes, 0);
 
-const totals = (files: SeedFile[]) => ({ files: files.length, bytes: bytesOf(files) });
+export const totals = (files: SeedFile[]) => ({ files: files.length, bytes: bytesOf(files) });
 
 const byType = (files: SeedFile[]): TypeUsage[] =>
   TYPES.map((type) => ({ type, ...totals(files.filter((f) => fileType(f.mime_type) === type)) }))
@@ -306,7 +306,7 @@ const byType = (files: SeedFile[]): TypeUsage[] =>
 
 const largest = (files: SeedFile[]): LargeFile[] =>
   files.filter((f) => f.size_bytes > 0).sort((a, b) => b.size_bytes - a.size_bytes || a.id - b.id)
-    .slice(0, 10).map((f) => ({ ...plain(f), folder: byId(f.parent_id)?.name }));
+    .slice(0, 10).map((f) => ({ ...plain(f), folder: fileById(f.parent_id)?.name }));
 
 /** What the whole pool holds; file names only for those who see all files. */
 export function poolContent(user: User): PoolContent {
@@ -323,6 +323,7 @@ export function poolContent(user: User): PoolContent {
     },
     by_account: accounts.map((id) => ({ account_id: id, ...totals(files.filter((f) => (f.account_id ?? null) === id)) })),
     by_type: byType(files),
+    trash: totals(db().trash.flatMap((t) => t.files).filter((f) => !f.is_dir)),
     ...(user.privileges.includes("files.all") && { largest: largest(files) }),
   };
 }
@@ -334,6 +335,7 @@ export function myUsage(user: User): Omit<MyUsage, "available_bytes" | "unlimite
     bytes: bytesOf(files),
     types: byType(files),
     largest: largest(files),
+    trash: totals(db().trash.filter((t) => t.owner_id === user.id).flatMap((t) => t.files).filter((f) => !f.is_dir)),
     shared_by_me: sharedByMe(user).length,
     shared_with_me: sharedWithMe(user).length,
   };

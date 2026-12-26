@@ -19,6 +19,9 @@ const fileCols = `id, user_id, parent_id, name, is_dir, size_bytes, mime_type,
 // If a scan indexed the same provider object first (it can list the upload in
 // the moment between the provider call and this insert), that discovered
 // entry is removed in the same transaction: the object is UniDisk's.
+//
+// If the folder was deleted meanwhile, it returns ErrFolderNotFound: the file
+// would be hidden in the recycle bin with it.
 func (s *Store) CreateFile(ctx context.Context, f *File) (*File, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -28,13 +31,19 @@ func (s *Store) CreateFile(ctx context.Context, f *File) (*File, error) {
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO files
 			(user_id, parent_id, name, is_dir, size_bytes, mime_type, account_id, remote_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		f.UserID, f.ParentID, f.Name, f.IsDir, f.SizeBytes, f.MimeType, f.AccountID, f.RemoteID)
+		 SELECT ?, ?, ?, ?, ?, ?, ?, ?
+		  WHERE ? IS NULL OR EXISTS (SELECT 1 FROM files WHERE id = ? AND trash_id IS NULL)`,
+		f.UserID, f.ParentID, f.Name, f.IsDir, f.SizeBytes, f.MimeType, f.AccountID, f.RemoteID, f.ParentID, f.ParentID)
 	if err != nil {
 		if isNameTaken(err) {
 			return nil, ErrNameTaken
 		}
 		return nil, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return nil, err
+	} else if n == 0 {
+		return nil, ErrFolderNotFound
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
@@ -53,8 +62,15 @@ func (s *Store) CreateFile(ctx context.Context, f *File) (*File, error) {
 	return s.FileByID(ctx, id)
 }
 
-// FileByID fetches one node from the shared pool.
+// FileByID fetches one node from the shared pool, unless it's in the recycle
+// bin.
 func (s *Store) FileByID(ctx context.Context, id int64) (*File, error) {
+	return s.scanFile(s.db.QueryRowContext(ctx,
+		`SELECT `+fileCols+` FROM files WHERE id = ? AND trash_id IS NULL`, id))
+}
+
+// AnyFileByID is FileByID that also finds what's in the recycle bin.
+func (s *Store) AnyFileByID(ctx context.Context, id int64) (*File, error) {
 	return s.scanFile(s.db.QueryRowContext(ctx,
 		`SELECT `+fileCols+` FROM files WHERE id = ?`, id))
 }
@@ -76,7 +92,7 @@ func escapeLike(s string) string {
 // nodes (they mirror the provider); the API rejects that before calling.
 func (s *Store) RenameFile(ctx context.Context, id int64, name string) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE files SET name = ?, updated_at = ? WHERE id = ?`,
+		`UPDATE files SET name = ?, updated_at = ? WHERE id = ? AND trash_id IS NULL`,
 		name, time.Now(), id)
 	return affected(res, err)
 }

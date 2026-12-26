@@ -34,6 +34,7 @@ type Content struct {
 	} `json:"by_origin"`
 	ByAccount []AccountContent `json:"by_account"` // only accounts with files
 	ByType    []TypeUsage      `json:"by_type"`    // most bytes first, only types with files
+	Trash     Totals           `json:"trash"`      // in the recycle bin, not counted above
 }
 
 // PoolContent adds up every file. It reads all of idx_files_search once,
@@ -45,7 +46,7 @@ func (s *Store) PoolContent(ctx context.Context) (*Content, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT COALESCE(account_id, 0) * 4 + (is_dir <> 0) * 2 + (origin = 'discovered') AS k,
 		       mime_type, COUNT(*), COALESCE(SUM(size_bytes), 0)
-		  FROM files INDEXED BY idx_files_search GROUP BY k, mime_type ORDER BY k`)
+		  FROM files INDEXED BY idx_files_search WHERE trash_id IS NULL GROUP BY k, mime_type ORDER BY k`)
 	if err != nil {
 		return nil, err
 	}
@@ -82,8 +83,15 @@ func (s *Store) PoolContent(ctx context.Context) (*Content, error) {
 		c.ByAccount[len(c.ByAccount)-1].add(files, bytes)
 		types.add(mime, files, bytes)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	_ = rows.Close() // the next query needs the connection
 	c.ByType = types.list()
-	return c, rows.Err()
+	err = s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM files WHERE trash_id IS NOT NULL AND is_dir = 0`).
+		Scan(&c.Trash.Files, &c.Trash.Bytes)
+	return c, err
 }
 
 // LargestFiles returns the pool's largest files, whoever they belong to.
@@ -92,6 +100,6 @@ func (s *Store) LargestFiles(ctx context.Context) ([]LargeFile, error) {
 		SELECT `+prefixed("f", fileCols)+`, COALESCE(p.name, '')
 		  FROM files f LEFT JOIN files p ON p.id = f.parent_id
 		 WHERE f.id IN (SELECT id FROM files INDEXED BY idx_files_search
-		                 WHERE is_dir = 0 AND size_bytes > 0 ORDER BY size_bytes DESC, id LIMIT ?)
+		                 WHERE trash_id IS NULL AND is_dir = 0 AND size_bytes > 0 ORDER BY size_bytes DESC, id LIMIT ?)
 		 ORDER BY f.size_bytes DESC, f.id`, largestFiles)
 }

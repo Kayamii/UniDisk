@@ -63,22 +63,36 @@ func (e *DeleteError) Error() string {
 // stays in UniDisk, so it isn't forgotten while it still takes up space; the
 // rest is deleted and a *DeleteError returned. Discovered nodes are refused:
 // UniDisk never deletes provider content it did not create.
+//
+// It's for items that aren't in the recycle bin; see Purge for those.
 func (s *Service) Delete(ctx context.Context, fileID int64) error {
-	f, err := s.store.FileByID(ctx, fileID)
-	if err != nil {
-		return err
-	}
-	if f.Discovered() {
-		return ErrReadOnly
-	}
+	run := s.newDeletion()
+	defer run.refreshUsage()
+	return run.delete(ctx, fileID, false)
+}
+
+// delete does what Delete says, for an item that is in the recycle bin or not.
+func (d *deletion) delete(ctx context.Context, fileID int64, trashed bool) error {
+	s := d.Service
 	// Finish what was started even if the client stops waiting.
 	ctx = context.WithoutCancel(ctx)
 	if _, busy := s.deleting.LoadOrStore(fileID, true); busy {
 		return ErrDeleting
 	}
 	defer s.deleting.Delete(fileID)
-	run := deletion{Service: s, failures: map[int64]int{}, used: map[int64]access{}}
-	defer run.refreshUsage()
+	// Only now, as the item may have been restored a moment ago.
+	if in, err := s.store.InTrash(ctx, fileID); err != nil {
+		return err
+	} else if in != trashed {
+		return store.ErrNotFound
+	}
+	f, err := s.store.AnyFileByID(ctx, fileID)
+	if err != nil {
+		return err
+	}
+	if f.Discovered() {
+		return ErrReadOnly
+	}
 	total := 0
 	for {
 		// Listed again after each round, for files added meanwhile.
@@ -92,7 +106,7 @@ func (s *Service) Delete(ctx context.Context, fileID int64) error {
 				return err
 			}
 			// Either a file was added just now, or the node is gone.
-			if _, err := s.store.FileByID(ctx, fileID); err != nil {
+			if _, err := s.store.AnyFileByID(ctx, fileID); err != nil {
 				return err
 			}
 			continue
@@ -102,7 +116,7 @@ func (s *Service) Delete(ctx context.Context, fileID int64) error {
 		for len(objects) > 0 {
 			batch := objects[:min(deleteBatch, len(objects))]
 			objects = objects[len(batch):]
-			deleted := run.batch(ctx, batch)
+			deleted := d.batch(ctx, batch)
 			failed += len(batch) - len(deleted)
 			if !f.IsDir && failed == 0 {
 				return s.store.DeleteFile(ctx, fileID)
@@ -117,11 +131,15 @@ func (s *Service) Delete(ctx context.Context, fileID int64) error {
 	}
 }
 
-// deletion is one Delete call.
+// deletion deletes one or more items for good.
 type deletion struct {
 	*Service
 	failures map[int64]int    // per account: files that failed in a row
 	used     map[int64]access // accounts something was deleted from
+}
+
+func (s *Service) newDeletion() *deletion {
+	return &deletion{Service: s, failures: map[int64]int{}, used: map[int64]access{}}
 }
 
 // access is what it takes to delete from an account.

@@ -80,10 +80,21 @@ sequenceDiagram
 Downloads run the same path in reverse: look up which account holds the file,
 open a stream from that provider, pipe it to the client.
 
-Deleting goes to the providers first, for a folder with every file in it at any
+Deleting moves an item to the **recycle bin**, unless that's turned off. Its rows
+stay, with their ids, shares, links and favorites. The item and everything below
+it are marked with the item's id in `files.trash_id`, and every query on `files`
+leaves marked rows out; the search index doesn't contain them, so a query that
+uses it and forgets this fails. The item is also taken out of its folder, which
+the `trash` table remembers along with the owner, who deleted it and when it
+expires. So deleting the folder for good later doesn't take the item along. The
+expiry date is set when the item is deleted: changing the retention later never
+shortens it. Scans still recognise the files in the bin as UniDisk's. Every hour
+the server deletes for good what has expired (`backend/internal/pool/trash.go`).
+
+Deleting for good goes to the providers first, for a folder with every file in it at any
 depth. A record goes only once the provider has deleted the object (or no
 longer has it), so nothing is forgotten while it still uses space; what a
-provider won't delete stays listed and can be tried again. The deletion
+provider won't delete stays where it was and can be tried again. The deletion
 finishes even if the client leaves. To clear files on an account that no longer
 works, disconnect the account, then delete them: that removes the records only.
 Many providers move deleted files to their own trash, so space there may free

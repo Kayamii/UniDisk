@@ -59,6 +59,8 @@ without caring where each file physically lives.
   disk buffering, with live upload speed and download progress.
 - **File manager** — folders, drag-and-drop upload, search, grid/list views,
   move, rename, delete, recent files, favorites, and in-app **preview** (images, PDF, video, audio, text/code).
+- **Recycle bin** — deleted files and folders can be restored for 30 days, or as
+  long as you choose. [How it works](#recycle-bin).
 - **Indexes what's already there** — scan a connected account and the files it
   already holds appear in the file manager, read-only, next to your uploads.
   Nothing is downloaded, moved or changed in the provider.
@@ -325,6 +327,30 @@ their own order, newest share first.
 The menu next to it shows only one type of file, in the folder you're in. To find
 a type in every folder, use the [search filters](#search).
 
+### Recycle bin
+
+Deleting a file or folder moves it to the **Recycle bin**. Restoring it puts it
+back in its folder with everything in it, its sharing, public links and
+favorites; until then its links don't work and nobody finds it. If the folder is
+gone, or belongs to someone else by now, it goes to its owner's top level. If
+another item has its name by then, it becomes "name (restored)".
+
+What's in the bin is deleted for good after 30 days, also from the storage
+provider. Until then **it still takes up space there**. You can delete single
+items for good or empty the bin yourself. If a provider won't delete a file, it
+stays in the bin and UniDisk tries again every hour.
+
+You see your own items there, and what you deleted in folders others share with
+you for as long as you can edit those. You can restore both, but only the owner,
+or someone with `files.all`, can delete them for good. The bin needs
+`files.delete`; with `files.all` you can also see everyone's.
+
+**Storage Pool** says how much is in the bin, and with `settings.manage` you
+choose there how long things are kept. A change only counts for what's deleted
+from then on. With the bin off, deleting is permanent right away; what was in it
+stays until its date. Files found by a [scan](#index-files-already-in-your-accounts)
+can't be deleted from UniDisk, so they never end up there.
+
 ### Recent files and favorites
 **Recent** lists the last files you opened, downloaded or uploaded in the browser,
 up to 100. Only you see it: UniDisk doesn't show it to anyone else, admins included.
@@ -469,7 +495,11 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `GET` | `/api/files/search?q=<words>` | Search by name, [with filters](#search) |
 | `POST` | `/api/files/folder` | Create a folder |
 | `POST` | `/api/files/move` | Move up to 1000 items to a folder, or to the top level with `null`: `{"ids":[4,7],"parent_id":12}`. All of them move, or none. With `"dry_run":true` nothing moves and the answer says what would change: `owner_changes` (how many items), `new_owner`, `audience_changes` and `changes`, who could and will be able to do what with how many (names only if you manage both the items and the folder). Needs `files.upload`; [who may move what](#moving-files-and-folders) |
-| `PUT` / `DELETE` | `/api/files/{id}` | Rename / delete. Deleting a folder deletes the files in it from their providers, and answers when that's done. 502 if a provider kept some: those stay listed, so try again |
+| `PUT` / `DELETE` | `/api/files/{id}` | Rename / delete. Deleting moves the item to the [recycle bin](#recycle-bin), or deletes it for good if the bin is off. `?permanent=true` always deletes for good (the owner or `files.all`); `?permanent=false` never does: `409` if the bin is off. Deleting for good also deletes the files at their providers, all of them for a folder, and answers when that's done. 502 if a provider kept some: those stay listed, so try again |
+| `GET` | `/api/trash` | Your items in the recycle bin and what you deleted in other people's folders, the latest first (`?limit=&offset=`), each with `deleted_at`, `deleted_by`, `expires_at`, `folder` (where it goes back to; without one, its owner's top level) and `can_purge`. With `files.all`, `?owner=all` lists everyone's. All of `/api/trash` needs `files.delete` |
+| `POST` | `/api/trash/{id}/restore` | Restore an item; answers with its `name` and `parent_id`, which may be new |
+| `DELETE` | `/api/trash/{id}` | Delete an item in the bin for good; its owner or `files.all`. 502 if a provider kept some files |
+| `DELETE` | `/api/trash` | Empty your recycle bin, or with `files.all` and `?owner=all` everyone's |
 | `GET` / `PUT` | `/api/files/{id}/access` | Who an item is shared with / replace it (`{"entries":[{"principal_kind":"user\|role\|everyone","principal_id":5,"permission":"view\|edit"}]}`, at most 100); owner or `files.all`, and changing needs `files.upload` |
 | `PUT` | `/api/files/access` | Add/remove entries on up to 1000 items: `{"ids":[..],"add":[..],"remove":[..]}` (at most 100 of each) |
 | `GET` | `/api/files/shared-with-me` | Items shared with you, each shared folder once (`?limit=&offset=`, 200 by default) |
