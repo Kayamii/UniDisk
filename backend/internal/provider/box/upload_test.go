@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +36,8 @@ type fakeBoxUpload struct {
 	got         []byte
 	badEndpoint bool
 	reject      bool
+	taken       string // the folder has an item of this name
+	name        string // sent with the upload
 }
 
 func (f *fakeBoxUpload) ctx(t *testing.T) context.Context {
@@ -45,9 +48,29 @@ func (f *fakeBoxUpload) ctx(t *testing.T) context.Context {
 		defer f.mu.Unlock()
 		u := r.URL.String()
 		switch {
+		case r.Method == http.MethodOptions && u == apiBase+"/files/content":
+			var req struct {
+				Name   string `json:"name"`
+				Parent struct {
+					ID string `json:"id"`
+				} `json:"parent"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Name == "" || req.Parent.ID != "0" {
+				t.Errorf("preflight request = %+v", req)
+			}
+			if req.Name == f.taken {
+				return respond(409, `{"type":"error","status":409,"context_info":{"conflicts":{"type":"file","id":"1"}}}`), nil
+			}
+			return respond(200, `{"upload_url":"https://upload.box.com/x"}`), nil
 		case r.Method == http.MethodPost && u == uploadBase+"/files/content":
 			f.simple++
 			_ = r.ParseMultipartForm(1 << 20)
+			var attrs struct {
+				Name string `json:"name"`
+			}
+			_ = json.Unmarshal([]byte(r.FormValue("attributes")), &attrs)
+			f.name = attrs.Name
 			if fh := r.MultipartForm.File["file"]; len(fh) == 1 {
 				fl, _ := fh[0].Open()
 				f.got, _ = io.ReadAll(fl)
@@ -63,6 +86,7 @@ func (f *fakeBoxUpload) ctx(t *testing.T) context.Context {
 			if req.FileSize != f.size || req.FolderID != "0" {
 				t.Errorf("session request = %+v", req)
 			}
+			f.name = req.FileName
 			upload := ep
 			if f.badEndpoint {
 				upload = "https://evil.example/part"
@@ -179,6 +203,32 @@ func TestSmallAndUnknownSizeUploads(t *testing.T) {
 	id, err := New("id", "secret").Upload(f.ctx(t), boxCreds, "b.bin", -1, bytes.NewReader(data))
 	if err != nil || id != "SIMPLE" || !bytes.Equal(f.got, data) || f.partCalls != 0 {
 		t.Fatalf("large unknown size: id=%q err=%v simple=%d parts=%d", id, err, f.simple, f.partCalls)
+	}
+}
+
+// Box refuses a second item of the same name in a folder, and all uploads go to
+// one folder.
+func TestTakenNameIsSentAsAnother(t *testing.T) {
+	smallBox(t)
+	long := strings.Repeat("é", 251) + ".txt"
+	for _, tc := range []struct {
+		name, taken, want string
+		size              int64
+	}{
+		{"report.pdf", "", `^report\.pdf$`, 5},
+		{"report.pdf", "report.pdf", `^report \([0-9a-f]{8}\)\.pdf$`, 5},
+		{"report.pdf", "report.pdf", `^report \([0-9a-f]{8}\)\.pdf$`, 1500}, // in a session
+		{".env", ".env", `^\.env \([0-9a-f]{8}\)$`, -1},
+		{long, long, `^é{240} \([0-9a-f]{8}\)\.txt$`, 5},
+	} {
+		f := &fakeBoxUpload{size: tc.size, partSize: 1000, parts: map[int64][]byte{}, taken: tc.taken}
+		body := randomBytes(t, int(max(tc.size, 3)))
+		if _, err := New("id", "secret").Upload(f.ctx(t), boxCreds, tc.name, tc.size, bytes.NewReader(body)); err != nil {
+			t.Fatal(err)
+		}
+		if !regexp.MustCompile(tc.want).MatchString(f.name) || !bytes.Equal(f.got, body) {
+			t.Errorf("%s was sent as %q, want %s", tc.name, f.name, tc.want)
+		}
 	}
 }
 
