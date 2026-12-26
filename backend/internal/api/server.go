@@ -34,6 +34,7 @@ type Server struct {
 	warnUntrustedProxy sync.Once
 
 	receiving receivers    // chunks of uploads (receive.go)
+	transfers *transfers   // transfers.go
 	content   contentCache // what the pool holds (dashboard_handlers.go)
 
 	// routes lists the registered route patterns (set by Handler).
@@ -44,7 +45,7 @@ type Server struct {
 // URL, used to construct OAuth redirect URIs.
 func NewServer(s *store.Store, a *auth.Service, tm *auth.TokenManager, reg *provider.Registry, p *pool.Service, sc *discovery.Scanner, box *crypto.Box, publicURL string) *Server {
 	return &Server{store: s, auth: a, tokens: tm, registry: reg, pool: p, scanner: sc, crypto: box, publicURL: publicURL,
-		limiter: newFailLimiter()}
+		limiter: newFailLimiter(), transfers: newTransfers()}
 }
 
 // Handler returns the fully-routed HTTP handler, wrapped in CORS. The optional
@@ -124,6 +125,7 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	handle("GET /api/uploads/{id}", s.requirePrivilege(store.PrivFilesUpload, s.handleGetUpload))
 	handle("PUT /api/uploads/{id}", s.requirePrivilege(store.PrivFilesUpload, s.handleSendChunk))
 	handle("DELETE /api/uploads/{id}", s.requirePrivilege(store.PrivFilesUpload, s.handleCancelUpload))
+	handle("GET /api/transfers", s.requirePrivilege(store.PrivFilesView, s.handleTransfers))
 	handle("POST /api/files/move", s.requirePrivilege(store.PrivFilesUpload, s.handleMoveFiles))
 	handle("GET /api/files/{id}/download", s.requirePrivilege(store.PrivFilesDownload, s.handleDownload))
 	// Playing video and audio: a session makes an address that holds its own

@@ -45,6 +45,18 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("upload_session_ttl_hours must be 1 to %d", store.MaxUploadTTLHours))
 		return
 	}
+	for name, limit := range map[string]struct {
+		n    *int
+		most int
+	}{
+		"max_concurrent_uploads_per_user": {body.MaxUploadsPerUser, store.MaxUploadsPerUser},
+		"max_concurrent_uploads":          {body.MaxUploads, store.MaxUploads},
+	} {
+		if limit.n != nil && (*limit.n < 1 || *limit.n > limit.most) {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("%s must be 1 to %d", name, limit.most))
+			return
+		}
+	}
 	// Clamp to a sane range. 100 effectively disables the soft cap (always
 	// round-robin); a tiny value pushes everything to the fallback.
 	if p := body.FillThresholdPct; p != nil {

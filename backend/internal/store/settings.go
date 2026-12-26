@@ -19,6 +19,9 @@ type Settings struct {
 	// UploadTTLHours how long such an upload may pause.
 	UploadChunkMB  int `json:"upload_chunk_mb"`
 	UploadTTLHours int `json:"upload_session_ttl_hours"`
+	// How many uploads can be on their way at a time: one user's, and all.
+	MaxUploadsPerUser int `json:"max_concurrent_uploads_per_user"`
+	MaxUploads        int `json:"max_concurrent_uploads"`
 }
 
 // GetSettings returns the instance routing settings.
@@ -26,9 +29,11 @@ func (s *Store) GetSettings(ctx context.Context) (Settings, error) {
 	var out Settings
 	err := s.db.QueryRowContext(ctx,
 		`SELECT fill_threshold_pct, default_upload_visibility, trash_retention_days,
-		        versions_keep, versions_max_age_days, upload_chunk_mb, upload_session_ttl_hours FROM settings WHERE id = 1`).
+		        versions_keep, versions_max_age_days, upload_chunk_mb, upload_session_ttl_hours,
+		        max_uploads_per_user, max_uploads FROM settings WHERE id = 1`).
 		Scan(&out.FillThresholdPct, &out.DefaultUploadVisibility, &out.TrashRetentionDays,
-			&out.VersionsKeep, &out.VersionsMaxAgeDays, &out.UploadChunkMB, &out.UploadTTLHours)
+			&out.VersionsKeep, &out.VersionsMaxAgeDays, &out.UploadChunkMB, &out.UploadTTLHours,
+			&out.MaxUploadsPerUser, &out.MaxUploads)
 	return out, err
 }
 
@@ -41,6 +46,8 @@ type SettingsChange struct {
 	VersionsMaxAgeDays      *int    `json:"versions_max_age_days"`
 	UploadChunkMB           *int    `json:"upload_chunk_mb"`
 	UploadTTLHours          *int    `json:"upload_session_ttl_hours"`
+	MaxUploadsPerUser       *int    `json:"max_concurrent_uploads_per_user"`
+	MaxUploads              *int    `json:"max_concurrent_uploads"`
 }
 
 // ChangeSettings changes only the given fields, in one statement, so two
@@ -54,8 +61,10 @@ func (s *Store) ChangeSettings(ctx context.Context, c SettingsChange) error {
 		   versions_keep = COALESCE(?, versions_keep),
 		   versions_max_age_days = COALESCE(?, versions_max_age_days),
 		   upload_chunk_mb = COALESCE(?, upload_chunk_mb),
-		   upload_session_ttl_hours = COALESCE(?, upload_session_ttl_hours)
+		   upload_session_ttl_hours = COALESCE(?, upload_session_ttl_hours),
+		   max_uploads_per_user = COALESCE(?, max_uploads_per_user),
+		   max_uploads = COALESCE(?, max_uploads)
 		 WHERE id = 1`, c.FillThresholdPct, c.DefaultUploadVisibility, c.TrashRetentionDays, c.VersionsKeep, c.VersionsMaxAgeDays,
-		c.UploadChunkMB, c.UploadTTLHours)
+		c.UploadChunkMB, c.UploadTTLHours, c.MaxUploadsPerUser, c.MaxUploads)
 	return err
 }

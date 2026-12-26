@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -334,6 +335,11 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	release, ok := s.uploadSlot(w, r, math.MaxInt64)
+	if !ok {
+		return
+	}
+	defer release()
 	var f *store.File
 	var replaced bool
 	if onConflict == "version" || onConflict == "rename" {

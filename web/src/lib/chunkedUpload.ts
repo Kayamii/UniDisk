@@ -25,9 +25,32 @@ export interface Progress {
 
 type OnProgress = (p: Progress) => void;
 
-export async function uploadFile(file: File, parent: number | null, onProgress: OnProgress, visibility?: Visibility, choice?: UploadChoice): Promise<void> {
-  if (isDemo || file.size < CHUNKED_FROM || !(await sendInChunks(file, parent, onProgress, visibility, choice))) {
-    await api.upload(file, parent, onProgress, visibility, choice);
+export interface SendOptions {
+  file: File;
+  parent: number | null;
+  visibility?: Visibility;
+  choice?: UploadChoice;
+  /** Aborting it gives the upload up, also at the server. */
+  signal: AbortSignal;
+  /** An upload to go on with: this is the same file, says the user. */
+  session?: UploadSession;
+  /** Tells the id of its session at the server, if it has one. */
+  onSession?: (id: string) => void;
+}
+
+export async function uploadFile(o: SendOptions, onProgress: OnProgress): Promise<void> {
+  const inChunks = !isDemo && (o.session || o.file.size >= CHUNKED_FROM);
+  if (inChunks && await sendInChunks(o, onProgress)) return;
+  for (let failures = 1; ; failures++) {
+    try {
+      await api.upload(o.file, o.parent, onProgress, o.visibility, o.choice, o.signal);
+      return;
+    } catch (e) {
+      // Too many at a time, from another window say: its turn comes.
+      if (!(e instanceof ApiError) || e.status !== 429 || failures > RETRIES) throw e;
+      onProgress({ loaded: 0, total: o.file.size, bps: 0, retrying: "server" });
+      await sleep(5000, o.signal);
+    }
   }
 }
 
@@ -62,20 +85,30 @@ const keyOf = (file: File, parent: number | null, visibility?: Visibility, choic
 
 // ---- sending ----
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** What an upload that was cancelled ends with. */
+const cancelled = () => new ApiError(0, "upload cancelled");
+
+const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+  if (signal.aborted) return reject(cancelled());
+  const stop = () => { clearTimeout(timer); reject(cancelled()); };
+  const timer = setTimeout(() => { signal.removeEventListener("abort", stop); resolve(); }, ms);
+  signal.addEventListener("abort", stop, { once: true });
+});
 
 /** Waits before a try; without a network, until there is one again. */
-async function backOff(failures: number) {
-  if (!navigator.onLine) await new Promise<void>((r) => window.addEventListener("online", () => r(), { once: true }));
-  else await sleep(Math.min(LONGEST_WAIT, 1000 * 2 ** (failures - 1)));
+async function backOff(failures: number, signal: AbortSignal) {
+  while (!navigator.onLine) await sleep(500, signal);
+  await sleep(Math.min(LONGEST_WAIT, 1000 * 2 ** Math.max(0, failures - 1)), signal);
 }
 
 /** Trying again can help: no answer, or one that isn't about what was sent. */
-const passing = (status: number) => [0, 408, 422, 500, 502, 503, 504].includes(status) || (status >= 520 && status <= 524);
+const passing = (status: number) => [0, 408, 422, 429, 500, 502, 503, 504].includes(status) || (status >= 520 && status <= 524);
 
 /** Returns false if the server can't take this file in chunks. */
-async function sendInChunks(file: File, parent: number | null, onProgress: OnProgress, visibility?: Visibility, choice?: UploadChoice): Promise<boolean> {
-  const key = keyOf(file, parent, visibility, choice);
+async function sendInChunks(o: SendOptions, onProgress: OnProgress): Promise<boolean> {
+  const { file, signal } = o;
+  const key = keyOf(file, o.parent, o.visibility, o.choice);
+  if (o.session) remember(key, o.session.id);
   let session: UploadSession | null = null;
   let failures = 0; // in a row, without getting any further
   let reached = 0;
@@ -89,7 +122,8 @@ async function sendInChunks(file: File, parent: number | null, onProgress: OnPro
 
   for (;;) {
     try {
-      session ??= await begin(file, parent, key, visibility, choice, (from, isOld) => {
+      if (signal.aborted) throw cancelled();
+      session ??= await begin(o, key, (from, isOld) => {
         [startedAt, startedFrom, reached, old] = [Date.now(), from, from, isOld];
       });
       if (!session) return false;
@@ -104,16 +138,21 @@ async function sendInChunks(file: File, parent: number | null, onProgress: OnPro
       if (session.busy) {
         // The provider is still storing the last chunk.
         report(Math.min(session.offset + session.chunk_size, file.size));
-        await sleep(2000);
+        await sleep(2000, signal);
         session = await api.uploadSession(session.id);
       } else {
-        session = await sendChunk(session, file, report);
+        session = await sendChunk(session, file, report, signal);
       }
       if (session.offset > reached) [reached, failures, old] = [session.offset, 0, false];
       else if (session.status === "active" && !session.busy) {
         throw new ApiError(502, session.error || "the storage provider returned an error");
       }
     } catch (e) {
+      if (signal.aborted) {
+        if (session) await api.cancelUpload(session.id).catch(() => {}); // else it expires
+        remember(key, null);
+        throw cancelled();
+      }
       if (!(e instanceof ApiError) || !passing(e.status)) {
         throw e instanceof ApiError && e.status === 404 && session ? expired(key) : e;
       }
@@ -131,7 +170,7 @@ async function sendInChunks(file: File, parent: number | null, onProgress: OnPro
           : e.message);
       }
       report(session?.offset ?? 0, e.status === 0 ? "connection" : "server");
-      await backOff(failures);
+      await backOff(failures, signal).catch(() => {}); // cancelled: see above
       // How far did it get? Something may have arrived without an answer.
       if (session) {
         const last: UploadSession = session;
@@ -151,7 +190,7 @@ function expired(key: string) {
 }
 
 /** Goes on with an upload of the same file, or starts one. */
-async function begin(file: File, parent: number | null, key: string, visibility: Visibility | undefined, choice: UploadChoice | undefined,
+async function begin({ file, parent, visibility, choice, onSession }: SendOptions, key: string,
   from: (offset: number, old: boolean) => void): Promise<UploadSession | null> {
   const id = remembered()[key];
   if (id) {
@@ -161,6 +200,7 @@ async function begin(file: File, parent: number | null, key: string, visibility:
     });
     // One that's completed is this file if the page was closed before it knew.
     if (old && (old.status === "active" || (old.status === "completed" && old.file))) {
+      onSession?.(old.id);
       from(old.offset, true);
       return old;
     }
@@ -169,6 +209,7 @@ async function begin(file: File, parent: number | null, key: string, visibility:
   try {
     const session = await api.startUpload(file, parent, visibility, choice);
     remember(key, session.id);
+    onSession?.(session.id);
     from(0, false);
     return session;
   } catch (e) {
@@ -177,7 +218,7 @@ async function begin(file: File, parent: number | null, key: string, visibility:
   }
 }
 
-async function sendChunk(session: UploadSession, file: File, report: (loaded: number) => void): Promise<UploadSession> {
+async function sendChunk(session: UploadSession, file: File, report: (loaded: number) => void, signal: AbortSignal): Promise<UploadSession> {
   const { offset } = session;
   const end = Math.min(offset + session.chunk_size, file.size);
   let bytes: ArrayBuffer;
@@ -207,7 +248,12 @@ async function sendChunk(session: UploadSession, file: File, report: (loaded: nu
       moved();
       report(offset + e.loaded);
     };
-    xhr.onloadend = () => clearTimeout(stalled);
+    const stop = () => xhr.abort();
+    signal.addEventListener("abort", stop);
+    xhr.onloadend = () => {
+      clearTimeout(stalled);
+      signal.removeEventListener("abort", stop);
+    };
     xhr.onload = () => {
       let data: (UploadSession & { error?: string }) | undefined;
       try {
@@ -221,6 +267,7 @@ async function sendChunk(session: UploadSession, file: File, report: (loaded: nu
         ? "a part of the file is larger than a proxy in front of UniDisk allows" : `upload failed (${xhr.status})`)));
     };
     xhr.onerror = xhr.onabort = () => reject(new ApiError(0, "The connection broke off"));
-    xhr.send(bytes);
+    if (signal.aborted) reject(cancelled());
+    else xhr.send(bytes);
   });
 }

@@ -21,6 +21,11 @@ All notable changes to UniDisk are documented here. The format is based on
   /api/uploads`, `PUT`, `GET` and `DELETE /api/uploads/{id}`.
 - `UNIDISK_UPLOAD_SPOOL_GB` limits the disk space that large uploads to pCloud use
   while their parts come in (10 GB by default); the other providers need none.
+- **Transfers page**: what's being uploaded and downloaded, with cancel and try again;
+  interrupted uploads to go on with; and what became of large uploads in the last 7
+  days. API: `GET /api/transfers`.
+- A limit on uploads at a time: 4 for each user and 32 for all, both adjustable.
+  Another one waits up to 10 seconds, and is then refused with `429`.
 - The SHA-256 of uploaded files is recorded and returned by the API as `sha256`.
 
 ### Changed

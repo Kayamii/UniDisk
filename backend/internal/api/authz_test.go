@@ -44,6 +44,7 @@ var fileRoutes = map[string]bool{
 
 // otherRoutes don't reach a file by id or list files; each says why.
 var otherRoutes = map[string]string{
+	"GET /api/transfers":                              "the caller's own uploads and downloads; see transfers_test.go",
 	"POST /api/uploads":                               "where the caller can add to, or content of a file they can change; see uploads_test.go",
 	"GET /api/uploads/{id}":                           "the caller's own uploads; see uploads_test.go",
 	"PUT /api/uploads/{id}":                           "the caller's own uploads, if they can still add to the folder; see uploads_test.go",
@@ -134,6 +135,8 @@ type matrixEnv struct {
 	prov    *providertest.Fake // the storage account's provider
 	tok     map[string]string  // actor -> bearer token or API key
 	item    map[string]int64   // item -> file id
+	srv     *Server
+	ids     map[string]int64 // user ids, except the admin's
 }
 
 // Actors. All but viewerEdit and the admin have the Uploader role's
@@ -174,7 +177,7 @@ func newMatrixEnv(t *testing.T) *matrixEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &matrixEnv{testEnv: base, scanner: sc, prov: fake, tok: map[string]string{"admin": base.token}, item: map[string]int64{}}
+	e := &matrixEnv{testEnv: base, scanner: sc, prov: fake, tok: map[string]string{"admin": base.token}, item: map[string]int64{}, srv: srv, ids: map[string]int64{}}
 
 	uploader, err := base.store.CreateRole(ctx, "Uploader",
 		[]store.Privilege{store.PrivFilesView, store.PrivFilesUpload, store.PrivFilesDownload, store.PrivFilesDelete})
@@ -190,7 +193,7 @@ func newMatrixEnv(t *testing.T) *matrixEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := map[string]int64{}
+	ids := e.ids
 	for name, role := range map[string]int64{
 		"owner": uploader.ID, "viewUser": uploader.ID, "editUser": uploader.ID,
 		"teamUser": team.ID, "viewerEdit": viewer.ID, "stranger": uploader.ID,

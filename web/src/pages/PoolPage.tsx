@@ -504,7 +504,8 @@ function SettingsCards({ settings, onSaved }: { settings: Settings; onSaved: (s:
       <VisibilityCard value={settings.default_upload_visibility} onSaved={onSaved} />
       <TrashCard days={settings.trash_retention_days} onSaved={onSaved} />
       <VersionsCard keep={settings.versions_keep} days={settings.versions_max_age_days} onSaved={onSaved} />
-      <UploadsCard chunk={settings.upload_chunk_mb} hours={settings.upload_session_ttl_hours} onSaved={onSaved} />
+      <UploadsCard chunk={settings.upload_chunk_mb} hours={settings.upload_session_ttl_hours}
+        perUser={settings.max_concurrent_uploads_per_user} onSaved={onSaved} />
     </>
   );
 }
@@ -619,11 +620,13 @@ function VersionsCard({ keep, days, onSaved }: { keep: number; days: number; onS
 }
 
 const CHUNK_MB = [8, 16, 32, 60];
+/** The app sends one after another; this is for scripts and several windows. */
+const UPLOADS_AT_ONCE = [1, 2, 4, 8, 16, 32];
 const UPLOAD_HOURS = [6, 24, 72, 144];
 const duration = (hours: number) => (hours % 24 === 0 ? count(hours / 24, "day", "days") : count(hours, "hour", "hours"));
 
-/** UploadsCard sets how large files are sent. */
-function UploadsCard({ chunk, hours, onSaved }: { chunk: number; hours: number; onSaved: (s: Settings) => void }) {
+/** UploadsCard sets how large files are sent, and how many a person can send at a time. */
+function UploadsCard({ chunk, hours, perUser, onSaved }: { chunk: number; hours: number; perUser: number; onSaved: (s: Settings) => void }) {
   async function save(change: Partial<Settings>, done: string) {
     try {
       onSaved(await api.updateSettings(change));
@@ -635,7 +638,7 @@ function UploadsCard({ chunk, hours, onSaved }: { chunk: number; hours: number; 
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Large uploads</CardTitle>
+        <CardTitle className="text-base">Uploads</CardTitle>
         <CardDescription>
           Large files are sent in parts, so an upload goes on after the connection breaks off. Smaller parts lose
           less then; larger ones are faster on a good connection. A proxy in front of UniDisk has to allow requests of that size.
@@ -652,6 +655,12 @@ function UploadsCard({ chunk, hours, onSaved }: { chunk: number; hours: number; 
           <SelectTrigger className="w-60 max-w-full" aria-label="Interrupted uploads can go on for"><SelectValue /></SelectTrigger>
           <SelectContent>
             {withCurrent(UPLOAD_HOURS, hours).map((h) => <SelectItem key={h} value={String(h)}>Can go on for {duration(h)}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={String(perUser)} onValueChange={(v) => Number(v) !== perUser && save({ max_concurrent_uploads_per_user: Number(v) }, `Each person can upload ${count(Number(v), "file", "files")} at a time`)}>
+          <SelectTrigger className="w-60 max-w-full" aria-label="Uploads at a time for each person"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {withCurrent(UPLOADS_AT_ONCE, perUser).map((n) => <SelectItem key={n} value={String(n)}>{count(n, "upload", "uploads")} at a time each</SelectItem>)}
           </SelectContent>
         </Select>
       </CardContent>

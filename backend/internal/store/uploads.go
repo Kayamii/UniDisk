@@ -29,6 +29,21 @@ const (
 	MaxUploadAge = 6 * 24 * time.Hour
 )
 
+// How many uploads can be on their way at a time, unless an admin changes it,
+// and the most they can choose.
+const (
+	DefaultUploadsPerUser = 4
+	MaxUploadsPerUser     = 64
+	DefaultUploads        = 32
+	MaxUploads            = 512
+)
+
+// UploadHistory is how long an upload that ended is listed.
+const UploadHistory = 7 * 24 * time.Hour
+
+// maxUploadsListed bounds the list; the newest are on it.
+const maxUploadsListed = 200
+
 // Upload session statuses.
 const (
 	UploadActive    = "active"
@@ -77,6 +92,20 @@ func migrateUploads(ctx context.Context, tx *sql.Tx) error {
 			CHECK (upload_chunk_mb BETWEEN %d AND %d)`, DefaultUploadChunkMB, MinUploadChunkMB, MaxUploadChunkMB),
 		fmt.Sprintf(`ALTER TABLE settings ADD COLUMN upload_session_ttl_hours INTEGER NOT NULL DEFAULT %d
 			CHECK (upload_session_ttl_hours BETWEEN 1 AND %d)`, DefaultUploadTTLHours, MaxUploadTTLHours),
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func migrateUploadLimits(ctx context.Context, tx *sql.Tx) error {
+	for _, stmt := range []string{
+		fmt.Sprintf(`ALTER TABLE settings ADD COLUMN max_uploads_per_user INTEGER NOT NULL DEFAULT %d
+			CHECK (max_uploads_per_user BETWEEN 1 AND %d)`, DefaultUploadsPerUser, MaxUploadsPerUser),
+		fmt.Sprintf(`ALTER TABLE settings ADD COLUMN max_uploads INTEGER NOT NULL DEFAULT %d
+			CHECK (max_uploads BETWEEN 1 AND %d)`, DefaultUploads, MaxUploads),
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return err
@@ -148,7 +177,14 @@ func (s *Store) CreateUpload(ctx context.Context, u *UploadSession) error {
 // expired is ErrNotFound.
 func (s *Store) UploadByID(ctx context.Context, userID int64, id string, now time.Time) (*UploadSession, error) {
 	return scanUpload(s.db.QueryRowContext(ctx,
-		uploadSelect+`WHERE id = ? AND user_id = ? AND status <> 'cancelled' AND expires_at > ?`, id, userID, now.Unix()))
+		uploadSelect+`WHERE id = ? AND user_id = ? AND (status IN ('completed', 'failed') OR (status = 'active' AND expires_at > ?))`, id, userID, now.Unix()))
+}
+
+// Uploads lists a user's sessions, the last used first: unfinished ones, and
+// what ended within UploadHistory.
+func (s *Store) Uploads(ctx context.Context, userID int64, now time.Time) ([]*UploadSession, error) {
+	return s.uploads(ctx, `WHERE user_id = ? AND ((status = 'active' AND expires_at > ?) OR (status IN ('completed', 'failed') AND updated_at > ?))
+		ORDER BY updated_at DESC, id LIMIT ?`, userID, now.Unix(), now.Add(-UploadHistory).Unix(), maxUploadsListed)
 }
 
 // AdvanceUpload records that a session's chunks up to offset are stored.
@@ -170,8 +206,8 @@ func (s *Store) NoteUploadError(ctx context.Context, id, why string) error {
 }
 
 // completeUpload records what a session became, along with that file, so that
-// there's never one without the other. It stays until it expires, as the
-// answer that says so may get lost.
+// there's never one without the other. It stays for a while, for the history,
+// and as the answer that says so may get lost.
 func completeUpload(ctx context.Context, tx *sql.Tx, id string, fileID int64, replaced bool) error {
 	if id == "" {
 		return nil
@@ -257,12 +293,12 @@ func (s *Store) uploads(ctx context.Context, where string, args ...any) ([]*Uplo
 	return out, rows.Err()
 }
 
-// ForgetUploads removes sessions that ended and expired, and those that could
+// ForgetUploads removes sessions that ended UploadHistory ago, and those that could
 // not be aborted for so long that their provider has dropped them.
 func (s *Store) ForgetUploads(ctx context.Context, now time.Time) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM upload_sessions
-		WHERE status <> 'active' AND ((state = '' AND expires_at <= ?) OR updated_at <= ?)`,
-		now.Unix(), now.Add(-2*MaxUploadAge).Unix())
+		WHERE status <> 'active' AND ((state = '' AND updated_at <= ?) OR updated_at <= ?)`,
+		now.Add(-UploadHistory).Unix(), now.Add(-2*MaxUploadAge).Unix())
 	return err
 }
 
