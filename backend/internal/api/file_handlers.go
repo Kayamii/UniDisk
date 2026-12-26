@@ -323,38 +323,14 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	onConflict := r.URL.Query().Get("on_conflict")
-	switch onConflict {
-	case "", "error":
-		if parent == nil {
-			break
-		}
-		taken, err := s.store.NameTaken(r.Context(), *parent, name)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "could not check the name")
-			return
-		}
-		if taken {
-			refuseUpload(w, r, http.StatusConflict, store.ErrNameTaken.Error())
-			return
-		}
-	case "version":
-		taken, err := s.store.NameConflicts(r.Context(), userID(r), parent, []string{name})
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "could not check the name")
-			return
-		}
-		if len(taken) > 0 && !taken[0].IsDir {
-			// Which also checks that they may change it.
-			s.replaceContent(w, r, taken[0].ID)
-			return
-		}
-		if len(taken) > 0 && parent != nil {
-			refuseUpload(w, r, http.StatusConflict, "a folder with that name already exists here")
-			return
-		}
-	case "rename":
-	default:
-		writeError(w, http.StatusBadRequest, "on_conflict must be error, version or rename")
+	replace, status, msg := s.planConflict(r, parent, name, onConflict)
+	if status != 0 {
+		refuseUpload(w, r, status, msg)
+		return
+	}
+	if replace != nil {
+		// Which also checks that they may change it.
+		s.replaceContent(w, r, *replace)
 		return
 	}
 
@@ -379,6 +355,40 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, f)
 }
 
+// planConflict checks a name to upload to before anything is sent: what
+// on_conflict says about it, and whether the upload replaces a file's content.
+// A status other than 0 refuses it.
+func (s *Server) planConflict(r *http.Request, parent *int64, name, onConflict string) (replace *int64, status int, msg string) {
+	switch onConflict {
+	case "", "error":
+		if parent == nil {
+			return nil, 0, ""
+		}
+		taken, err := s.store.NameTaken(r.Context(), *parent, name)
+		if err != nil {
+			return nil, http.StatusInternalServerError, "could not check the name"
+		}
+		if taken {
+			return nil, http.StatusConflict, store.ErrNameTaken.Error()
+		}
+	case "version":
+		taken, err := s.store.NameConflicts(r.Context(), userID(r), parent, []string{name})
+		if err != nil {
+			return nil, http.StatusInternalServerError, "could not check the name"
+		}
+		if len(taken) > 0 && !taken[0].IsDir {
+			return &taken[0].ID, 0, ""
+		}
+		if len(taken) > 0 && parent != nil {
+			return nil, http.StatusConflict, "a folder with that name already exists here"
+		}
+	case "rename":
+	default:
+		return nil, http.StatusBadRequest, "on_conflict must be error, version or rename"
+	}
+	return nil, 0, ""
+}
+
 // refuseUpload answers an upload that won't happen. It reads what's being sent
 // first: answering while a browser is still sending shows up there as a
 // network error instead.
@@ -400,9 +410,13 @@ func uploadSize(r *http.Request) int64 {
 // generic value (e.g. application/x-www-form-urlencoded). It falls back to the
 // request header, then to a generic binary type.
 func uploadType(r *http.Request, name string) string {
+	return fileType(name, r.Header.Get("Content-Type"))
+}
+
+func fileType(name, said string) string {
 	mime := provider.MimeByExtension(name)
 	if mime == "" {
-		mime = r.Header.Get("Content-Type")
+		mime = said
 	}
 	if mime == "" || mime == "application/x-www-form-urlencoded" {
 		mime = "application/octet-stream"
@@ -412,23 +426,24 @@ func uploadType(r *http.Request, name string) string {
 
 // uploadFailed answers an upload that failed.
 func uploadFailed(w http.ResponseWriter, name string, err error) {
+	status := uploadStatus(err)
+	if status == http.StatusBadGateway {
+		log.Printf("upload %q failed: %v", name, err)
+	}
+	writeError(w, status, pool.UploadProblem(err))
+}
+
+func uploadStatus(err error) int {
 	switch {
 	case errors.Is(err, pool.ErrNoCapacity):
-		writeError(w, http.StatusInsufficientStorage, "no storage account has enough free space")
-	case errors.Is(err, store.ErrNameTaken): // taken during the upload
-		writeError(w, http.StatusConflict, store.ErrNameTaken.Error())
-	case errors.Is(err, store.ErrFolderNotFound): // deleted during the upload
-		writeError(w, http.StatusConflict, "the folder was deleted during the upload")
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrBeingDeleted): // the file to replace
-		writeError(w, http.StatusConflict, "the file was deleted during the upload")
-	case errors.Is(err, store.ErrCantChange): // no longer shared to edit
-		writeError(w, http.StatusForbidden, noEditAccess)
-	default:
-		// Provider errors can include upstream response bodies and request
-		// details; keep them in the server log rather than the response.
-		log.Printf("upload %q failed: %v", name, err)
-		writeError(w, http.StatusBadGateway, "upload failed: the storage provider returned an error")
+		return http.StatusInsufficientStorage
+	case errors.Is(err, store.ErrNameTaken), errors.Is(err, store.ErrFolderNotFound),
+		errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrBeingDeleted):
+		return http.StatusConflict
+	case errors.Is(err, store.ErrCantChange):
+		return http.StatusForbidden
 	}
+	return http.StatusBadGateway
 }
 
 type renameBody struct {

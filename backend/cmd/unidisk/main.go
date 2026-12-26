@@ -86,6 +86,7 @@ func main() {
 		s3.New(), // manual credential form; always available
 	)
 	poolSvc := pool.NewService(st, registry, cryptoBox)
+	poolSvc.UseSpool(filepath.Join(cfg.DataDir, "uploads"), cfg.UploadSpoolGB<<30)
 
 	scanner := discovery.New(st, poolSvc, registry)
 	// Continue scans interrupted by the last shutdown, from where they stopped.
@@ -129,6 +130,7 @@ func main() {
 	// Running scans stop here and resume on the next start.
 	scanner.Shutdown(ctx)
 	purger.Shutdown(ctx)
+	poolSvc.WaitForUploads(ctx)
 }
 
 // spaHandler serves the built frontend from ./web/dist if present (the

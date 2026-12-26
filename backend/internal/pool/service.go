@@ -7,8 +7,10 @@ package pool
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log"
 	"strings"
@@ -42,6 +44,12 @@ type Service struct {
 	// deletingVersions those of older versions of files.
 	deleting         sync.Map
 	deletingVersions sync.Map
+
+	// uploading holds the ids of upload sessions that are being worked on, and
+	// uploads waits for them.
+	uploading sync.Map
+	uploads   sync.WaitGroup
+	spool     *spool
 }
 
 // refreshTimeout bounds a token refresh, which holds the account's lock.
@@ -58,7 +66,7 @@ var ErrNotDownloadable = errors.New("this item cannot be downloaded from its pro
 
 // NewService builds the pool service.
 func NewService(s *store.Store, r *provider.Registry, box *crypto.Box) *Service {
-	return &Service{store: s, registry: r, crypto: box}
+	return &Service{store: s, registry: r, crypto: box, spool: &spool{}}
 }
 
 func (s *Service) decryptCreds(a *store.Account) (map[string]string, error) {
@@ -151,6 +159,25 @@ func (s *Service) Upload(ctx context.Context, createdBy int64, parentID *int64, 
 	})
 }
 
+// pick chooses the account for a new file of this size.
+func (s *Service) pick(ctx context.Context, size int64) (*store.Account, error) {
+	accounts, err := s.store.ListAccounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := s.store.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.rrMu.Lock()
+	defer s.rrMu.Unlock()
+	target, err := Route(accounts, settings.FillThresholdPct, size, s.rrCursor)
+	if err == nil {
+		s.rrCursor = target.ID
+	}
+	return target, err
+}
+
 func (s *Service) createUploaded(ctx context.Context, createdBy int64, parentID *int64, name string, c store.FileContent) (*store.File, error) {
 	return s.store.CreateFile(ctx, &store.File{
 		UserID:    createdBy,
@@ -160,6 +187,7 @@ func (s *Service) createUploaded(ctx context.Context, createdBy int64, parentID 
 		MimeType:  c.MimeType,
 		AccountID: &c.AccountID,
 		RemoteID:  &c.RemoteID,
+		SHA256:    c.SHA256,
 	})
 }
 
@@ -168,22 +196,7 @@ func (s *Service) createUploaded(ctx context.Context, createdBy int64, parentID 
 // deleted again. The reader is consumed streaming — no full-body buffering.
 func (s *Service) upload(ctx context.Context, name string, size int64, mimeType string, r io.Reader,
 	record func(store.FileContent) (*store.File, error)) (*store.File, error) {
-	accounts, err := s.store.ListAccounts(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	settings, err := s.store.GetSettings(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	s.rrMu.Lock()
-	target, err := Route(accounts, settings.FillThresholdPct, size, s.rrCursor)
-	if err == nil {
-		s.rrCursor = target.ID
-	}
-	s.rrMu.Unlock()
+	target, err := s.pick(ctx, size)
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +208,7 @@ func (s *Service) upload(ctx context.Context, name string, size int64, mimeType 
 
 	// Count what actually streamed through: without a Content-Length the
 	// size is unknown (-1) until the upload is done.
-	counted := &countingReader{r: r}
+	counted := &countingReader{r: r, sum: sha256.New()}
 	remoteID, err := p.Upload(ctx, creds, name, size, counted)
 	if err != nil {
 		return nil, fmt.Errorf("provider upload: %w", err)
@@ -207,7 +220,8 @@ func (s *Service) upload(ctx context.Context, name string, size int64, mimeType 
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
-	f, err := record(store.FileContent{AccountID: target.ID, RemoteID: remoteID, SizeBytes: max0(size), MimeType: mimeType})
+	f, err := record(store.FileContent{AccountID: target.ID, RemoteID: remoteID, SizeBytes: max0(size), MimeType: mimeType,
+		SHA256: hex.EncodeToString(counted.sum.Sum(nil))})
 	if err != nil {
 		// Roll back the orphaned remote object so we don't leak storage, also
 		// if the client has left.
@@ -217,15 +231,7 @@ func (s *Service) upload(ctx context.Context, name string, size int64, mimeType 
 		return nil, fmt.Errorf("record file metadata: %w", err)
 	}
 
-	// Best-effort usage refresh so the dashboard reflects the new upload. Done
-	// in the background so a slow or rate-limited provider Usage() call doesn't
-	// add latency to the upload response; uses a fresh context because the
-	// request's is cancelled once we return.
-	go func() {
-		bg, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		s.refreshUsage(bg, target, p, creds)
-	}()
+	s.refreshUsageSoon(target, p, creds)
 	return f, nil
 }
 
@@ -303,6 +309,17 @@ func (c *Content) provider(ctx context.Context) (provider.Provider, map[string]s
 	return c.pool.providerFor(ctx, acct)
 }
 
+// refreshUsageSoon lets the dashboard reflect a new upload. It runs in the
+// background, so a slow or rate-limited Usage() call doesn't add latency to the
+// answer, with a context of its own, because the request's ends with it.
+func (s *Service) refreshUsageSoon(a *store.Account, p provider.Provider, creds map[string]string) {
+	go func() {
+		bg, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		s.refreshUsage(bg, a, p, creds)
+	}()
+}
+
 func (s *Service) refreshUsage(ctx context.Context, a *store.Account, p provider.Provider, creds map[string]string) {
 	u, err := p.Usage(ctx, creds)
 	if err != nil {
@@ -318,14 +335,16 @@ func max0(n int64) int64 {
 	return n
 }
 
-// countingReader counts the bytes read through it.
+// countingReader counts the bytes read through it and adds up their checksum.
 type countingReader struct {
-	r io.Reader
-	n int64
+	r   io.Reader
+	n   int64
+	sum hash.Hash
 }
 
 func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
+	c.sum.Write(p[:n])
 	return n, err
 }

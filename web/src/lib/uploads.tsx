@@ -1,12 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { api, ApiError, type UploadChoice, type Visibility } from "@/lib/api";
+import { ApiError, type UploadChoice, type Visibility } from "@/lib/api";
+import { uploadFile, type Progress } from "@/lib/chunkedUpload";
 
-export interface UploadProgress {
+export interface UploadProgress extends Progress {
   name: string;
-  loaded: number;
-  total: number;
-  bps: number;
 }
 
 interface Uploads {
@@ -49,7 +47,7 @@ export function UploadsProvider({ children }: { children: ReactNode }) {
         setWaiting((n) => n - 1);
         setCurrent({ name: f.name, loaded: 0, total: f.size, bps: 0 });
         try {
-          await api.upload(f, folder, (p) => setCurrent({ name: f.name, ...p }), visibility, choices?.get(f));
+          await uploadFile(f, folder, (p) => setCurrent({ name: f.name, ...p }), visibility, choices?.get(f));
         } catch (e) {
           // One bad file (a name that's taken, say) doesn't stop the others.
           failed.push({ file: f, name: f.name, why: e instanceof ApiError ? e.message : "Upload failed" });

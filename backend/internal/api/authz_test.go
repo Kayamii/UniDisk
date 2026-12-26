@@ -44,6 +44,10 @@ var fileRoutes = map[string]bool{
 
 // otherRoutes don't reach a file by id or list files; each says why.
 var otherRoutes = map[string]string{
+	"POST /api/uploads":                               "where the caller can add to, or content of a file they can change; see uploads_test.go",
+	"GET /api/uploads/{id}":                           "the caller's own uploads; see uploads_test.go",
+	"PUT /api/uploads/{id}":                           "the caller's own uploads, if they can still add to the folder; see uploads_test.go",
+	"DELETE /api/uploads/{id}":                        "the caller's own uploads; see uploads_test.go",
 	"GET /api/files/shared-with-me":                   "lists only what is shared with the caller",
 	"GET /api/files/shared-by-me":                     "lists only the caller's own trees",
 	"GET /api/files/recent":                           "session only; the caller's own list, of what they can still reach",

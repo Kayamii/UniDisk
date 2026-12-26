@@ -15,6 +15,10 @@ type Settings struct {
 	// VersionsMaxAgeDays for how long after they were replaced; 0: no limit.
 	VersionsKeep       int `json:"versions_keep"`
 	VersionsMaxAgeDays int `json:"versions_max_age_days"`
+	// UploadChunkMB is the size of the chunks large files are sent in, and
+	// UploadTTLHours how long such an upload may pause.
+	UploadChunkMB  int `json:"upload_chunk_mb"`
+	UploadTTLHours int `json:"upload_session_ttl_hours"`
 }
 
 // GetSettings returns the instance routing settings.
@@ -22,9 +26,9 @@ func (s *Store) GetSettings(ctx context.Context) (Settings, error) {
 	var out Settings
 	err := s.db.QueryRowContext(ctx,
 		`SELECT fill_threshold_pct, default_upload_visibility, trash_retention_days,
-		        versions_keep, versions_max_age_days FROM settings WHERE id = 1`).
+		        versions_keep, versions_max_age_days, upload_chunk_mb, upload_session_ttl_hours FROM settings WHERE id = 1`).
 		Scan(&out.FillThresholdPct, &out.DefaultUploadVisibility, &out.TrashRetentionDays,
-			&out.VersionsKeep, &out.VersionsMaxAgeDays)
+			&out.VersionsKeep, &out.VersionsMaxAgeDays, &out.UploadChunkMB, &out.UploadTTLHours)
 	return out, err
 }
 
@@ -35,6 +39,8 @@ type SettingsChange struct {
 	TrashRetentionDays      *int    `json:"trash_retention_days"`
 	VersionsKeep            *int    `json:"versions_keep"`
 	VersionsMaxAgeDays      *int    `json:"versions_max_age_days"`
+	UploadChunkMB           *int    `json:"upload_chunk_mb"`
+	UploadTTLHours          *int    `json:"upload_session_ttl_hours"`
 }
 
 // ChangeSettings changes only the given fields, in one statement, so two
@@ -46,7 +52,10 @@ func (s *Store) ChangeSettings(ctx context.Context, c SettingsChange) error {
 		   default_upload_visibility = COALESCE(?, default_upload_visibility),
 		   trash_retention_days = COALESCE(?, trash_retention_days),
 		   versions_keep = COALESCE(?, versions_keep),
-		   versions_max_age_days = COALESCE(?, versions_max_age_days)
-		 WHERE id = 1`, c.FillThresholdPct, c.DefaultUploadVisibility, c.TrashRetentionDays, c.VersionsKeep, c.VersionsMaxAgeDays)
+		   versions_max_age_days = COALESCE(?, versions_max_age_days),
+		   upload_chunk_mb = COALESCE(?, upload_chunk_mb),
+		   upload_session_ttl_hours = COALESCE(?, upload_session_ttl_hours)
+		 WHERE id = 1`, c.FillThresholdPct, c.DefaultUploadVisibility, c.TrashRetentionDays, c.VersionsKeep, c.VersionsMaxAgeDays,
+		c.UploadChunkMB, c.UploadTTLHours)
 	return err
 }

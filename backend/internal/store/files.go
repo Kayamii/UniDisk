@@ -11,7 +11,7 @@ import (
 const fileCols = `id, user_id, parent_id, name, is_dir, size_bytes, mime_type,
 	account_id, remote_id, created_at, updated_at, origin, downloadable,
 	remote_parent_id, provider_created_at, provider_modified_at, discovered_at,
-	last_synced_at`
+	last_synced_at, sha256`
 
 // CreateFile inserts a UniDisk-managed file or folder node and returns it.
 // UserID records the creator; the node belongs to the shared pool.
@@ -30,10 +30,10 @@ func (s *Store) CreateFile(ctx context.Context, f *File) (*File, error) {
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO files
-			(user_id, parent_id, name, is_dir, size_bytes, mime_type, account_id, remote_id)
-		 SELECT ?, ?, ?, ?, ?, ?, ?, ?
+			(user_id, parent_id, name, is_dir, size_bytes, mime_type, account_id, remote_id, sha256)
+		 SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, '')
 		  WHERE ? IS NULL OR EXISTS (SELECT 1 FROM files WHERE id = ? AND trash_id IS NULL)`,
-		f.UserID, f.ParentID, f.Name, f.IsDir, f.SizeBytes, f.MimeType, f.AccountID, f.RemoteID, f.ParentID, f.ParentID)
+		f.UserID, f.ParentID, f.Name, f.IsDir, f.SizeBytes, f.MimeType, f.AccountID, f.RemoteID, f.SHA256, f.ParentID, f.ParentID)
 	if err != nil {
 		if isNameTaken(err) {
 			return nil, ErrNameTaken
@@ -198,7 +198,24 @@ func (f *File) scanDest() []any {
 	return []any{&f.ID, &f.UserID, &f.ParentID, &f.Name, &f.IsDir, &f.SizeBytes,
 		&f.MimeType, &f.AccountID, &f.RemoteID, &f.CreatedAt, &f.UpdatedAt,
 		&f.Origin, &f.Downloadable, &f.RemoteParentID, &f.ProviderCreatedAt,
-		&f.ProviderModifiedAt, &f.DiscoveredAt, &f.LastSyncedAt}
+		&f.ProviderModifiedAt, &f.DiscoveredAt, &f.LastSyncedAt, (*orEmpty)(&f.SHA256)}
+}
+
+// orEmpty scans text that may be NULL, which becomes "".
+type orEmpty string
+
+func (s *orEmpty) Scan(v any) error {
+	var n sql.NullString
+	err := n.Scan(v)
+	*s = orEmpty(n.String)
+	return err
+}
+
+// FileByRemote returns the file that UniDisk recorded for an object it uploaded
+// to an account, as its current content.
+func (s *Store) FileByRemote(ctx context.Context, accountID int64, remoteID string) (*File, error) {
+	return s.scanFile(s.db.QueryRowContext(ctx,
+		`SELECT `+fileCols+` FROM files WHERE account_id = ? AND remote_id = ? AND origin = 'managed' AND trash_id IS NULL LIMIT 1`, accountID, remoteID))
 }
 
 // ErrNameTaken is returned when a folder already holds an item of that name.

@@ -535,6 +535,9 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     const { versions_keep: keep = 1, versions_max_age_days: age = 0 } = change;
     if (!Number.isInteger(keep) || keep < 1 || keep > 100) throw new ApiError(400, "versions_keep must be 1 to 100");
     if (!Number.isInteger(age) || age < 0 || age > 3650) throw new ApiError(400, "versions_max_age_days must be 0 (no limit) to 3650");
+    const { upload_chunk_mb: chunk = 8, upload_session_ttl_hours: ttl = 24 } = change;
+    if (!Number.isInteger(chunk) || chunk < 5 || chunk > 60) throw new ApiError(400, "upload_chunk_mb must be 5 to 60");
+    if (!Number.isInteger(ttl) || ttl < 1 || ttl > 144) throw new ApiError(400, "upload_session_ttl_hours must be 1 to 144");
     state.settings = { ...state.settings, ...change };
     state.settings.fill_threshold_pct = Math.min(100, Math.max(1, state.settings.fill_threshold_pct));
     pruneVersions();

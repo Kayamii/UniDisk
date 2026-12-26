@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strconv"
 )
 
 // Config holds runtime configuration loaded from environment variables.
@@ -19,6 +20,9 @@ type Config struct {
 	EncryptionKey string
 	// DataDir holds the database and any runtime state.
 	DataDir string
+	// UploadSpoolGB is how much space large uploads to providers that only take
+	// whole files (pCloud) may use in DataDir while their parts come in.
+	UploadSpoolGB int64
 	// PublicURL optionally forces the externally reachable base URL used to
 	// build OAuth redirect URIs and presigned links (e.g.
 	// https://unidisk.example.com). If empty, the app auto-detects it from each
@@ -58,6 +62,14 @@ func getenv(key, def string) string {
 	return def
 }
 
+func getenvInt(key string, def int64) int64 {
+	n, err := strconv.ParseInt(os.Getenv(key), 10, 64)
+	if err != nil || n < 0 || n > 1<<20 {
+		return def
+	}
+	return n
+}
+
 // Load reads configuration from the environment, applying sensible defaults
 // so the app boots with zero configuration in development.
 func Load() *Config {
@@ -68,6 +80,7 @@ func Load() *Config {
 		DBPath:        getenv("UNIDISK_DB_PATH", dataDir+"/unidisk.db"),
 		JWTSecret:     os.Getenv("UNIDISK_JWT_SECRET"),
 		EncryptionKey: os.Getenv("UNIDISK_ENCRYPTION_KEY"),
+		UploadSpoolGB: getenvInt("UNIDISK_UPLOAD_SPOOL_GB", 10),
 		// Empty by default: the app auto-detects its base URL from the request
 		// (host + proxy headers), so it works by IP or DNS with no config. Set
 		// this only to force a fixed public URL.

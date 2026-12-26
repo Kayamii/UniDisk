@@ -9,7 +9,7 @@ export function UploadCard() {
   if (!u) return null;
   const pct = u.total > 0 ? (u.loaded / u.total) * 100 : 0;
   // Nothing reported yet (an empty file never reports any).
-  const starting = u.loaded === 0;
+  const starting = u.loaded === 0 && !u.retrying;
   return (
     <Card className="animate-row-in mb-5">
       <CardContent className="space-y-2 p-4">
@@ -18,6 +18,7 @@ export function UploadCard() {
           <span className="shrink-0 tabular-nums text-muted-foreground">
             {starting
               ? u.total > 0 ? "Starting…" : "Uploading…"
+              : u.retrying ? "Connection lost, trying again…"
               : `${Math.round(pct)}% · ${formatBytes(u.bps)}/s`}
           </span>
         </div>

@@ -74,6 +74,7 @@ type FileContent struct {
 	RemoteID  string
 	SizeBytes int64
 	MimeType  string
+	SHA256    string // in hex; empty if unknown
 }
 
 // Version is content a file had, or its current one (without ID and
@@ -85,6 +86,7 @@ type Version struct {
 	UploadedAt time.Time  `json:"uploaded_at"`
 	UploadedBy string     `json:"uploaded_by"` // email; empty if that user is gone
 	ReplacedAt *time.Time `json:"replaced_at,omitempty"`
+	SHA256     string     `json:"sha256,omitempty"` // in hex, if known
 
 	UploaderID int64  `json:"-"` // 0 if that user is gone
 	AccountID  int64  `json:"-"`
@@ -114,8 +116,8 @@ func (s *Store) RestoreVersion(ctx context.Context, by Caller, id, version int64
 		var at int64
 		err := tx.QueryRowContext(ctx,
 			`DELETE FROM file_versions WHERE id = ? AND file_id = ?
-			 RETURNING account_id, remote_id, size_bytes, mime_type, uploaded_by, uploaded_at`, version, id).
-			Scan(&c.AccountID, &c.RemoteID, &c.SizeBytes, &c.MimeType, &uploader, &at)
+			 RETURNING account_id, remote_id, size_bytes, mime_type, COALESCE(sha256, ''), uploaded_by, uploaded_at`, version, id).
+			Scan(&c.AccountID, &c.RemoteID, &c.SizeBytes, &c.MimeType, &c.SHA256, &uploader, &at)
 		if errors.Is(err, sql.ErrNoRows) {
 			err = ErrNotFound
 		}
@@ -161,8 +163,8 @@ func (s *Store) changeContent(ctx context.Context, c Caller, id int64, now time.
 	// Not if its account was disconnected: that content can't be reached.
 	if f.AccountID != nil && f.RemoteID != nil {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO file_versions (file_id, account_id, remote_id, size_bytes, mime_type, uploaded_by, uploaded_at, replaced_at)
-			 SELECT id, account_id, remote_id, size_bytes, mime_type,
+			`INSERT INTO file_versions (file_id, account_id, remote_id, size_bytes, mime_type, sha256, uploaded_by, uploaded_at, replaced_at)
+			 SELECT id, account_id, remote_id, size_bytes, mime_type, sha256,
 			        CASE WHEN content_at IS NULL THEN user_id ELSE content_by END, COALESCE(content_at, ?), ?
 			   FROM files WHERE id = ?`, f.CreatedAt.Unix(), now.Unix(), id); err != nil {
 			return nil, err
@@ -172,8 +174,8 @@ func (s *Store) changeContent(ctx context.Context, c Caller, id int64, now time.
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE files SET account_id = ?, remote_id = ?, size_bytes = ?, mime_type = ?, content_by = ?, content_at = ?, updated_at = ?
-		  WHERE id = ?`, content.AccountID, content.RemoteID, content.SizeBytes, content.MimeType, uploader, at, now.UTC(), id); err != nil {
+		`UPDATE files SET account_id = ?, remote_id = ?, size_bytes = ?, mime_type = ?, sha256 = NULLIF(?, ''), content_by = ?, content_at = ?, updated_at = ?
+		  WHERE id = ?`, content.AccountID, content.RemoteID, content.SizeBytes, content.MimeType, content.SHA256, uploader, at, now.UTC(), id); err != nil {
 		return nil, err
 	}
 	f, err = s.scanFile(tx.QueryRowContext(ctx, `SELECT `+fileCols+` FROM files WHERE id = ?`, id))
@@ -220,7 +222,7 @@ func forgetIndexed(ctx context.Context, tx *sql.Tx, accountID int64, remoteID st
 
 // CurrentVersion describes a file's current content.
 func (s *Store) CurrentVersion(ctx context.Context, f *File) (*Version, error) {
-	v := &Version{SizeBytes: f.SizeBytes, MimeType: f.MimeType}
+	v := &Version{SizeBytes: f.SizeBytes, MimeType: f.MimeType, SHA256: f.SHA256}
 	at := f.CreatedAt.Unix()
 	err := s.db.QueryRowContext(ctx,
 		`SELECT COALESCE(f.content_at, ?), COALESCE(u.id, 0), COALESCE(u.email, '') FROM files f
@@ -234,11 +236,11 @@ func (s *Store) CurrentVersion(ctx context.Context, f *File) (*Version, error) {
 }
 
 const versionSelect = `SELECT v.id, v.size_bytes, v.mime_type, v.uploaded_at, v.replaced_at, v.account_id, v.remote_id,
-	COALESCE(u.id, 0), COALESCE(u.email, '') FROM file_versions v LEFT JOIN users u ON u.id = v.uploaded_by `
+	COALESCE(v.sha256, ''), COALESCE(u.id, 0), COALESCE(u.email, '') FROM file_versions v LEFT JOIN users u ON u.id = v.uploaded_by `
 
 func (v *Version) scan(row interface{ Scan(...any) error }) error {
 	var uploaded, replaced int64
-	err := row.Scan(&v.ID, &v.SizeBytes, &v.MimeType, &uploaded, &replaced, &v.AccountID, &v.RemoteID, &v.UploaderID, &v.UploadedBy)
+	err := row.Scan(&v.ID, &v.SizeBytes, &v.MimeType, &uploaded, &replaced, &v.AccountID, &v.RemoteID, &v.SHA256, &v.UploaderID, &v.UploadedBy)
 	v.UploadedAt = time.Unix(uploaded, 0).UTC()
 	at := time.Unix(replaced, 0).UTC()
 	v.ReplacedAt = &at

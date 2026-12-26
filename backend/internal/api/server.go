@@ -118,6 +118,11 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	handle("GET /api/directory", s.requireSessionPrivilege(store.PrivFilesView, s.handleDirectory))
 	handle("POST /api/files/folder", s.requirePrivilege(store.PrivFilesUpload, s.handleCreateFolder))
 	handle("POST /api/files/upload", s.requirePrivilege(store.PrivFilesUpload, s.handleUpload))
+	// Large files in chunks, which can go on after a dropped connection.
+	handle("POST /api/uploads", s.requirePrivilege(store.PrivFilesUpload, s.handleStartUpload))
+	handle("GET /api/uploads/{id}", s.requirePrivilege(store.PrivFilesUpload, s.handleGetUpload))
+	handle("PUT /api/uploads/{id}", s.requirePrivilege(store.PrivFilesUpload, s.handleSendChunk))
+	handle("DELETE /api/uploads/{id}", s.requirePrivilege(store.PrivFilesUpload, s.handleCancelUpload))
 	handle("POST /api/files/move", s.requirePrivilege(store.PrivFilesUpload, s.handleMoveFiles))
 	handle("GET /api/files/{id}/download", s.requirePrivilege(store.PrivFilesDownload, s.handleDownload))
 	// Playing video and audio: a session makes an address that holds its own

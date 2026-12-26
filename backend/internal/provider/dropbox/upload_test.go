@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/unidisk/unidisk/internal/provider"
+	"github.com/unidisk/unidisk/internal/provider/providertest"
 	"golang.org/x/oauth2"
 )
 
@@ -123,6 +125,28 @@ func TestLargeUploadUsesSessionAndRecoversLostAppend(t *testing.T) {
 		}
 		if f.finished["mode"] != "add" || f.finished["autorename"] != true || f.finished["path"] != "/big.bin" {
 			t.Fatalf("commit = %v", f.finished)
+		}
+	}
+}
+
+func TestUploadInChunksGoesOnAfterLostAnswers(t *testing.T) {
+	data := randomBytes(t, chunkUnit+700)
+	f := &fakeUpload{}
+	id := providertest.SendAllTwice(f.ctx(t), t, New("k", "s"), dbxCreds, "é.bin", data, 5)
+	if id != "id:BIG" || !bytes.Equal(f.got, data) || f.maxChunk != chunkUnit || f.finished["path"] != "/é.bin" {
+		t.Fatalf("id %q, equal %v, chunks of %d, commit %v", id, bytes.Equal(f.got, data), f.maxChunk, f.finished)
+	}
+}
+
+func TestGoneSessions(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"error":{".tag":"not_found"}}`:                                          true,
+		`{"error":{".tag":"lookup_failed","lookup_failed":{".tag":"not_found"}}}`: true,
+		`{"error":{".tag":"path","path":{".tag":"insufficient_space"}}}`:          false,
+		`{"error":{".tag":"incorrect_offset","correct_offset":5}}`:                false,
+	} {
+		if got := errors.Is(gone(&provider.StatusError{Code: 409, Body: body}), provider.ErrUploadGone); got != want {
+			t.Errorf("%s: gone %v, want %v", body, got, want)
 		}
 	}
 }

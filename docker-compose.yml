@@ -31,6 +31,10 @@ services:
       # no config, and behind a reverse proxy via X-Forwarded-* headers. Set it
       # only to force a fixed URL, e.g. https://unidisk.example.com.
       UNIDISK_PUBLIC_URL: "${UNIDISK_PUBLIC_URL:-}"
+      # Reverse proxies whose X-Forwarded-For is believed; see the README.
+      UNIDISK_TRUSTED_PROXIES: "${UNIDISK_TRUSTED_PROXIES:-}"
+      # Disk space for large uploads to pCloud, in GB.
+      UNIDISK_UPLOAD_SPOOL_GB: "${UNIDISK_UPLOAD_SPOOL_GB:-10}"
       # "Connect with Google" flow: fill these from your OAuth client, or set
       # them in a .env file next to this compose file (Compose loads it auto).
       UNIDISK_GOOGLE_CLIENT_ID: "${UNIDISK_GOOGLE_CLIENT_ID:-}"

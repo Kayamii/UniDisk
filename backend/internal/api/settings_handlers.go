@@ -37,6 +37,14 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("versions_max_age_days must be 0 (no limit) to %d", store.MaxVersionsDays))
 		return
 	}
+	if n := body.UploadChunkMB; n != nil && (*n < store.MinUploadChunkMB || *n > store.MaxUploadChunkMB) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("upload_chunk_mb must be %d to %d", store.MinUploadChunkMB, store.MaxUploadChunkMB))
+		return
+	}
+	if h := body.UploadTTLHours; h != nil && (*h < 1 || *h > store.MaxUploadTTLHours) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("upload_session_ttl_hours must be 1 to %d", store.MaxUploadTTLHours))
+		return
+	}
 	// Clamp to a sane range. 100 effectively disables the soft cap (always
 	// round-robin); a tiny value pushes everything to the fallback.
 	if p := body.FillThresholdPct; p != nil {

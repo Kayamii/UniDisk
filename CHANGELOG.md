@@ -15,10 +15,23 @@ All notable changes to UniDisk are documented here. The format is based on
   Files found by a scan start over, as they may have changed. API: downloads,
   public links and older versions take a `Range` header and send an `ETag`.
 
+- **Large uploads go on after the connection breaks off**, also after a reload once
+  the same file is chosen again. Files from 16 MB on are sent in parts, so a proxy in
+  front of UniDisk no longer has to allow requests as large as the file. Admins choose the
+  size of the parts and how long an upload can go on under Storage Pool. API: `POST
+  /api/uploads`, `PUT`, `GET` and `DELETE /api/uploads/{id}`.
+- `UNIDISK_UPLOAD_SPOOL_GB` limits the disk space that large uploads to pCloud use
+  while their parts come in (10 GB by default); the other providers need none.
+- The SHA-256 of uploaded files is recorded and returned by the API as `sha256`.
+
 ### Changed
 - A public link counts a download once it starts at the beginning of the file, so
   resuming one doesn't count again. Checking a link with `HEAD` doesn't count
   either, and no longer fetches the file from its provider.
+
+### Fixed
+- `docker-compose.yml` passes `UNIDISK_TRUSTED_PROXIES` on to UniDisk. Set in
+  `.env`, it had no effect.
 
 ## [1.6.0] — 2026-12-26
 

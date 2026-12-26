@@ -53,7 +53,7 @@ form all adapt from the interface and the provider's declared schema.
 
 ## Where a file actually goes
 
-An upload never touches UniDisk's disk. The server opens a reader on the request
+An upload in one request never touches UniDisk's disk. The server opens a reader on the request
 body and a writer to the chosen provider, then copies between them.
 
 ```mermaid
@@ -76,6 +76,28 @@ sequenceDiagram
     S->>D: Record name, size, parent, account, object id
     S-->>U: 201 with the new file node
 ```
+
+Large files come in **parts**, each in a request of its own, so an upload can go on
+after a dropped connection or a restart. UniDisk opens an upload session at the
+provider (`provider.ChunkUploader`: S3 multipart, Drive resumable, sessions at
+OneDrive, Dropbox and Box) and passes every part on. A part is read whole and
+checked before the provider gets it, so at most one part per upload is in memory. Only when
+the provider has it does the session's row in `upload_sessions` move on. The row also
+holds, encrypted, what the next part needs: the provider's session, which can be
+enough to write to the account, and the state of the SHA-256. If the answer gets
+lost, on either side, the same part can be sent again.
+
+The last part completes the object, and then the file is recorded like any other
+upload. Storing a part goes on if the client leaves. If it takes over 25 seconds, as
+large files can at the end, the client is told to ask again later, because many
+proxies end longer requests. The hourly job gives up sessions that weren't
+continued in time, also at the provider. pCloud takes no parts, so for it they are
+collected in a file on UniDisk's disk, within a limit
+(`backend/internal/pool/uploads.go`, `spool.go`).
+
+The [tus](https://tus.io) protocol would do the same, but its server library stores
+to its own backends. Passing parts on to provider sessions would mean writing one for it,
+and the protocol itself is the small part.
 
 Downloads run the same path in reverse: look up which account holds the file,
 open a stream from that provider, pipe it to the client.
