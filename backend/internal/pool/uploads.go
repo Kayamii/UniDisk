@@ -449,7 +449,7 @@ func (s *Service) cleanUploads(ctx context.Context, now time.Time) {
 	if err := s.store.ForgetUploads(ctx, now); err != nil {
 		log.Printf("uploads: forget old ones: %v", err)
 	}
-	err = s.spool.clean(func(id string) (bool, error) { return s.store.UploadExists(ctx, id) }, now)
+	err = s.spool.clean(func(id string) (bool, error) { return s.store.UploadHoldsParts(ctx, id) }, now)
 	if err != nil {
 		log.Printf("uploads: clean up the spool: %v", err)
 	}

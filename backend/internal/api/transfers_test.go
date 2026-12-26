@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -60,6 +62,40 @@ func TestUploadPlaces(t *testing.T) {
 	a()
 	if err := <-got; err != nil {
 		t.Error(err)
+	}
+	// The first to ask is the first to get one, but who has enough of their own
+	// doesn't hold up the others: 1 and 2 have one, 3 has one.
+	tr = newTransfers()
+	freeA, freeB := take(1, nil), take(1, nil)
+	order := make(chan string, 3)
+	for i, who := range []struct {
+		name string
+		user int64
+	}{{"1 again", 1}, {"2 first", 2}, {"2 second", 2}} {
+		go func() {
+			_, err := tr.acquire(ctx, who.user, 2, 3)
+			order <- fmt.Sprint(who.name, err)
+		}()
+		for waiting := 0; waiting < []int{1, 1, 2}[i]; time.Sleep(time.Millisecond) {
+			tr.mu.Lock()
+			waiting = len(tr.queue)
+			if i == 1 && tr.total < 3 {
+				waiting = 0
+			}
+			tr.mu.Unlock()
+		}
+	}
+	for _, next := range []struct {
+		free func()
+		want string
+	}{{func() {}, "2 first<nil>"}, {freeA, "1 again<nil>"}, {freeB, "2 second<nil>"}} {
+		next.free()
+		if got := <-order; got != next.want {
+			t.Errorf("%s got a place, want %s", got, next.want)
+		}
+	}
+	if len(tr.queue) != 0 || tr.total != 3 {
+		t.Errorf("%d wait, %d places taken", len(tr.queue), tr.total)
 	}
 	gone, cancel := context.WithCancel(ctx)
 	cancel()
@@ -137,6 +173,62 @@ func TestUploadLimits(t *testing.T) {
 	}
 }
 
+// A client that hangs or leaves gives its place back. Storing may take longer.
+func TestStalledUpload(t *testing.T) {
+	old := receiveStalled
+	receiveStalled = 200 * time.Millisecond
+	t.Cleanup(func() { receiveStalled = old })
+	e := newMatrixEnv(t)
+	ts := httptest.NewServer(e.handler)
+	defer ts.Close()
+	send := func(method, path, body string, length int) net.Conn {
+		t.Helper()
+		conn, err := net.Dial("tcp", ts.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+		_, _ = fmt.Fprintf(conn, "%s %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nX-Filename: f\r\nContent-Length: %d\r\n\r\n%s",
+			method, path, e.tok["owner"], length, body)
+		return conn
+	}
+	taken := func(want int) {
+		t.Helper()
+		for i := 0; ; i++ {
+			e.srv.transfers.mu.Lock()
+			n := e.srv.transfers.total
+			e.srv.transfers.mu.Unlock()
+			if n == want {
+				return
+			}
+			if i > 1000 {
+				t.Fatalf("%d places taken, want %d", n, want)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	for _, target := range []string{"POST /api/files/upload", "PUT /api/files/" + itoa(e.item["inside"]) + "/content"} {
+		method, path, _ := strings.Cut(target, " ")
+		hung := send(method, path, "abc", 10)
+		taken(1)
+		if answer, err := http.ReadResponse(bufio.NewReader(hung), nil); err == nil && answer.StatusCode < 400 {
+			t.Errorf("%s: %d", target, answer.StatusCode)
+		}
+		taken(0)
+		left := send(method, path, "abc", 10)
+		taken(1)
+		_ = left.Close()
+		taken(0)
+	}
+	e.prov.UploadHook = func() { time.Sleep(3 * receiveStalled) }
+	slow := send("POST", "/api/files/upload", "abc", 3)
+	if answer, err := http.ReadResponse(bufio.NewReader(slow), nil); err != nil || answer.StatusCode != http.StatusCreated {
+		t.Errorf("slow to store: %v %v", answer, err)
+	}
+	taken(0)
+}
+
 // stopWriter calls during once something was written.
 type stopWriter struct {
 	*httptest.ResponseRecorder
@@ -172,13 +264,24 @@ func TestTransfers(t *testing.T) {
 	for _, u := range e.transfers("owner").Uploads {
 		byID[u.ID] = u
 	}
-	if len(byID) != 2 || byID[active.ID].Offset != 4 || byID[ended.ID].Status != "completed" || byID[ended.ID].File == nil {
+	if len(byID) != 2 || byID[active.ID].Offset != 4 || byID[ended.ID].Status != "completed" || !byID[active.ID].Sending || byID[ended.ID].Sending {
 		t.Errorf("uploads %+v", byID)
 	}
 	for _, actor := range []string{"admin", "adminKey", "editUser"} {
 		if tr := e.transfers(actor); len(tr.Uploads) != 0 {
 			t.Errorf("%s sees %+v", actor, tr.Uploads)
 		}
+	}
+
+	// Unfinished ones come first, even if others were used since.
+	if l := e.transfers("owner").Uploads; l[0].ID != active.ID {
+		t.Errorf("%s comes first", l[0].ID)
+	}
+	if err := e.store.AdvanceUpload(context.Background(), active.ID, 4, "", time.Now().Add(-time.Minute), time.Now().Add(23*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if l := e.transfers("owner").Uploads; l[0].ID != active.ID || l[0].Sending {
+		t.Errorf("a minute later: %+v", l)
 	}
 
 	// The history lasts a week.

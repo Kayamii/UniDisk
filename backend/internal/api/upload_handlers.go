@@ -31,6 +31,8 @@ type uploadView struct {
 	Status    string `json:"status"` // active, completed or failed
 	// Busy: the last chunk sent is still being stored. Ask again.
 	Busy bool `json:"busy,omitempty"`
+	// Sending: a part is on its way, or came in just now.
+	Sending bool `json:"sending,omitempty"`
 	// Error: why it failed, or while it's active, why the last part wasn't stored.
 	Error string `json:"error,omitempty"`
 	// What it became, unless that's gone by now.
@@ -42,9 +44,22 @@ type uploadView struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-func (s *Server) viewUpload(r *http.Request, u *store.UploadSession, busy bool) uploadView {
+// betweenParts is how long a client may take from one part to the next.
+const betweenParts = 15 * time.Second
+
+func (s *Server) describeUpload(u *store.UploadSession, busy bool) uploadView {
 	v := uploadView{ID: u.ID, Name: u.Name, ParentID: u.ParentID, SizeBytes: u.SizeBytes, ChunkSize: u.ChunkSize, Offset: u.Offset,
-		Status: u.Status, Busy: busy && u.Status == store.UploadActive, Error: u.Error, Replaced: u.Replaced, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt, ExpiresAt: u.ExpiresAt}
+		Status: u.Status, Error: u.Error, Replaced: u.Replaced, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt, ExpiresAt: u.ExpiresAt}
+	if u.Status == store.UploadActive {
+		v.Busy = busy
+		v.Sending = busy || s.receiving.active(u.ID) || time.Since(u.UpdatedAt) < betweenParts
+	}
+	return v
+}
+
+// viewUpload is describeUpload with the file that it became.
+func (s *Server) viewUpload(r *http.Request, u *store.UploadSession, busy bool) uploadView {
+	v := s.describeUpload(u, busy)
 	if u.FileID != nil {
 		if level, err := s.store.Access(r.Context(), s.caller(r), *u.FileID); err == nil && level != store.AccessNone {
 			v.File, _ = s.store.FileByID(r.Context(), *u.FileID)
@@ -191,7 +206,7 @@ func (s *Server) handleSendChunk(w http.ResponseWriter, r *http.Request) {
 	// back its own.
 	body, done := s.receiving.receive(w, r, u.ID)
 	defer done()
-	release, ok := s.uploadSlot(w, r, u.ChunkSize)
+	release, ok := s.uploadSlot(w, r, body)
 	if !ok {
 		return
 	}

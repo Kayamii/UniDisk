@@ -14,8 +14,6 @@ import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 
 const REFRESH = 5000;
-/** A part came in so recently that something is probably still sending it. */
-const RECENT = 90_000;
 
 /** TransfersPage lists what's being uploaded and downloaded, and what became of it. */
 export function TransfersPage() {
@@ -41,7 +39,7 @@ export function TransfersPage() {
   // What this window does is known better here.
   const mine = new Set(jobs.map((j) => j.session));
   const others = (server?.uploads ?? []).filter((u) => !mine.has(u.id));
-  const elsewhere = others.filter((u) => u.status === "active" && (u.busy || Date.now() - Date.parse(u.updated_at) < RECENT));
+  const elsewhere = others.filter((u) => u.status === "active" && u.sending);
   const interrupted = others.filter((u) => u.status === "active" && !elsewhere.includes(u));
   const ended = others.filter((u) => u.status !== "active");
   const downloads = server?.downloads ?? [];
@@ -53,13 +51,19 @@ export function TransfersPage() {
     picker.current?.click();
   }
 
-  function picked(file: File | undefined) {
+  async function picked(file: File | undefined) {
     const u = resuming.current;
     if (!file || !u) return;
     if (file.size !== u.size_bytes) {
       toast.error("That’s another file", { description: `${u.name} has ${u.size_bytes.toLocaleString()} bytes, this one ${file.size.toLocaleString()}.` });
       return;
     }
+    // Something else of the same size would end up as a mix of both.
+    if (file.name !== u.name && !(await confirm({
+      title: "Is it the same file?",
+      description: `This one is called ${file.name}, and the upload ${u.name}. They have the same size, but if what’s in them differs, the result can’t be used.`,
+      confirmLabel: "It’s the same",
+    }))) return;
     uploads.resume(u, file);
   }
 
@@ -84,7 +88,7 @@ export function TransfersPage() {
         <p className="text-sm text-muted-foreground">What’s being sent and received, and large uploads of the last 7 days.</p>
       </div>
       <input ref={picker} type="file" className="hidden" aria-label="The file to go on with"
-        onChange={(e) => { picked(e.target.files?.[0]); e.target.value = ""; }} />
+        onChange={(e) => { void picked(e.target.files?.[0]); e.target.value = ""; }} />
 
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {none && (server || error) && !error && (

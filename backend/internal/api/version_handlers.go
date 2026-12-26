@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math"
 	"net/http"
 	"strconv"
 
@@ -112,12 +111,13 @@ func (s *Server) replaceContent(w http.ResponseWriter, r *http.Request, id int64
 		refuseUpload(w, r, http.StatusBadRequest, store.ErrNotAFile.Error())
 		return
 	}
-	release, ok := s.uploadSlot(w, r, math.MaxInt64)
+	body := watched(w, r)
+	release, ok := s.uploadSlot(w, r, body)
 	if !ok {
 		return
 	}
 	defer release()
-	updated, err := s.pool.Replace(r.Context(), s.caller(r), f, uploadSize(r), uploadType(r, f.Name), r.Body)
+	updated, err := s.pool.Replace(r.Context(), s.caller(r), f, uploadSize(r), uploadType(r, f.Name), body)
 	if err != nil {
 		uploadFailed(w, f.Name, err)
 		return

@@ -570,9 +570,11 @@ jq -r '.error // "uploaded, sha256 \(.file.sha256)"' <<<"$up"
 
 Each user can have 4 uploads on their way at a time, and all users together 32. Another
 one waits up to 10 seconds for its turn, and is then refused with `429` and
-`Retry-After`. The app sends one file after another, so this is about scripts and
-several windows. Change it under **Storage Pool**, the total with
-`PUT /api/settings` (`max_concurrent_uploads`, up to 512).
+`Retry-After`, after up to 60 MB of it were read. Who came first goes first. The app
+sends one file after another and waits for its turn, so this is about scripts that
+send several at a time. An upload that stalls for a minute is given up. Change the
+limit under **Storage Pool**, the total with `PUT /api/settings`
+(`max_concurrent_uploads`, up to 512).
 
 UniDisk computes the SHA-256 of everything uploaded, in parts or not. The API
 returns it as `sha256` with the file.

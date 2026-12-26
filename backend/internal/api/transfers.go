@@ -25,13 +25,13 @@ type transfers struct {
 	mu        sync.Mutex
 	uploads   map[int64]int // by user
 	total     int
-	freed     chan struct{} // closed when an upload ends
+	queue     []*waiter
 	downloads map[int64]*download
 	nextID    int64
 }
 
 func newTransfers() *transfers {
-	return &transfers{uploads: map[int64]int{}, freed: make(chan struct{}), downloads: map[int64]*download{}}
+	return &transfers{uploads: map[int64]int{}, downloads: map[int64]*download{}}
 }
 
 // uploadWait is how long an upload waits for others to end before it's refused.
@@ -39,29 +39,56 @@ var uploadWait = 10 * time.Second
 
 var errTooManyUploads = errors.New("too many uploads at a time")
 
-// acquire waits for a place among the user's uploads and everyone's. The
-// returned function gives it back; calling it again does nothing.
+// waiter is an upload that waits for a place.
+type waiter struct {
+	user              int64
+	perUser, everyone int
+	granted           chan struct{} // closed once it has one
+}
+
+// acquire waits for a place among the user's uploads and everyone's; who came
+// first gets it first. The returned function gives it back; calling it again
+// does nothing.
 func (t *transfers) acquire(ctx context.Context, user int64, perUser, everyone int) (release func(), err error) {
-	give := time.NewTimer(uploadWait)
-	defer give.Stop()
-	for {
-		t.mu.Lock()
-		if t.uploads[user] < perUser && t.total < everyone {
-			t.uploads[user]++
-			t.total++
-			t.mu.Unlock()
-			return sync.OnceFunc(func() { t.release(user) }), nil
-		}
-		freed := t.freed
-		t.mu.Unlock()
-		select {
-		case <-freed:
-		case <-give.C:
-			return nil, errTooManyUploads
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+	w := &waiter{user: user, perUser: perUser, everyone: everyone, granted: make(chan struct{})}
+	t.mu.Lock()
+	t.queue = append(t.queue, w)
+	t.grant()
+	t.mu.Unlock()
+
+	giveUp := time.NewTimer(uploadWait)
+	defer giveUp.Stop()
+	select {
+	case <-w.granted:
+	case <-giveUp.C:
+		err = errTooManyUploads
+	case <-ctx.Done():
+		err = ctx.Err()
 	}
+	if err != nil {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if i := slices.Index(t.queue, w); i >= 0 {
+			t.queue = slices.Delete(t.queue, i, i+1)
+			return nil, err
+		}
+		// It got one just now.
+	}
+	return sync.OnceFunc(func() { t.release(user) }), nil
+}
+
+// grant gives free places to those who wait. Who has too many of their own
+// doesn't hold up the others. t.mu is held.
+func (t *transfers) grant() {
+	t.queue = slices.DeleteFunc(t.queue, func(w *waiter) bool {
+		if t.uploads[w.user] >= w.perUser || t.total >= w.everyone {
+			return false
+		}
+		t.uploads[w.user]++
+		t.total++
+		close(w.granted)
+		return true
+	})
 }
 
 func (t *transfers) release(user int64) {
@@ -71,14 +98,16 @@ func (t *transfers) release(user int64) {
 		delete(t.uploads, user)
 	}
 	t.total--
-	close(t.freed)
-	t.freed = make(chan struct{})
+	t.grant()
 }
 
+const refusedMax = store.MaxUploadChunkMB << 20
+
 // uploadSlot is acquire for a request, with the limits from the settings. If
-// there's no place, it answers and returns false. It reads up to length bytes of
-// the body then; see refuseUpload.
-func (s *Server) uploadSlot(w http.ResponseWriter, r *http.Request, length int64) (release func(), ok bool) {
+// there's no place, it answers and returns false. It reads the body before that,
+// as in refuseUpload, but no more than refusedMax: a browser sends larger files
+// in parts.
+func (s *Server) uploadSlot(w http.ResponseWriter, r *http.Request, body io.Reader) (release func(), ok bool) {
 	set, err := s.store.GetSettings(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not load settings")
@@ -92,7 +121,7 @@ func (s *Server) uploadSlot(w http.ResponseWriter, r *http.Request, length int64
 		return nil, false // the client has left
 	}
 	if err != nil {
-		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, length))
+		_, _ = io.Copy(io.Discard, io.LimitReader(body, refusedMax))
 		w.Header().Set("Retry-After", "5")
 		writeError(w, http.StatusTooManyRequests, "too many uploads at a time; try again when others are done")
 		return nil, false
@@ -176,7 +205,8 @@ func (t *transfers) downloadsOf(user int64) []downloadView {
 }
 
 // handleTransfers lists the caller's uploads in parts, unfinished ones and
-// those that ended in the last days, and their downloads on the way.
+// those that ended in the last days, and their downloads on the way. Pages ask
+// for it every few seconds, so it doesn't look up what the uploads became.
 func (s *Server) handleTransfers(w http.ResponseWriter, r *http.Request) {
 	uploads, err := s.store.Uploads(r.Context(), userID(r), time.Now())
 	if err != nil {
@@ -186,7 +216,7 @@ func (s *Server) handleTransfers(w http.ResponseWriter, r *http.Request) {
 	}
 	views := make([]uploadView, len(uploads))
 	for i, u := range uploads {
-		views[i] = s.viewUpload(r, u, s.pool.UploadBusy(u.ID))
+		views[i] = s.describeUpload(u, s.pool.UploadBusy(u.ID))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"uploads": views, "downloads": s.transfers.downloadsOf(userID(r))})
 }

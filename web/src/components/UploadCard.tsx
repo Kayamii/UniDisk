@@ -9,9 +9,15 @@ import { Progress } from "@/components/ui/progress";
 // Nothing reported yet (an empty file never reports any).
 const starting = (u: UploadJob) => u.loaded === 0 && !u.retrying;
 
+const RETRYING = {
+  connection: "Connection lost, trying again…",
+  server: "Storage problem, trying again…",
+  turn: "Waiting for other uploads…",
+};
+
 /** How an upload is going, in a few words. */
 export function uploadState(u: UploadJob): string {
-  if (u.retrying) return u.retrying === "connection" ? "Connection lost, trying again…" : "Storage problem, trying again…";
+  if (u.retrying) return RETRYING[u.retrying];
   if (starting(u)) return u.total > 0 ? "Starting…" : "Uploading…";
   return `${Math.floor((u.loaded / Math.max(1, u.total)) * 100)}% · ${formatBytes(u.bps)}/s`;
 }

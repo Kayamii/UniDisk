@@ -240,8 +240,10 @@ export interface UploadSession {
   status: "active" | "completed" | "failed";
   /** The last chunk is still being stored. */
   busy?: boolean;
+  /** A part is on its way, or came in just now. */
+  sending?: boolean;
   error?: string;
-  /** What it became, unless that's gone by now. */
+  /** What it became, except in the list of transfers, unless that's gone by now. */
   file?: FileNode;
   /** Its content became a new version of a file. */
   replaced?: boolean;
