@@ -234,9 +234,10 @@ func (s *Service) upload(ctx context.Context, name string, size int64, mimeType 
 type Content struct {
 	Size     int64
 	MimeType string
-	// ETag is a strong HTTP entity tag for uploaded content: replacing it makes
-	// a new object. For content found by a scan it's a weak one, as that can
-	// change at the provider without UniDisk knowing.
+	// ETag is a strong HTTP entity tag for uploaded content, as replacing it in
+	// UniDisk makes a new object. Should someone change that object at the
+	// provider, OpenRange notices if the size is another one. Content found by a
+	// scan is expected to change there, so it has a weak tag.
 	ETag string
 
 	accountID int64
@@ -291,7 +292,7 @@ func (c *Content) OpenRange(ctx context.Context, offset, length int64) (io.ReadC
 	if !ok {
 		return nil, fmt.Errorf("%s can't send parts of files", p.Name())
 	}
-	return rr.DownloadRange(ctx, creds, c.remoteID, offset, length)
+	return rr.DownloadRange(ctx, creds, c.remoteID, offset, length, c.Size)
 }
 
 func (c *Content) provider(ctx context.Context) (provider.Provider, map[string]string, error) {

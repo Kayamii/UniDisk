@@ -47,14 +47,14 @@ func TestDownloadRange(t *testing.T) {
 		b, _ := io.ReadAll(rc)
 		return string(b)
 	}
-	if got := read(p.DownloadRange(ctx, creds, "123", 2, 4)); got != "2345" || asked != "bytes=2-5" {
+	if got := read(p.DownloadRange(ctx, creds, "123", 2, 4, 10)); got != "2345" || asked != "bytes=2-5" {
 		t.Errorf("part = %q, asked for %q", got, asked)
 	}
 	if got := read(p.Download(ctx, creds, "123")); got != "0123456789" || asked != "" {
 		t.Errorf("whole = %q, asked for %q", got, asked)
 	}
 	size = 1
-	if _, err := p.DownloadRange(ctx, creds, "123", 2, 4); !errors.Is(err, provider.ErrContentChanged) {
+	if _, err := p.DownloadRange(ctx, creds, "123", 2, 4, 10); !errors.Is(err, provider.ErrContentChanged) {
 		t.Errorf("of a file that is smaller now: %v, want ErrContentChanged", err)
 	}
 }

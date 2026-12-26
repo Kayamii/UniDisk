@@ -23,6 +23,7 @@ func TestRangeBody(t *testing.T) {
 		{"more than asked for", 206, "bytes 2-9/10", "23456789", "2345", nil},
 		{"range ignored", 200, "", all, "2345", nil},
 		{"smaller now", 206, "bytes 2-3/4", "23", "", ErrContentChanged},
+		{"larger now", 206, "bytes 2-5/11", "2345", "", ErrContentChanged},
 		{"ends before", 416, "bytes */1", "", "", ErrContentChanged},
 		{"range ignored, ends before", 200, "", "0", "", ErrContentChanged},
 		{"another part", 206, "bytes 0-3/10", "0123", "", nil},
@@ -35,7 +36,7 @@ func TestRangeBody(t *testing.T) {
 				io.Reader
 				io.Closer
 			}{strings.NewReader(c.body), closer(func() { closed = true })}}
-		rc, err := RangeBody(resp, 2, 4)
+		rc, err := RangeBody(resp, 2, 4, 10)
 		if c.want == "" {
 			if err == nil || (c.err != nil && !errors.Is(err, c.err)) || !closed {
 				t.Errorf("%s: err %v, closed %v; want an error (%v) and the body closed", c.name, err, closed, c.err)

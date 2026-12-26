@@ -83,7 +83,7 @@ func TestDownloadParts(t *testing.T) {
 		t.Errorf("a stranger asking for a part: %d, want 404", r.Code)
 	}
 	calls := len(e.prov.Ranges())
-	if r := e.as("owner", http.MethodHead, path, nil, map[string]string{"Range": "bytes=0-1"}); r.Code != 206 || r.Header().Get("Content-Length") != "2" || len(e.prov.Ranges()) != calls {
+	if r := e.as("owner", http.MethodHead, path, nil, map[string]string{"Range": "bytes=0-1"}); r.Code != 200 || r.Header().Get("Content-Length") != "21" || len(e.prov.Ranges()) != calls {
 		t.Errorf("HEAD: %d %v, provider asked %d times", r.Code, r.Header(), len(e.prov.Ranges())-calls)
 	}
 
@@ -106,6 +106,18 @@ func TestDownloadParts(t *testing.T) {
 	}
 	if r := get("admin", found, map[string]string{"Range": "bytes=0-1", "If-Range": weak}); r.Code != 200 {
 		t.Errorf("resuming an indexed file: %d, want 200", r.Code)
+	}
+}
+
+// A file changed at its provider: no part of it is passed off as the old content.
+func TestPartOfAChangedFile(t *testing.T) {
+	e := newMatrixEnv(t)
+	for _, id := range e.prov.Uploads() {
+		e.prov.Edit(id, []byte("something else, and much longer than before"))
+	}
+	r := e.as("owner", http.MethodGet, "/api/files/"+itoa(e.item["inside"])+"/download", nil, map[string]string{"Range": "bytes=8-9"})
+	if r.Code != http.StatusConflict {
+		t.Errorf("part: %d %q, want 409", r.Code, r.Body)
 	}
 }
 
@@ -170,7 +182,11 @@ func TestStream(t *testing.T) {
 	if c := e.as("player", http.MethodGet, "/api/files", nil, nil).Code; c != 401 {
 		t.Errorf("signing in with it: %d, want 401", c)
 	}
-	for _, bad := range []string{e.tok["viewUser"], token + "x", "x"} {
+	if c := start("adminKey", e.item["public"]).Code; c != 403 {
+		t.Errorf("an API key: %d, want 403", c)
+	}
+	state, _ := e.tokens.IssueState(e.adminID, 0)
+	for _, bad := range []string{e.tok["viewUser"], state, token + "x", "x"} {
 		if c := play("/api/stream/" + bad).Code; c != 404 {
 			t.Errorf("playing with another token: %d, want 404", c)
 		}

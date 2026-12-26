@@ -446,12 +446,12 @@ func (p *Provider) Download(ctx context.Context, creds map[string]string, remote
 }
 
 // DownloadRange implements provider.RangeReader.
-func (p *Provider) DownloadRange(ctx context.Context, creds map[string]string, remoteID string, offset, length int64) (io.ReadCloser, error) {
+func (p *Provider) DownloadRange(ctx context.Context, creds map[string]string, remoteID string, offset, length, size int64) (io.ReadCloser, error) {
 	resp, err := p.get(ctx, creds, remoteID, provider.RangeHeader(offset, length))
 	if err != nil {
 		return nil, err
 	}
-	return provider.RangeBody(resp, offset, length)
+	return provider.RangeBody(resp, offset, length, size)
 }
 
 // get requests an object, or the part of it that the Range header names. An

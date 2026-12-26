@@ -135,7 +135,7 @@ func (p *Provider) Download(ctx context.Context, creds map[string]string, remote
 }
 
 // DownloadRange implements provider.RangeReader.
-func (p *Provider) DownloadRange(ctx context.Context, creds map[string]string, remoteID string, offset, length int64) (io.ReadCloser, error) {
+func (p *Provider) DownloadRange(ctx context.Context, creds map[string]string, remoteID string, offset, length, size int64) (io.ReadCloser, error) {
 	client, bucket, err := p.clientFor(ctx, creds)
 	if err != nil {
 		return nil, err
@@ -150,12 +150,12 @@ func (p *Provider) DownloadRange(ctx context.Context, creds map[string]string, r
 		return nil, fmt.Errorf("download from s3: %w", err)
 	}
 	// Some compatible servers ignore the range and send everything.
-	resp := &http.Response{StatusCode: http.StatusOK, Body: out.Body, Header: http.Header{}}
+	resp := &http.Response{StatusCode: http.StatusOK, Body: out.Body, Header: http.Header{}, ContentLength: aws.ToInt64(out.ContentLength)}
 	if out.ContentRange != nil {
 		resp.StatusCode = http.StatusPartialContent
 		resp.Header.Set("Content-Range", *out.ContentRange)
 	}
-	return provider.RangeBody(resp, offset, length)
+	return provider.RangeBody(resp, offset, length, size)
 }
 
 func (p *Provider) Delete(ctx context.Context, creds map[string]string, remoteID string) error {

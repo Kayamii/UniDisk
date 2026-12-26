@@ -25,7 +25,7 @@ func TestDownloadRange(t *testing.T) {
 	creds := map[string]string{"access_key_id": "a", "secret_access_key": "s", "bucket": "b", "region": "us-east-1", "endpoint": srv.URL}
 	p := New()
 	for _, ignore = range []bool{false, true} {
-		rc, err := p.DownloadRange(context.Background(), creds, "k", 2, 4)
+		rc, err := p.DownloadRange(context.Background(), creds, "k", 2, 4, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -36,7 +36,7 @@ func TestDownloadRange(t *testing.T) {
 		}
 	}
 	ignore, content = false, content[:1]
-	if _, err := p.DownloadRange(context.Background(), creds, "k", 2, 4); !errors.Is(err, provider.ErrContentChanged) {
+	if _, err := p.DownloadRange(context.Background(), creds, "k", 2, 4, 10); !errors.Is(err, provider.ErrContentChanged) {
 		t.Errorf("of an object that is smaller now: %v, want ErrContentChanged", err)
 	}
 }

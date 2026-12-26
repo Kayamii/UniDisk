@@ -215,7 +215,7 @@ func (f *Fake) Download(_ context.Context, _ map[string]string, remoteID string)
 }
 
 // DownloadRange implements provider.RangeReader.
-func (f *Fake) DownloadRange(_ context.Context, _ map[string]string, remoteID string, offset, length int64) (io.ReadCloser, error) {
+func (f *Fake) DownloadRange(_ context.Context, _ map[string]string, remoteID string, offset, length, size int64) (io.ReadCloser, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	b, ok := f.content[remoteID]
@@ -223,7 +223,7 @@ func (f *Fake) DownloadRange(_ context.Context, _ map[string]string, remoteID st
 		return nil, errors.New("fake: no such object")
 	}
 	f.ranges = append(f.ranges, provider.RangeHeader(offset, length))
-	if offset+length > int64(len(b)) {
+	if size != int64(len(b)) {
 		return nil, provider.ErrContentChanged
 	}
 	return io.NopCloser(bytes.NewReader(b[offset : offset+length])), nil

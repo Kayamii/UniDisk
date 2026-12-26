@@ -83,7 +83,10 @@ func rangeNumber(s string) (int64, bool) {
 // that asks for the rest is still the same use.
 func serveContent(w http.ResponseWriter, r *http.Request, name string, asInline bool, c *pool.Content, started func()) {
 	h := w.Header()
-	part, err := requestedRange(r.Header, c.Size, c.ETag)
+	part, err := byteRange{length: c.Size}, error(nil)
+	if r.Method == http.MethodGet { // HTTP defines ranges for no other method
+		part, err = requestedRange(r.Header, c.Size, c.ETag)
+	}
 	if err != nil {
 		h.Set("Content-Range", fmt.Sprintf("bytes */%d", c.Size))
 		writeError(w, http.StatusRequestedRangeNotSatisfiable, "the file ends before the part you asked for")
@@ -141,7 +144,8 @@ func downloadFailed(w http.ResponseWriter, name string, err error) {
 	case errors.Is(err, pool.ErrNotDownloadable):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, provider.ErrContentChanged):
-		writeError(w, http.StatusBadGateway, "the file was changed at its storage provider; scan the account again to see it as it is now")
+		// Not a 5xx: trying again won't help.
+		writeError(w, http.StatusConflict, "the file was changed at its storage provider, so it can only be downloaded whole; if a scan found it there, scan the account again")
 	default:
 		log.Printf("download of %q failed: %v", name, err)
 		writeError(w, http.StatusBadGateway, "download failed: the storage provider returned an error")

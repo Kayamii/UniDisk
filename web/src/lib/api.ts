@@ -730,7 +730,7 @@ export const api = {
   },
 };
 
-/** How often a broken download is picked up again without getting any further. */
+/** How often a broken download is tried again without getting any further. */
 const DOWNLOAD_RETRIES = 5;
 
 /**
@@ -740,6 +740,7 @@ const DOWNLOAD_RETRIES = 5;
 async function fetchContent(path: string, onProgress?: (p: { loaded: number; total: number }) => void): Promise<{ blob: Blob; type: string }> {
   let chunks: BlobPart[] = [];
   let loaded = 0;
+  let furthest = 0;
   let total = 0;
   let etag = "";
   let type = "";
@@ -748,12 +749,13 @@ async function fetchContent(path: string, onProgress?: (p: { loaded: number; tot
     const headers: Record<string, string> = {};
     const token = getToken();
     if (token) headers["Authorization"] = `Bearer ${token}`;
-    if (loaded) Object.assign(headers, { Range: `bytes=${loaded}-`, "If-Range": etag });
+    // A weak tag doesn't say for sure that the content is still the same.
+    if (loaded && etag && !etag.startsWith("W/")) Object.assign(headers, { Range: `bytes=${loaded}-`, "If-Range": etag });
     try {
       const res = await fetch(path, { headers });
       if (!res.ok) {
-        // A proxy, or UniDisk starting again: worth another try once some of it is here.
-        if (loaded && res.status >= 500 && failures < DOWNLOAD_RETRIES) continue;
+        // A proxy, or UniDisk starting again: worth another try once some of it was here.
+        if (furthest && res.status >= 500 && failures < DOWNLOAD_RETRIES) continue;
         throw new ApiError(res.status, await errorOf(res));
       }
       if (res.status !== 206) {
@@ -765,17 +767,16 @@ async function fetchContent(path: string, onProgress?: (p: { loaded: number; tot
       const reader = res.body!.getReader();
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) return { blob: new Blob(chunks), type };
+        if (done) return { blob: new Blob(chunks, { type }), type };
         chunks.push(value);
         loaded += value.length;
-        failures = 0;
+        if (loaded > furthest) [furthest, failures] = [loaded, 0];
         onProgress?.({ loaded, total });
       }
     } catch (e) {
       if (e instanceof ApiError) throw e;
-      // Nothing to go on from: it doesn't work at all, or can't be resumed.
-      if (!loaded || !etag || etag.startsWith("W/") || failures >= DOWNLOAD_RETRIES) {
-        throw new ApiError(0, loaded ? "the connection broke off" : "network error");
+      if (!furthest || failures >= DOWNLOAD_RETRIES) {
+        throw new ApiError(0, furthest ? "the connection broke off" : "network error");
       }
     }
   }

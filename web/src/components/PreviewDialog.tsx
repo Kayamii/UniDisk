@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type SyntheticEvent } from "react";
 import { Download, FileQuestion, Loader2 } from "lucide-react";
 import { api, type FileNode } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -73,7 +73,10 @@ export function PreviewDialog({
     };
   }, [open, file]);
 
-  const cantPlay = () => setError("This browser can’t play this file. Download it to open it in another app.");
+  const cantPlay = (e: SyntheticEvent<HTMLMediaElement>) => setError(
+    e.currentTarget.error?.code === MediaError.MEDIA_ERR_NETWORK
+      ? "The connection broke off. Close this and open the file again to go on."
+      : "This file can’t be played here. Your browser may not know its format: download it to open it in another app.");
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
