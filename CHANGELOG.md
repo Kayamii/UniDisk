@@ -6,28 +6,45 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.5.0] — 2026-12-26
+
+Everyday file work gets easier: move files and folders, sort and filter them,
+and get back to recent files and favorites. Admins see what takes the space. The
+upgrade migrates the database, after a backup, and can only be undone by
+restoring that backup. Read
+[Upgrading](https://github.com/Kayamii/UniDisk/blob/v1.5.0/docs/UPGRADING.md#from-140-to-150)
+first.
+
 ### Added
 - **Move files and folders**: with **Move to…** in an item's menu, or by dragging
   onto a folder or the path above the list. Select several with the checkboxes,
   or with Ctrl, Cmd or Shift held. When a move changes who owns the items or who
-  can open them, UniDisk says so first. Files found by a scan stay where their
-  provider has them. API: `POST /api/files/move`.
-- **Sort folders** by name, size, date or type, by clicking a column's title or
-  with the menu above the list, and **show only one type of file** in a folder.
+  can open them, UniDisk says so first. People with *Can edit* on a folder can
+  move what's inside it, between its owner's folders they can edit. Files found by
+  a scan stay where their provider has them. API: `POST /api/files/move`.
+- **Sort folders** by name, size or date by clicking a column's title, or also by
+  type with the menu above the list, and **show only one type of file** in a folder.
   Search results can also be sorted by clicking a title. API: `sort`, `order` and
   `type` on `GET /api/files`.
 - **Recent**: the files you last opened, downloaded or uploaded. Only you see
-  your list. API: `GET /api/files/recent`.
-- **Favorites**: click the star next to a file or folder, also one that is shared
-  with you or indexed, to find it under Favorites. API:
-  `GET /api/files/favorites` and `PUT`/`DELETE /api/files/{id}/favorite`.
+  your list. API: `GET /api/files/recent` (signed-in sessions only).
+- **Favorites**: click the star next to a file or folder, or choose **Add to
+  favorites** in its menu, to find it under Favorites. This also works for what is
+  shared with you or indexed. API: `GET /api/files/favorites` and
+  `PUT`/`DELETE /api/files/{id}/favorite` (signed-in sessions only).
 - **What's stored**: Storage Pool shows what takes the space, by type and by how
-  it got there (uploaded or indexed), how many files each account has, and the
-  largest files. API: `content` in `GET /api/stats`.
+  it got there (uploaded or indexed), how many files each account has, and, for
+  people who can see all files, the largest ones. API: `content` in
+  `GET /api/stats`.
 
 ### Changed
 - On phones, the search box has its own line, and a file's size is under its name.
-- The upgrade adds two tables to the database, after a backup.
+- For roles and API keys, the upload privilege's label now says that it also covers
+  renaming, moving and sharing.
+- `GET /api/files` answers 400 to a `sort`, `order` or `type` it doesn't know.
+  Before, it ignored them.
+- The database moves to schema version 7, after a backup. Earlier versions
+  can't use it afterwards.
 
 ## [1.4.0] — 2026-12-24
 
@@ -355,7 +372,8 @@ First stable release. 🎉
 - Single container (Go API + React SPA + SQLite). Multi-arch images
   (`linux/amd64`, `linux/arm64`) on GHCR and Docker Hub.
 
-[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.5.0
 [1.4.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.4.0
 [1.3.1]: https://github.com/Kayamii/UniDisk/releases/tag/v1.3.1
 [1.3.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.3.0

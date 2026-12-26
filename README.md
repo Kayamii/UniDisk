@@ -81,9 +81,9 @@ without caring where each file physically lives.
 
 ### One file manager over every account
 
-Folders, drag-and-drop upload, search, grid/list views, move, rename, delete. Nothing
-here tells you which cloud account a file lives on, because you don't need to
-know.
+Folders, drag-and-drop upload, search, sorting, favorites, grid/list views, move,
+rename, delete. Nothing here tells you which cloud account a file lives on,
+because you don't need to know.
 
 ![File manager](docs/screenshots/files.png)
 
@@ -100,7 +100,8 @@ know.
 
 Five free tiers add up to one 87 GB drive. Connect another account and the total
 grows — no migration, no reshuffling. The fill threshold below drives which
-account each new upload is routed to.
+account each new upload is routed to. The same page shows what takes the space,
+by type, and the largest files.
 
 ![Storage pool](docs/screenshots/pool.png)
 
