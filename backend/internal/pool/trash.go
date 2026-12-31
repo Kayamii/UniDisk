@@ -88,80 +88,15 @@ func (s *Service) Purge(ctx context.Context, items []store.Trashed) error {
 	return nil
 }
 
-const (
-	purgeEvery = time.Hour
-	purgeFirst = time.Minute // after the start
-)
-
-// Purger deletes items for good when their time in the recycle bin is over, and
-// older versions of files that aren't to be kept, and gives up uploads that
-// weren't continued.
-type Purger struct {
-	pool   *Service
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
-}
-
-// StartPurger purges every hour, until Shutdown. Whatever fails is tried again
-// the next time.
-func (s *Service) StartPurger() *Purger {
-	p := &Purger{pool: s}
-	p.ctx, p.cancel = context.WithCancel(context.Background())
-	if err := s.store.KeepAllObjects(p.ctx); err != nil {
-		log.Printf("objects: %v", err)
-	}
-	p.wg.Add(1)
-	go func() {
-		defer p.wg.Done()
-		next := time.NewTimer(purgeFirst)
-		defer next.Stop()
-		for {
-			select {
-			case <-p.ctx.Done():
-				return
-			case <-next.C:
-				s.purgeExpired(p.ctx, time.Now())
-				s.pruneVersions(p.ctx, time.Now())
-				s.cleanUploads(p.ctx, time.Now())
-				if err := s.store.ForgetLinks(p.ctx, time.Now()); err != nil {
-					log.Printf("public links: forget old ones: %v", err)
-				}
-				if err := s.store.ForgetUploadRequests(p.ctx, time.Now()); err != nil {
-					log.Printf("upload requests: forget old ones: %v", err)
-				}
-				next.Reset(purgeEvery)
-			}
-		}
-	}()
-	return p
-}
-
-// Shutdown stops purging after the items being deleted, and waits for those
-// until ctx ends. Being cut off is harmless: an item stays in the bin until
-// its bytes are gone.
-func (p *Purger) Shutdown(ctx context.Context) {
-	p.cancel()
-	done := make(chan struct{})
-	go func() { p.wg.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-ctx.Done():
-	}
-}
-
-func (s *Service) purgeExpired(ctx context.Context, now time.Time) {
+// purgeExpired deletes for good what has been in the recycle bin for long enough.
+func (s *Service) purgeExpired(ctx context.Context, now time.Time) error {
 	items, err := s.store.ExpiredTrash(ctx, now)
-	if err != nil {
-		log.Printf("recycle bin: list expired items: %v", err)
-		return
+	if err != nil || len(items) == 0 {
+		return err
 	}
-	if len(items) == 0 {
-		return
-	}
-	if err := s.Purge(ctx, items); err != nil && ctx.Err() == nil {
-		log.Printf("recycle bin: %v; trying again in an hour", err)
-		return
+	if err := s.Purge(ctx, items); err != nil {
+		return err
 	}
 	log.Printf("recycle bin: deleted %d expired items for good", len(items))
+	return nil
 }

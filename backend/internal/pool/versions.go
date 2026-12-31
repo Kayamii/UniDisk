@@ -146,25 +146,14 @@ func (d *deletion) versions(ctx context.Context, batch []store.StoredObject) (do
 }
 
 // pruneVersions deletes the versions that the settings say not to keep.
-func (s *Service) pruneVersions(ctx context.Context, now time.Time) {
+func (s *Service) pruneVersions(ctx context.Context, now time.Time) error {
 	versions, err := s.store.ExcessVersions(ctx, now)
-	if err != nil {
-		log.Printf("file versions: list what not to keep: %v", err)
-		return
-	}
-	if len(versions) == 0 {
-		return
+	if err != nil || len(versions) == 0 {
+		return err
 	}
 	deleted, err := s.deleteVersions(ctx, versions)
-	var failed *DeleteError
-	switch {
-	case errors.As(err, &failed):
-		log.Printf("file versions: %d of %d older versions could not be deleted from their provider; trying again in an hour", failed.Failed, failed.Total)
-	case err != nil:
-		if ctx.Err() == nil {
-			log.Printf("file versions: %v; trying again in an hour", err)
-		}
-	default:
+	if deleted > 0 {
 		log.Printf("file versions: deleted %d older versions", deleted)
 	}
+	return err
 }

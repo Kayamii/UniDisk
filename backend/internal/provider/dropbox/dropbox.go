@@ -621,3 +621,30 @@ func parseTime(s string) time.Time {
 	}
 	return t
 }
+
+// Statter implements provider.Statter.
+func (p *Provider) Statter(ctx context.Context, creds map[string]string) (provider.Stat, error) {
+	c, err := p.client(ctx, creds)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, remoteID string) (provider.ObjectInfo, error) {
+		var meta struct {
+			Size        int64  `json:"size"`
+			ContentHash string `json:"content_hash"`
+		}
+		err = p.rpc(ctx, c, "/2/files/get_metadata", map[string]string{"path": remoteID}, &meta)
+		if err != nil {
+			var se *provider.StatusError
+			if errors.As(err, &se) && se.Code == http.StatusConflict && strings.Contains(se.Body, "path/not_found") {
+				return provider.ObjectInfo{}, provider.ErrObjectNotFound
+			}
+			return provider.ObjectInfo{}, err
+		}
+		info := provider.ObjectInfo{Size: meta.Size}
+		if meta.ContentHash != "" {
+			info.Hash = "dropbox:" + meta.ContentHash
+		}
+		return info, nil
+	}, nil
+}

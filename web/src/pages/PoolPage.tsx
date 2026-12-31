@@ -7,6 +7,7 @@ import { useAuth } from "@/lib/auth";
 import { providerTitle } from "@/lib/providers";
 import { cn, formatBytes } from "@/lib/utils";
 import { LargestFiles, OriginList, TypeList, count } from "@/components/StorageBreakdown";
+import { IntegrityNotice } from "@/components/IntegrityNotice";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -141,6 +142,8 @@ export function PoolPage() {
           </CardContent>
         </Card>
       )}
+
+      {can("providers.manage") && <IntegrityNotice accounts={new Map(stats.accounts.map((a) => [a.id, a.display_name]))} />}
 
       {can("settings.manage") &&
         (settings ? <SettingsCards settings={settings} onSaved={(s) => setData({ stats, settings: s })} /> : (

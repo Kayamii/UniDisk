@@ -283,11 +283,11 @@ func TestUploadsThatEnd(t *testing.T) {
 	if d := time.Until(session(t, svc, u).ExpiresAt); d < 23*time.Hour || d > 24*time.Hour {
 		t.Errorf("expires in %v", d)
 	}
-	svc.cleanUploads(ctx, time.Now().Add(23*time.Hour))
+	must(t, svc.cleanUploads(ctx, time.Now().Add(23*time.Hour)))
 	if fake.Sessions() != 1 {
 		t.Fatal("given up too early")
 	}
-	svc.cleanUploads(ctx, time.Now().Add(25*time.Hour))
+	must(t, svc.cleanUploads(ctx, time.Now().Add(25*time.Hour)))
 	missing("expired", u, 4)
 
 	// The provider drops it.
@@ -313,7 +313,7 @@ func TestUploadsThatEnd(t *testing.T) {
 		in   time.Duration
 		kept bool
 	}{{store.UploadHistory - time.Hour, true}, {store.UploadHistory + time.Hour, false}} {
-		svc.cleanUploads(ctx, time.Now().Add(tc.in))
+		must(t, svc.cleanUploads(ctx, time.Now().Add(tc.in)))
 		if _, err := svc.store.UploadByID(ctx, c.UserID, u.ID, time.Now()); (err == nil) != tc.kept {
 			t.Errorf("a failed upload after %v: %v, want kept %v", tc.in, err, tc.kept)
 		}
@@ -368,7 +368,7 @@ func TestSlowChunkFails(t *testing.T) {
 	if err := send(svc, c, u, []byte("12345"), 0, 1); !errors.Is(err, ErrUploadBusy) {
 		t.Fatalf("%v, want ErrUploadBusy", err)
 	}
-	svc.cleanUploads(ctx, time.Now().Add(time.Hour))
+	must(t, svc.cleanUploads(ctx, time.Now().Add(time.Hour)))
 	release <- errors.New("secret detail")
 	svc.WaitForUploads(ctx)
 	now, busy, err := svc.UploadSession(ctx, c.UserID, u.ID)
@@ -450,7 +450,7 @@ func TestSpooledUpload(t *testing.T) {
 	if wait := first.ExpiresAt.Sub(first.CreatedAt); wait != time.Hour {
 		t.Errorf("kept for %v without a part", wait)
 	}
-	svc.cleanUploads(ctx, time.Now().Add(61*time.Minute))
+	must(t, svc.cleanUploads(ctx, time.Now().Add(61*time.Minute)))
 	if n := left(); n != 0 {
 		t.Errorf("%d files left for a request", n)
 	}
@@ -463,11 +463,11 @@ func TestSpooledUpload(t *testing.T) {
 	if err := st.DeleteAccount(ctx, u.AccountID); err != nil {
 		t.Fatal(err)
 	}
-	svc.cleanUploads(ctx, time.Now())
+	must(t, svc.cleanUploads(ctx, time.Now()))
 	if left() != 1 {
 		t.Error("cleaned up something new")
 	}
-	svc.cleanUploads(ctx, time.Now().Add(2*time.Hour))
+	must(t, svc.cleanUploads(ctx, time.Now().Add(2*time.Hour)))
 	if left() != 0 {
 		t.Error("a file without an upload is kept")
 	}

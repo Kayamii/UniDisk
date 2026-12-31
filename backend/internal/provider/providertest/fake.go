@@ -41,6 +41,15 @@ type Fake struct {
 	// UploadHook runs once Upload has read everything, before it returns.
 	UploadHook func()
 
+	// StatHook, if set, runs before every Stat call; a non-nil error is
+	// returned from that call.
+	StatHook func(remoteID string) error
+	NoHash   bool // Stat doesn't know any
+
+	// UsageHook, if set, runs before every Usage call; a non-nil error is
+	// returned from that call.
+	UsageHook func() error
+
 	// ReadHook, if set, can put something between an object and who reads it.
 	ReadHook func(remoteID string, body io.Reader) io.Reader
 
@@ -202,6 +211,14 @@ func (f *Fake) Verify(_ context.Context, creds map[string]string) (provider.Veri
 }
 
 func (f *Fake) Usage(context.Context, map[string]string) (provider.Usage, error) {
+	f.mu.Lock()
+	hook := f.UsageHook
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(); err != nil {
+			return provider.Usage{}, err
+		}
+	}
 	return provider.Usage{QuotaBytes: 1 << 30}, nil
 }
 
@@ -441,4 +458,31 @@ func (f *Fake) Edit(id string, content []byte) {
 	it := f.items[id]
 	it.Size, it.ModifiedAt = int64(len(content)), it.ModifiedAt.Add(time.Hour)
 	f.items[id], f.content[id] = it, content
+}
+
+// Statter implements provider.Statter. The hash is a new one after Edit, also if
+// the content is the same.
+func (f *Fake) Statter(context.Context, map[string]string) (provider.Stat, error) {
+	return f.stat, nil
+}
+
+func (f *Fake) stat(_ context.Context, remoteID string) (provider.ObjectInfo, error) {
+	f.mu.Lock()
+	hook := f.StatHook
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(remoteID); err != nil {
+			return provider.ObjectInfo{}, err
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	it, ok := f.items[remoteID]
+	if !ok {
+		return provider.ObjectInfo{}, provider.ErrObjectNotFound
+	}
+	if f.NoHash {
+		return provider.ObjectInfo{Size: it.Size}, nil
+	}
+	return provider.ObjectInfo{Size: it.Size, Hash: fmt.Sprintf("fake:%d", it.ModifiedAt.Unix())}, nil
 }

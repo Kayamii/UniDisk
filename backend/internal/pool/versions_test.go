@@ -79,7 +79,7 @@ func keepVersions(t *testing.T, st *store.Store, n int) {
 func TestVersionsArePruned(t *testing.T) {
 	svc, st, fake, f, _ := versionsFixture(t)
 	ctx := context.Background()
-	svc.pruneVersions(ctx, time.Now())
+	must(t, svc.pruneVersions(ctx, time.Now()))
 	if got := contents(t, svc, f.ID); got != "54321" || len(fake.Deletes()) != 0 {
 		t.Fatalf("by default: %q, deletes %v", got, fake.Deletes())
 	}
@@ -91,12 +91,12 @@ func TestVersionsArePruned(t *testing.T) {
 		}
 		return nil
 	}
-	svc.pruneVersions(ctx, time.Now())
+	couldntDelete(t, 1, svc.pruneVersions(ctx, time.Now()))
 	if got := contents(t, svc, f.ID); got != "5432" {
 		t.Errorf("what the provider won't delete isn't forgotten: %q", got)
 	}
 	fake.DeleteHook = nil
-	svc.pruneVersions(ctx, time.Now())
+	must(t, svc.pruneVersions(ctx, time.Now()))
 	if got := contents(t, svc, f.ID); got != "543" || !slices.Equal(fake.Deletes(), fake.Uploads()[:2]) {
 		t.Errorf("then: %q, deletes %v of %v", got, fake.Deletes(), fake.Uploads())
 	}
@@ -219,7 +219,7 @@ func TestDeletingAFileDeletesItsVersions(t *testing.T) {
 		if err := svc.Trash(ctx, id, c.UserID); err != nil {
 			t.Fatal(err)
 		}
-		svc.pruneVersions(ctx, time.Now().AddDate(10, 0, 0))
+		must(t, svc.pruneVersions(ctx, time.Now().AddDate(10, 0, 0)))
 		items, _ := st.AllTrash(ctx)
 		if err := svc.Purge(ctx, items); err != nil {
 			t.Fatal(err)

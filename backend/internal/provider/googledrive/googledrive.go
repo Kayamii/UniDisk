@@ -319,3 +319,30 @@ func parseRFC3339(s string) time.Time {
 func isDriveIDRune(r rune) bool {
 	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_'
 }
+
+// Statter implements provider.Statter. What is in Drive's bin counts as gone: it
+// can still be read, but not for long.
+func (p *Provider) Statter(ctx context.Context, creds map[string]string) (provider.Stat, error) {
+	svc, err := p.driveService(ctx, creds)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, remoteID string) (provider.ObjectInfo, error) {
+		f, err := svc.Files.Get(remoteID).Fields("size, md5Checksum, trashed").Context(ctx).Do()
+		if err != nil {
+			var apiErr *googleapi.Error
+			if errors.As(err, &apiErr) && apiErr.Code == http.StatusNotFound && len(apiErr.Errors) > 0 && apiErr.Errors[0].Reason == "notFound" {
+				return provider.ObjectInfo{}, provider.ErrObjectNotFound
+			}
+			return provider.ObjectInfo{}, fmt.Errorf("stat in google drive: %w", err)
+		}
+		if f.Trashed {
+			return provider.ObjectInfo{}, provider.ErrObjectNotFound
+		}
+		info := provider.ObjectInfo{Size: f.Size}
+		if f.Md5Checksum != "" {
+			info.Hash = "md5:" + f.Md5Checksum
+		}
+		return info, nil
+	}, nil
+}

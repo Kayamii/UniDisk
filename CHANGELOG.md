@@ -6,7 +6,16 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **UniDisk checks that your files are still at the providers.** Uploaded files are
+  looked at about once a month, less often if there are very many, usually without downloading them. If
+  some are missing or were changed there, the **Storage Pool** page says which, and
+  they can be checked again after you've put them back. Nothing is ever deleted because of a
+  check. Also as `GET /api/integrity`.
+
 ### Changed
+- Work in the background, such as emptying the recycle bin, is now kept in the
+  database. It goes on after a restart, and what fails is tried again sooner than after an hour.
 - What's stored at the providers is now kept apart from the files in the database, to
   prepare for compression, storage tiers and copies on several accounts. Nothing changes
   in the app or the API. The upgrade migrates the database, after a backup, and takes

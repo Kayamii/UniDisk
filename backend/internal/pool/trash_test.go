@@ -48,6 +48,22 @@ func trashFixture(t *testing.T, n int) (*Service, *store.Store, *providertest.Fa
 	return svc, base.store, fake, items, store.Caller{UserID: acct.UserID}
 }
 
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// couldntDelete is for when a provider refuses to delete n files.
+func couldntDelete(t *testing.T, n int, err error) {
+	t.Helper()
+	var failed *DeleteError
+	if !errors.As(err, &failed) || failed.Failed != n {
+		t.Fatalf("%v, want %d failures", err, n)
+	}
+}
+
 func inBin(t *testing.T, st *store.Store) int {
 	t.Helper()
 	ids, err := st.AllTrash(context.Background())
@@ -62,7 +78,7 @@ func TestPurgerDeletesWhatExpiredAndRetries(t *testing.T) {
 	ctx := context.Background()
 	late := time.Now().AddDate(0, 0, store.DefaultTrashDays).Add(time.Minute)
 
-	svc.purgeExpired(ctx, time.Now().AddDate(0, 0, store.DefaultTrashDays-1))
+	must(t, svc.purgeExpired(ctx, time.Now().AddDate(0, 0, store.DefaultTrashDays-1)))
 	if n := len(fake.Deletes()); n != 0 || inBin(t, st) != 2 {
 		t.Fatalf("a day early: %d provider deletes, %d left in the bin", n, inBin(t, st))
 	}
@@ -77,7 +93,7 @@ func TestPurgerDeletesWhatExpiredAndRetries(t *testing.T) {
 		}
 		return nil
 	}
-	svc.purgeExpired(ctx, late)
+	couldntDelete(t, 1, svc.purgeExpired(ctx, late))
 	if inBin(t, st) != 1 {
 		t.Fatalf("%d left in the bin, want the one its provider refused", inBin(t, st))
 	}
@@ -85,7 +101,7 @@ func TestPurgerDeletesWhatExpiredAndRetries(t *testing.T) {
 		t.Errorf("a file was forgotten while its provider still has it: %v", err)
 	}
 	fake.DeleteHook = nil
-	svc.purgeExpired(ctx, late)
+	must(t, svc.purgeExpired(ctx, late))
 	if inBin(t, st) != 0 || len(fake.Deletes()) != 2 {
 		t.Errorf("after the second run: %d in the bin, deletes %v", inBin(t, st), fake.Deletes())
 	}
@@ -228,17 +244,6 @@ func TestPurgeDeletesSeveralAtATime(t *testing.T) {
 	}
 	if m := most.Load(); m < 2 || m > deleteConcurrency {
 		t.Errorf("%d at a time, want up to %d", m, deleteConcurrency)
-	}
-}
-
-func TestPurgerStops(t *testing.T) {
-	svc, _, _, _, _ := trashFixture(t, 0)
-	p := svc.StartPurger()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	p.Shutdown(ctx)
-	if ctx.Err() != nil {
-		t.Error("the purger didn't stop")
 	}
 }
 

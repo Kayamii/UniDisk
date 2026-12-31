@@ -533,6 +533,13 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     });
   }
 
+  // Nothing gets lost at the demo's providers.
+  if (path === "/api/integrity" || path === "/api/integrity/check") {
+    requirePrivilege(currentUser(), "providers.manage");
+    const n = state.files.filter((f) => !f.is_dir && f.origin === "managed" && f.account_id != null).length + state.versions.length;
+    return method === "POST" ? send(undefined) : send({ objects: n, checked: n, affected: 0, problems: [], checking: false, unreachable: [] });
+  }
+
   // Uploads go on in this browser only, so there are none to list here.
   if (method === "GET" && path === "/api/transfers") {
     requirePrivilege(currentUser(), "files.view");

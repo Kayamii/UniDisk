@@ -15,9 +15,11 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/unidisk/unidisk/internal/crypto"
+	"github.com/unidisk/unidisk/internal/jobs"
 	"github.com/unidisk/unidisk/internal/provider"
 	"github.com/unidisk/unidisk/internal/store"
 )
@@ -53,6 +55,9 @@ type Service struct {
 	uploading sync.Map
 	uploads   sync.WaitGroup
 	spool     *spool
+
+	jobs        *jobs.Runner // see UseJobs
+	unreachable atomic.Value // []int64; see CheckingAgain
 }
 
 // refreshTimeout bounds a token refresh, which holds the account's lock.

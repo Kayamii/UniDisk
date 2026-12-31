@@ -296,7 +296,7 @@ func (s *Service) storeChunk(ctx context.Context, by store.Caller, id string, of
 		return fmt.Errorf("record file metadata: %w", err)
 	}
 	if err := s.spool.remove(id); err != nil {
-		log.Printf("upload %s: %v", id, err) // the hourly cleanup tries again
+		log.Printf("upload %s: %v", id, err) // clean_uploads tries again
 	}
 	s.refreshUsageSoon(acct, p, creds)
 	return nil
@@ -395,7 +395,7 @@ func (s *Service) abortCancelled(ctx context.Context, u *store.UploadSession) {
 }
 
 // abortUpload frees what an ended upload takes up at its provider. If that
-// fails, the hourly cleanup tries again.
+// fails, clean_uploads tries again.
 func (s *Service) abortUpload(ctx context.Context, u *store.UploadSession) bool {
 	err := func() error {
 		state, _, err := s.openState(u.State)
@@ -445,41 +445,33 @@ func (s *Service) AbortUploadsTo(ctx context.Context, accountID int64) {
 }
 
 // cleanUploads gives up uploads that nobody continued in time.
-func (s *Service) cleanUploads(ctx context.Context, now time.Time) {
+func (s *Service) cleanUploads(ctx context.Context, now time.Time) error {
 	expired, err := s.store.ExpiredUploads(ctx, now)
 	if err != nil {
-		log.Printf("uploads: list expired ones: %v", err)
-		return
+		return err
 	}
+	var errs []error // one that fails doesn't keep the others
 	for _, u := range expired {
 		if _, busy := s.uploading.Load(u.ID); busy {
 			continue
 		}
 		if err := s.store.ExpireUpload(ctx, u.ID, now); err != nil && !errors.Is(err, store.ErrUploadOver) {
-			log.Printf("upload %s: %v", u.ID, err)
+			errs = append(errs, fmt.Errorf("upload %s: %w", u.ID, err))
 		}
-	}
-	left, err := s.store.UploadsToAbort(ctx)
-	if err != nil {
-		log.Printf("uploads: list those to abort: %v", err)
-		return
-	}
-	for _, u := range left {
-		if ctx.Err() != nil {
-			return
-		}
-		s.abortCancelled(ctx, u)
 	}
 	if len(expired) > 0 {
 		log.Printf("uploads: gave up %d that weren't continued", len(expired))
 	}
-	if err := s.store.ForgetUploads(ctx, now); err != nil {
-		log.Printf("uploads: forget old ones: %v", err)
+	left, err := s.store.UploadsToAbort(ctx)
+	errs = append(errs, err)
+	for _, u := range left {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s.abortCancelled(ctx, u) // what fails is still there the next time
 	}
-	err = s.spool.clean(func(id string) (bool, error) { return s.store.UploadHoldsParts(ctx, id) }, now)
-	if err != nil {
-		log.Printf("uploads: clean up the spool: %v", err)
-	}
+	return errors.Join(append(errs, s.store.ForgetUploads(ctx, now),
+		s.spool.clean(func(id string) (bool, error) { return s.store.UploadHoldsParts(ctx, id) }, now))...)
 }
 
 // WaitForUploads waits for the chunks being stored, until ctx ends.

@@ -45,7 +45,7 @@ func (s *Service) CloseRequest(ctx context.Context, id int64) error {
 	ctx = context.WithoutCancel(ctx)
 	uploads, err := s.store.UploadsFor(ctx, id)
 	if err != nil {
-		log.Printf("upload request %d: list its uploads: %v", id, err) // the hourly cleanup does it
+		log.Printf("upload request %d: list its uploads: %v", id, err) // clean_uploads does it
 		return nil
 	}
 	s.uploads.Add(1)

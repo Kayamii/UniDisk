@@ -400,3 +400,34 @@ func httpClient(ctx context.Context) *http.Client {
 	}
 	return http.DefaultClient
 }
+
+// Statter implements provider.Statter.
+func (p *Provider) Statter(_ context.Context, creds map[string]string) (provider.Stat, error) {
+	return func(ctx context.Context, remoteID string) (provider.ObjectInfo, error) {
+		var resp struct {
+			Result   int    `json:"result"`
+			Error    string `json:"error"`
+			Metadata struct {
+				Size int64       `json:"size"`
+				Hash json.Number `json:"hash"` // 64 bits, so not a float
+			} `json:"metadata"`
+		}
+		params := url.Values{}
+		params.Set("fileid", remoteID)
+		if err := p.call(ctx, creds, "stat", params, &resp); err != nil {
+			return provider.ObjectInfo{}, fmt.Errorf("stat in pcloud: %w", err)
+		}
+		switch resp.Result {
+		case 0:
+		case 2009: // "File not found."
+			return provider.ObjectInfo{}, provider.ErrObjectNotFound
+		default:
+			return provider.ObjectInfo{}, fmt.Errorf("stat in pcloud failed (%d): %s", resp.Result, resp.Error)
+		}
+		info := provider.ObjectInfo{Size: resp.Metadata.Size}
+		if resp.Metadata.Hash != "" {
+			info.Hash = "pcloud:" + resp.Metadata.Hash.String()
+		}
+		return info, nil
+	}, nil
+}

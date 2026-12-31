@@ -132,7 +132,8 @@ func putObject(ctx context.Context, tx *sql.Tx, accountID int64, remoteID string
 	err := tx.QueryRowContext(ctx,
 		`INSERT INTO objects (account_id, remote_id, stored_size, sha256, owned, created_at) VALUES (?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (account_id, remote_id) DO UPDATE SET stored_size = excluded.stored_size, sha256 = excluded.sha256,
-			provider_hash = '', status = 'available', owned = MAX(owned, excluded.owned), verified_at = NULL
+			provider_hash = '', status = 'available', owned = MAX(owned, excluded.owned), verified_at = NULL,
+			check_after = 0, changed_hash = ''
 		 RETURNING id`, accountID, remoteID, size, sha256, owned, time.Now().Unix()).Scan(&id)
 	return id, err
 }
@@ -255,9 +256,10 @@ func (s *Store) ClaimDeletion(ctx context.Context, items []StoredObject) (remove
 }
 
 // KeepObjects takes back what ClaimDeletion marked, as the bytes are still there.
+// Whether they were missing or changed is checked again.
 func (s *Store) KeepObjects(ctx context.Context, items []StoredObject) error {
 	for _, o := range items {
-		if _, err := s.db.ExecContext(ctx, `UPDATE objects SET status = 'available'
+		if _, err := s.db.ExecContext(ctx, `UPDATE objects SET status = 'available', check_after = 0
 			WHERE account_id = ? AND remote_id = ? AND status = 'deleting'`, o.AccountID, o.RemoteID); err != nil {
 			return err
 		}
@@ -268,6 +270,6 @@ func (s *Store) KeepObjects(ctx context.Context, items []StoredObject) error {
 // KeepAllObjects takes back the marks of deletions that a restart cut off. Only
 // for the start, when nothing is being deleted.
 func (s *Store) KeepAllObjects(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE objects SET status = 'available' WHERE status = 'deleting'`)
+	_, err := s.db.ExecContext(ctx, `UPDATE objects SET status = 'available', check_after = 0 WHERE status = 'deleting'`)
 	return err
 }
