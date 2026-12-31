@@ -7,7 +7,7 @@ import { useAuth } from "@/lib/auth";
 import { providerTitle } from "@/lib/providers";
 import { cn, formatBytes } from "@/lib/utils";
 import { LargestFiles, OriginList, TypeList, count } from "@/components/StorageBreakdown";
-import { CompressionResult } from "@/components/CompressDialog";
+import { CompressionResult, useCompressionPolling } from "@/components/CompressDialog";
 import { IntegrityNotice } from "@/components/IntegrityNotice";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { Button } from "@/components/ui/button";
@@ -532,6 +532,7 @@ function CompressionCard({ everything, onSaved }: { everything: boolean; onSaved
   useEffect(() => {
     if (mayLook) api.compression().then(setState).catch(() => setState(null));
   }, [mayLook, everything]);
+  useCompressionPolling(mayLook && (everything || !!state?.queued), api.compression, setState);
 
   async function choose(next: boolean) {
     if (next === everything) return;
@@ -539,6 +540,7 @@ function CompressionCard({ everything, onSaved }: { everything: boolean; onSaved
       title: "Compress all files?",
       description: "Every uploaded file that gets smaller is compressed in the background, now and in the future. "
         + "Each one is downloaded from its provider and uploaded again, so this can cause a lot of traffic. "
+        + "Older backups of UniDisk’s data can’t open files that were compressed since, so make a new one regularly. "
         + "Turning it off later doesn’t undo what’s compressed by then.",
       confirmLabel: "Compress all",
     }))) return;
@@ -566,7 +568,7 @@ function CompressionCard({ everything, onSaved }: { everything: boolean; onSaved
             <SelectItem value="all">All files that get smaller</SelectItem>
           </SelectContent>
         </Select>
-        {state && (state.files > 0 || state.queued > 0) ? <CompressionResult state={state} /> : !everything && mayLook && (
+        {state && (state.files > 0 || state.queued > 0) ? <CompressionResult state={state} everything={everything} /> : !everything && mayLook && (
           <p className="text-xs text-muted-foreground">To compress something, choose Compress in its menu on the Files page.</p>
         )}
       </CardContent>

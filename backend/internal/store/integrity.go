@@ -121,7 +121,7 @@ type Integrity struct {
 // Integrity counts the objects UniDisk stored and lists files with a problem.
 func (s *Store) Integrity(ctx context.Context, limit int) (*Integrity, error) {
 	out := &Integrity{Problems: []Problem{}}
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(verified_at) FROM objects WHERE owned = 1`).Scan(&out.Objects, &out.Checked); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(verified_at) FROM objects WHERE owned = 1 AND delete_after = 0`).Scan(&out.Objects, &out.Checked); err != nil {
 		return nil, err
 	}
 	// The problems first: there are few of them.

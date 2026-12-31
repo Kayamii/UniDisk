@@ -40,14 +40,23 @@ const (
 	// meanwhile. originalFor is how long downloads that began with the original can go on.
 	pendingFor  = 48 * time.Hour
 	originalFor = time.Hour
-	// How much is written between two looks at the free space.
-	spaceEvery = 64 << 20
+	// How much is written between two looks at the free space, and how much stays
+	// free besides what's needed. estimateFrom is how much is read before the
+	// rest is expected to get as small.
+	spaceEvery   = 64 << 20
+	estimateFrom = 16 << 20
+	// cleanRetry is how long an object that can't be deleted waits, so that
+	// others get their turn.
+	cleanRetry = 24 * time.Hour
 )
 
 var (
 	errNoGain  = errors.New("it hardly gets smaller")
 	errNotUsed = errors.New("the file was changed or deleted meanwhile, or nobody wants it compressed any more")
 	errNoSpace = errors.New("not enough free space in the data directory to compress a file")
+	// These two are about one file, and others may fit.
+	errTooLarge    = errors.New("not enough free space in the data directory to compress this file")
+	errAccountFull = errors.New("not enough free space on its account for the compressed file")
 )
 
 // CompressIn sets the directory for temporary files, which is UniDisk's alone.
@@ -182,6 +191,9 @@ func (r *compressing) file(ctx context.Context, c *store.ToCompress) error {
 		log.Printf("compress: file %d: given up", c.FileID)
 		return r.store.SetCompress(ctx, c, store.CompressQueued, store.CompressFailed, c.Tries, time.Unix(0, 0))
 	}
+	if c.Problem {
+		return r.store.SetCompress(ctx, c, store.CompressQueued, store.SkippedProblem, 0, time.Unix(0, 0))
+	}
 	err := r.compress(ctx, c)
 	bg := context.WithoutCancel(ctx)
 	state, tries, after := store.CompressQueued, c.Tries, time.Now().Add(compressRetry)
@@ -194,8 +206,29 @@ func (r *compressing) file(ctx context.Context, c *store.ToCompress) error {
 	case errors.Is(err, errNoSpace):
 		r.compressNoSpace.Store(true)
 		return errors.Join(err, r.store.SetCompress(bg, c, store.CompressQueued, state, c.Tries-1, time.Unix(0, 0)))
-	case errors.Is(err, errNotUsed):
-		tries-- // if it's still queued, say as its folder is being deleted
+	case errors.Is(err, errNotUsed): // if it's still queued, say as its folder is being deleted
+		if tries >= compressTries {
+			state = store.CompressFailed
+		}
+	case errors.Is(err, errAccountFull):
+		// Originals that are deleted soon make room.
+		soon, err := r.store.UnusedUntil(ctx, c.AccountID, time.Now().Add(originalFor))
+		if err != nil {
+			return err
+		}
+		if soon {
+			r.failures[c.AccountID] = compressFailing // nothing more from there in this run
+			tries--
+			if err := r.store.PostponeCompression(ctx, c.AccountID, after); err != nil {
+				return err
+			}
+		} else if tries >= compressTries {
+			state = store.SkippedSpace
+		}
+	case errors.Is(err, errTooLarge):
+		if tries >= compressTries {
+			state = store.SkippedSpace
+		}
 	case errors.Is(err, errNoGain):
 		r.failures[c.AccountID] = 0
 		state = store.SkippedNoGain
@@ -226,6 +259,10 @@ func (s *Service) compress(ctx context.Context, c *store.ToCompress) (err error)
 	if why := skipReason(c.Name, c.MimeType, c.Size); why != "" { // renamed since
 		return s.store.SetCompress(ctx, c, store.CompressQueued, why, 0, time.Unix(0, 0))
 	}
+	account, err := s.store.AccountByID(ctx, c.AccountID)
+	if err != nil {
+		return err
+	}
 	original := s.content(store.Stored{AccountID: c.AccountID, RemoteID: c.RemoteID, SizeBytes: c.Size, StoredAs: c.Size}, c.MimeType)
 
 	if s.compressDir != "" {
@@ -239,7 +276,7 @@ func (s *Service) compress(ctx context.Context, c *store.ToCompress) (err error)
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
 	defer func() { _ = tmp.Close() }()
-	contentSum, storedSum, stored, err := s.compressTo(ctx, tmp, original, c)
+	contentSum, storedSum, stored, err := s.compressTo(ctx, tmp, original, c, account)
 	if err != nil {
 		return err
 	}
@@ -247,10 +284,6 @@ func (s *Service) compress(ctx context.Context, c *store.ToCompress) (err error)
 		return err
 	}
 
-	account, err := s.store.AccountByID(ctx, c.AccountID)
-	if err != nil {
-		return err
-	}
 	p, creds, err := s.providerFor(ctx, account)
 	if err != nil {
 		return err
@@ -270,6 +303,7 @@ func (s *Service) compress(ctx context.Context, c *store.ToCompress) (err error)
 		defer cancel()
 		return errors.Join(err, p.Delete(undo, creds, remoteID))
 	}
+	s.refreshUsageOf(ctx, map[int64]bool{c.AccountID: true}) // uploads go where there's room
 	used := false
 	if err = s.readBack(ctx, c, object, stored, contentSum, storedSum); err == nil {
 		used, err = s.store.UseCompressed(bg, c, object, contentSum, original.ETag, time.Now().Add(originalFor), s.isDeleting)
@@ -293,7 +327,13 @@ func compressedName(name string) string {
 
 // compressTo writes the compressed content to a file, and returns the checksums
 // of the content and of what it wrote, and how much that is.
-func (s *Service) compressTo(ctx context.Context, tmp *os.File, original *Content, c *store.ToCompress) (contentSum, storedSum string, stored int64, err error) {
+func (s *Service) compressTo(ctx context.Context, tmp *os.File, original *Content, c *store.ToCompress, account *store.Account) (contentSum, storedSum string, stored int64, err error) {
+	if !s.roomToCompress(0) {
+		return "", "", 0, errNoSpace
+	}
+	if !roomOn(account, 0) {
+		return "", "", 0, errAccountFull
+	}
 	body, err := original.Open(ctx)
 	if err != nil {
 		return "", "", 0, fmt.Errorf("read the original: %w", err)
@@ -308,13 +348,19 @@ func (s *Service) compressTo(ctx context.Context, tmp *os.File, original *Conten
 		return "", "", 0, err
 	}
 	buf := make([]byte, zst.FrameSize)
-	var read, looked int64
+	var read int64
+	look := int64(spaceEvery) // at the space again, once so much is written
 	for {
-		if w.Written() >= looked {
-			if !s.roomToCompress() {
-				return "", "", 0, errNoSpace
+		if read == estimateFrom || w.Written() >= look {
+			// Better now than after reading most of a file that doesn't fit.
+			rest := int64(float64(w.Written()) / float64(read) * float64(c.Size-read))
+			if !s.roomToCompress(rest) {
+				return "", "", 0, errTooLarge
 			}
-			looked = w.Written() + spaceEvery
+			if !roomOn(account, w.Written()+rest) {
+				return "", "", 0, errAccountFull
+			}
+			look = w.Written() + spaceEvery
 		}
 		n, rerr := io.ReadFull(body, buf)
 		read += int64(n)
@@ -346,24 +392,33 @@ func (s *Service) compressTo(ctx context.Context, tmp *os.File, original *Conten
 	if !worthwhile(c.Size, w.Written()) {
 		return "", "", 0, errNoGain
 	}
+	if !roomOn(account, w.Written()) {
+		return "", "", 0, errAccountFull
+	}
 	return contentSum, hex.EncodeToString(out.Sum(nil)), w.Written(), nil
 }
 
-// roomToCompress reports whether there's space for more, besides what uploads
-// were promised.
-func (s *Service) roomToCompress() bool {
+// roomOn reports whether an account has room for so much more, as far as that's
+// known: the original stays there for a while.
+func roomOn(a *store.Account, size int64) bool {
+	return a.QuotaBytes <= 0 || a.QuotaBytes-a.UsedBytes >= size+spaceEvery
+}
+
+// roomToCompress reports whether there's space for so much more, besides what
+// uploads were promised.
+func (s *Service) roomToCompress(more int64) bool {
 	dir := s.compressDir
 	if dir == "" {
 		dir = os.TempDir()
 	}
-	free, ok := diskFree(dir)
+	free, ok := s.compressFree(dir)
 	if !ok {
 		return true
 	}
 	if s.spool.dir != "" {
 		_ = s.spool.each(func(_ string, info fs.FileInfo) { free -= unwritten(info) })
 	}
-	return free > keepFree+spaceEvery
+	return free-more > keepFree+spaceEvery
 }
 
 // readBack reads what was stored from the provider, the way downloads do, and
@@ -446,6 +501,9 @@ func (s *Service) cleanObjects(ctx context.Context, now time.Time) error {
 			if err := s.deleteUnused(context.WithoutCancel(ctx), u); err != nil {
 				failures[u.AccountID]++
 				log.Printf("clean up: %v", err)
+				if err := s.store.PostponeUnused(context.WithoutCancel(ctx), u, now.Add(cleanRetry)); err != nil {
+					return err
+				}
 				continue
 			}
 			failures[u.AccountID] = 0

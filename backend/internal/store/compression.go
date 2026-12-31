@@ -25,6 +25,8 @@ const (
 	SkippedSmall   = "small"   // too small to matter
 	SkippedNoGain  = "no_gain" // it hardly got smaller
 	CompressFailed = "failed"
+	SkippedSpace   = "no_space" // it didn't fit on the disk or the account, several times
+	SkippedProblem = "problem"  // it's missing at the provider or was changed there
 )
 
 func migrateCompression(ctx context.Context, tx *sql.Tx) error {
@@ -63,13 +65,14 @@ type ToCompress struct {
 	Size      int64
 	SHA256    string // "": not known
 	Tries     int    // this one included
+	Problem   bool   // the last check found that it isn't what was stored
 }
 
-const toCompress = `SELECT r.id, f.id, o.id, o.account_id, o.remote_id, f.name, f.mime_type, r.original_size, r.original_sha256, r.compress_tries
+const toCompress = `SELECT r.id, f.id, o.id, o.account_id, o.remote_id, f.name, f.mime_type, r.original_size, r.original_sha256, r.compress_tries, o.status IN ('missing', 'changed')
 	FROM representations r CROSS JOIN files f ON f.id = r.file_id CROSS JOIN objects o ON o.id = r.object_id `
 
 func (c *ToCompress) scan(row interface{ Scan(...any) error }) error {
-	return row.Scan(&c.ID, &c.FileID, &c.ObjectID, &c.AccountID, &c.RemoteID, &c.Name, &c.MimeType, &c.Size, &c.SHA256, &c.Tries)
+	return row.Scan(&c.ID, &c.FileID, &c.ObjectID, &c.AccountID, &c.RemoteID, &c.Name, &c.MimeType, &c.Size, &c.SHA256, &c.Tries, &c.Problem)
 }
 
 // QueueCompression asks for a file, or all files in a folder, to be compressed.
@@ -77,7 +80,7 @@ func (c *ToCompress) scan(row interface{ Scan(...any) error }) error {
 // has the same content since, stays as it is.
 func (s *Store) QueueCompression(ctx context.Context, nodeID int64, skip func(name, mimeType string, size int64) string) error {
 	rows, err := s.db.QueryContext(ctx, `WITH RECURSIVE tree(id) AS (VALUES(?) UNION SELECT f.id FROM files f JOIN tree ON f.parent_id = tree.id)
-		SELECT r.id, f.name, f.mime_type, r.original_size FROM tree CROSS JOIN files f ON f.id = tree.id
+		SELECT r.id, f.name, f.mime_type, r.original_size, o.status IN ('missing', 'changed') FROM tree CROSS JOIN files f ON f.id = tree.id
 		  CROSS JOIN representations r ON r.file_id = f.id CROSS JOIN objects o ON o.id = r.object_id
 		 WHERE`+compressible+`AND r.compress NOT IN ('queued', 'no_gain')`, nodeID)
 	if err != nil {
@@ -88,11 +91,14 @@ func (s *Store) QueueCompression(ctx context.Context, nodeID int64, skip func(na
 	for rows.Next() {
 		var id, size int64
 		var name, mime string
-		if err := rows.Scan(&id, &name, &mime, &size); err != nil {
+		var problem bool
+		if err := rows.Scan(&id, &name, &mime, &size, &problem); err != nil {
 			return err
 		}
 		state := skip(name, mime, size)
-		if state == "" {
+		if state == "" && problem {
+			state = SkippedProblem
+		} else if state == "" {
 			state = CompressQueued
 		}
 		to[state] = append(to[state], id)
@@ -114,11 +120,12 @@ func (s *Store) QueueCompression(ctx context.Context, nodeID int64, skip func(na
 }
 
 // StopCompression takes back what QueueCompression asked for, as far as it isn't
-// done. The one being compressed is then left as it was.
+// done. The one being compressed is then left as it was. Older versions are
+// included: one that was queued as the current content could be restored.
 func (s *Store) StopCompression(ctx context.Context, nodeID int64) error {
 	_, err := s.db.ExecContext(ctx, `WITH RECURSIVE tree(id) AS (VALUES(?) UNION SELECT f.id FROM files f JOIN tree ON f.parent_id = tree.id)
 		UPDATE representations SET compress = '', compress_tries = 0, compress_after = 0
-		 WHERE compress = 'queued' AND version_id IS NULL AND file_id IN (SELECT id FROM tree)`, nodeID)
+		 WHERE compress = 'queued' AND file_id IN (SELECT id FROM tree)`, nodeID)
 	return err
 }
 
@@ -234,7 +241,7 @@ var errNotSwitched = errors.New("not switched")
 // UseCompressed puts a compressed object in the place of the one that c's content
 // is in. The old one is to be deleted after a while. It returns false, and
 // changes nothing, if the file has other content by now, is in the recycle bin
-// or being deleted, or if somebody stopped it.
+// or being deleted, if somebody stopped it, or if a check found a problem.
 func (s *Store) UseCompressed(ctx context.Context, c *ToCompress, with *Unused, sha256, etag string, deleteAfter time.Time, deleting func(id int64) bool) (bool, error) {
 	err := s.useCompressed(ctx, c, with, sha256, etag, deleteAfter, deleting)
 	if errors.Is(err, errNotSwitched) {
@@ -272,7 +279,7 @@ func (s *Store) useCompressed(ctx context.Context, c *ToCompress, with *Unused, 
 	if err := changed(`UPDATE representations AS r SET object_id = ?, kind = 'compressed', encoding = 'zstd', etag = ?, original_sha256 = ?,
 			compress = '', compress_tries = 0, compress_after = 0
 		 WHERE id = ? AND object_id = ? AND compress = 'queued' AND EXISTS (
-			SELECT 1 FROM files f JOIN objects o ON o.id = r.object_id WHERE f.id = r.file_id AND o.status <> 'deleting' AND`+compressible+`)`,
+			SELECT 1 FROM files f JOIN objects o ON o.id = r.object_id WHERE f.id = r.file_id AND o.status = 'available' AND`+compressible+`)`,
 		with.ID, etag, sha256, c.ID, c.ObjectID); err != nil {
 		return err
 	}
@@ -310,6 +317,20 @@ func (s *Store) UnusedObjects(ctx context.Context, now time.Time, after int64, l
 	return out, rows.Err()
 }
 
+// UnusedUntil reports whether an account has objects that are deleted by then.
+func (s *Store) UnusedUntil(ctx context.Context, accountID int64, until time.Time) (bool, error) {
+	var yes bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM objects INDEXED BY idx_objects_unused
+		WHERE delete_after > 0 AND delete_after <= ? AND account_id = ?)`, until.Unix(), accountID).Scan(&yes)
+	return yes, err
+}
+
+// PostponeUnused has an object that couldn't be deleted wait.
+func (s *Store) PostponeUnused(ctx context.Context, u *Unused, until time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE objects SET delete_after = ? WHERE id = ? AND delete_after > 0`, until.Unix(), u.ID)
+	return err
+}
+
 // ClaimUnused marks an object before it's deleted at the provider. It returns
 // false if it's in use, or gone.
 func (s *Store) ClaimUnused(ctx context.Context, u *Unused) (bool, error) {
@@ -339,7 +360,7 @@ type Compression struct {
 	// Failing is how many of the queued ones wait after a failure.
 	Failing int64 `json:"failing"`
 	// Skipped has the others by why they aren't compressed: "type", "small",
-	// "no_gain" or "failed". Those that nobody asked for aren't in it.
+	// "no_gain", "no_space", "problem" or "failed". Those that nobody asked for aren't in it.
 	Skipped map[string]int64 `json:"skipped,omitempty"`
 }
 

@@ -185,6 +185,8 @@ export interface DemoVersion {
   uploaded_at: string;
   replaced_at: string;
   body?: string;
+  stored_bytes?: number;
+  not_compressed?: SeedFile["not_compressed"];
 }
 
 /** Earlier drafts of two of the admin's files, one of them last edited by devbot. */

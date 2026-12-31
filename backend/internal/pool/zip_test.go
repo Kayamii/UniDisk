@@ -314,3 +314,50 @@ func TestNames(t *testing.T) {
 		t.Errorf("%d bytes: %q", len(long), long)
 	}
 }
+
+// A file is compressed, and its original deleted, while it's being downloaded in
+// an archive, and the connection breaks off.
+func TestZipCompressedMeanwhile(t *testing.T) {
+	f := newCompressFixture(t)
+	ctx := context.Background()
+	old := zipBackoff
+	zipBackoff = func(int) time.Duration { return 0 }
+	t.Cleanup(func() { zipBackoff = old })
+	b := text(3 << 20)
+	top, err := f.st.CreateFile(ctx, &store.File{UserID: f.me.UserID, Name: "f", IsDir: true})
+	must(t, err)
+	file, err := f.Upload(ctx, f.me.UserID, &top.ID, "a.log", int64(len(b)), "text/plain", bytes.NewReader(b))
+	must(t, err)
+	items, err := f.st.Tree(ctx, top.ID, 10)
+	must(t, err)
+	original, hooked := *file.RemoteID, false
+	f.fake.ReadHook = func(id string, body io.Reader) io.Reader {
+		if id != original {
+			return body
+		}
+		if hooked {
+			return body // for the compression
+		}
+		hooked = true
+		return io.MultiReader(io.LimitReader(body, 2_500_000), readerFunc(func([]byte) (int, error) {
+			must(t, f.Compress(ctx, file.ID))
+			f.run()
+			f.clean(100 * time.Hour)
+			return 0, errors.New("broke off")
+		}))
+	}
+	var out bytes.Buffer
+	must(t, f.WriteZip(ctx, &out, "x", items, nil))
+	z, err := zip.NewReader(bytes.NewReader(out.Bytes()), int64(out.Len()))
+	must(t, err)
+	r, err := z.File[len(z.File)-1].Open()
+	must(t, err)
+	got, err := io.ReadAll(r)
+	if err != nil || !bytes.Equal(got, b) || f.state(file.ID) != "compressed" {
+		t.Errorf("%s: %d bytes, %v, %q", z.File[len(z.File)-1].Name, len(got), err, f.state(file.ID))
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (r readerFunc) Read(p []byte) (int, error) { return r(p) }

@@ -57,10 +57,11 @@ type Service struct {
 	uploads   sync.WaitGroup
 	spool     *spool
 
-	compressDir     string       // see CompressIn
-	compressNoSpace atomic.Bool  // the last run ended for lack of it
-	jobs            *jobs.Runner // see UseJobs
-	unreachable     atomic.Value // []int64; see CheckingAgain
+	compressDir     string                         // see CompressIn
+	compressFree    func(dir string) (int64, bool) // diskFree, except in tests
+	compressNoSpace atomic.Bool                    // the last run ended for lack of it
+	jobs            *jobs.Runner                   // see UseJobs
+	unreachable     atomic.Value                   // []int64; see CheckingAgain
 }
 
 // refreshTimeout bounds a token refresh, which holds the account's lock.
@@ -77,7 +78,7 @@ var ErrNotDownloadable = errors.New("this item cannot be downloaded from its pro
 
 // NewService builds the pool service.
 func NewService(s *store.Store, r *provider.Registry, box *crypto.Box) *Service {
-	return &Service{store: s, registry: r, crypto: box, spool: &spool{}}
+	return &Service{store: s, registry: r, crypto: box, spool: &spool{}, compressFree: diskFree}
 }
 
 func (s *Service) decryptCreds(a *store.Account) (map[string]string, error) {
@@ -315,7 +316,7 @@ func (c *Content) Open(ctx context.Context) (io.ReadCloser, error) {
 	if err != nil || !c.at.Zstd {
 		return body, err
 	}
-	return zst.NewReader(&complete{body, c.at.StoredAs}, c.Size) // each frame has a checksum
+	return zst.NewReader(&complete{body, c.at.StoredAs}, c.Size) // each frame has a checksum; for a part of one, OpenRange can't check it
 }
 
 // complete reads an object of a known size. An error once all of it was read is

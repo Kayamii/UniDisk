@@ -66,3 +66,28 @@ test("only those who manage storage can compress, and not what a scan found", as
   await expect(page.getByRole("menuitem", { name: "Rename" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "Compress" })).toHaveCount(0);
 });
+
+test("the storage page follows while all files are compressed", async ({ page }) => {
+  let asked = 0;
+  const pool = { total_bytes: 10, used_bytes: 1, available_bytes: 9, account_count: 1,
+    accounts: [{ id: 1, provider: "s3", display_name: "Backup bucket", status: "active", quota_bytes: 10, used_bytes: 1 }] };
+  const settings = { fill_threshold_pct: 80, default_upload_visibility: "private", trash_retention_days: 30, versions_keep: 10, versions_max_age_days: 0,
+    upload_chunk_mb: 8, upload_session_ttl_hours: 24, max_concurrent_uploads_per_user: 4, max_concurrent_uploads: 32, zip_max_files: 10000, zip_max_gb: 20, compression_auto: true };
+  await openApp(page, [], {
+    "GET /api/auth/me": (_, res) => json(res, 200, admin),
+    "GET /api/stats": (_, res) => json(res, 200, pool),
+    "GET /api/settings": (_, res) => json(res, 200, settings),
+    "GET /api/integrity": (_, res) => json(res, 200, { objects: 1, checked: 1, affected: 0, problems: [], checking: false, unreachable: [] }),
+    "GET /api/compression": (_, res) => json(res, 200, { ...none, skipped: undefined, files: ++asked, original_bytes: asked * 10 * MB, stored_bytes: asked * MB, queued: 1, queued_bytes: MB }),
+  });
+  await page.getByRole("link", { name: "Storage Pool" }).click();
+  await expect(page.getByText("Working through all files in the background.")).toBeVisible();
+  await expect(page.getByText("to go")).toHaveCount(0);
+  await expect(page.getByText("2 files take up")).toBeVisible();
+});
+
+test("a file that didn't fit can be tried again", async ({ page }) => {
+  const { dialog } = await openDialog(page, false, { "GET /api/files/7/compression": (_, res) => json(res, 200, { ...none, skipped: { no_space: 1 } }) });
+  await expect(dialog.getByText("There isn’t enough free space for it")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Try again" })).toBeVisible();
+});

@@ -6,10 +6,10 @@ import { fileById, requireVisible } from "./access";
 import type { SeedFile } from "./seed";
 import { db, persist } from "./store";
 
-const COMPRESSED = /^(image|video|audio)\/(?!bmp|tiff|svg|wav)|zip|gzip|rar|7z|officedocument|opendocument|pdf/;
+const COMPRESSED = /^(image|video|audio)\/(?!.*(bmp|tiff|svg|wav|aiff|photoshop))|zip|gzip|rar|7z|officedocument|opendocument|pdf/;
 
 function skip(f: SeedFile): CompressionSkip | undefined {
-  if (COMPRESSED.test(f.mime_type)) return "type";
+  if (COMPRESSED.test(f.mime_type) || /\.(7z|docx|gz|jpe?g|mkv|mov|mp[34]|pdf|png|pptx|rar|tgz|webm|webp|xlsx|xz|zip|zst)$/i.test(f.name)) return "type";
   if (f.size_bytes < 1 << 20) return "small";
 }
 
