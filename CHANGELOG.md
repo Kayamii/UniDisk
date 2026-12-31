@@ -13,8 +13,8 @@ All notable changes to UniDisk are documented here. The format is based on
   longer the more files there are.
 
 ### Fixed
-- Disconnecting an account with a very large index no longer blocks everybody until it's
-  done, and is finished also if the browser stops waiting.
+- Disconnecting an account with a very large index is finished also if the browser stops
+  waiting, and lets other requests through in between.
 - Deleting a file no longer deletes the content of another one that UniDisk 1.0.0 had
   stored in the same place, which happened with files of the same name on OneDrive and pCloud.
 
