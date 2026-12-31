@@ -82,7 +82,12 @@ func newFixture(t *testing.T) *fixture {
 		}
 		t.Fatalf("open store: %v", err)
 	}
-	t.Cleanup(func() { _ = st.Close() })
+	t.Cleanup(func() {
+		if err := st.CheckObjects(context.Background()); err != nil {
+			t.Errorf("at the end: %v", err)
+		}
+		_ = st.Close()
+	})
 	ctx := context.Background()
 	if err := st.SeedRoles(ctx); err != nil {
 		t.Fatal(err)

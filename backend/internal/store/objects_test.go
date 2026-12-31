@@ -327,3 +327,45 @@ func TestObjectsHoldUnderRandomUse(t *testing.T) {
 		}
 	}
 }
+
+// Two deletions of the same version overlap: one got rid of the bytes, the other
+// failed after that.
+func TestForgetAfterAnotherDeletionFailed(t *testing.T) {
+	f := newAccessFixture(t)
+	ctx, s := context.Background(), f.st
+	acct, err := s.CreateAccount(ctx, &Account{UserID: f.alice.UserID, Provider: "s3", DisplayName: "b", CredentialsJSON: "x", Status: "active"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := "r1"
+	file, err := s.CreateFile(ctx, &File{UserID: f.alice.UserID, Name: "a", SizeBytes: 1, AccountID: &acct.ID, RemoteID: &first})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReplaceContent(ctx, f.alice, file.ID, FileContent{AccountID: acct.ID, RemoteID: "r2", SizeBytes: 1}, time.Now(), noneDeleting); err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.StoredUnder(ctx, file.ID)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("%v, %v", all, err)
+	}
+	for _, o := range all { // the version, then the file
+		one, _ := claim(t, s, o)
+		two, _ := claim(t, s, o)
+		if len(one) != 1 || len(two) != 1 {
+			t.Fatalf("claimed %v and %v", one, two)
+		}
+		if err := s.KeepObjects(ctx, two); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Forget(ctx, one); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CheckObjects(ctx); err != nil {
+			t.Error(err)
+		}
+	}
+	if n := s.count(t, `SELECT COUNT(*) FROM objects`); n != 0 {
+		t.Errorf("%d objects left", n)
+	}
+}

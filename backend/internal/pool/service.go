@@ -266,6 +266,9 @@ func (s *Service) FileContent(ctx context.Context, f *store.File) (*Content, err
 		return nil, ErrNotDownloadable
 	}
 	c, err := s.stored(ctx, f.ID, 0, f.MimeType)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, errors.New("file has no backing storage")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -279,12 +282,10 @@ func (s *Service) FileContent(ctx context.Context, f *store.File) (*Content, err
 }
 
 // stored finds what holds the content of a file, or of an older version of it.
-// Whatever reads content gets it here.
+// Whatever reads those gets it here. Only files that wait for review have no
+// representation yet; see ReceivedContent.
 func (s *Service) stored(ctx context.Context, fileID, version int64, mimeType string) (*Content, error) {
 	at, err := s.store.StoredContent(ctx, fileID, version)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, errors.New("file has no backing storage")
-	}
 	if err != nil {
 		return nil, err
 	}

@@ -161,16 +161,6 @@ func (s *Store) storedObjects(ctx context.Context, query string, args ...any) ([
 	return out, rows.Err()
 }
 
-// DeleteFiles removes several nodes at once; ids that are gone are ignored.
-func (s *Store) DeleteFiles(ctx context.Context, ids []int64) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	marks, args := inList(ids)
-	_, err := s.db.ExecContext(ctx, `DELETE FROM files WHERE id IN (`+marks+`)`, args...)
-	return err
-}
-
 // DeleteEmptied removes a node and everything below it, unless a file or a
 // version with bytes in a provider is still there: then it changes nothing and returns
 // false. Check and delete are one statement, so an upload finishing at the

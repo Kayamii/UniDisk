@@ -338,21 +338,28 @@ func (s *Store) VersionsLeft(ctx context.Context, ids []int64) (map[int64]bool, 
 // Forget removes files and versions whose bytes are gone from their provider.
 // Those that don't exist are ignored.
 func (s *Store) Forget(ctx context.Context, objects []StoredObject) error {
-	var files, versions []int64
-	for _, o := range objects {
-		if o.VersionID != 0 {
-			versions = append(versions, o.VersionID)
-		} else {
-			files = append(files, o.FileID)
-		}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	if len(versions) > 0 {
-		marks, args := inList(versions)
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM file_versions WHERE id IN (`+marks+`)`, args...); err != nil {
+	defer func() { _ = tx.Rollback() }()
+	for _, o := range objects {
+		// Marked again: two deletions can overlap, and one that failed took the
+		// mark away. The object goes with its last representation.
+		if _, err := tx.ExecContext(ctx, `UPDATE objects SET status = 'deleting' WHERE account_id = ? AND remote_id = ?
+			AND id IN (SELECT object_id FROM representations WHERE file_id = ? AND version_id IS ?)`,
+			o.AccountID, o.RemoteID, o.FileID, idOrNull(o.VersionID)); err != nil {
+			return err
+		}
+		query, id := `DELETE FROM files WHERE id = ?`, o.FileID
+		if o.VersionID != 0 {
+			query, id = `DELETE FROM file_versions WHERE id = ?`, o.VersionID
+		}
+		if _, err := tx.ExecContext(ctx, query, id); err != nil {
 			return err
 		}
 	}
-	return s.DeleteFiles(ctx, files)
+	return tx.Commit()
 }
 
 // NameConflict is an item that is in the way of an upload.
