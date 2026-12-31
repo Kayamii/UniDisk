@@ -6,6 +6,16 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.9.0] — 2026-12-31
+
+UniDisk now notices when files disappear or change directly at a storage provider, and
+says which. Underneath, files are kept apart from what's stored at the providers, which
+prepares for compression, storage tiers and copies. **It also fixes a loss of data for
+files uploaded to OneDrive or pCloud with 1.0.0.** The upgrade migrates the
+database, after a backup, and can only be undone by restoring that backup. Read
+[Upgrading](https://github.com/Kayamii/UniDisk/blob/v1.9.0/docs/UPGRADING.md#from-180-to-190)
+first.
+
 ### Added
 - **UniDisk checks that your files are still at the providers.** Uploaded files are
   looked at about once a month, less often if there are very many, usually without downloading them. If
