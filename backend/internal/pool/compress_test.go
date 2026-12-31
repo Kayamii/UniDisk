@@ -369,9 +369,9 @@ func TestCompressLeftOver(t *testing.T) {
 		t.Fatal("deleted while it could still be in use")
 	}
 	f.fake.DeleteHook = func(string) error { return &provider.StatusError{Code: 403} }
-	f.clean(pendingFor + time.Hour) // the provider refuses; the next hour tries again
+	f.clean(pendingFor + time.Hour) // the provider refuses; the next day tries again
 	f.fake.DeleteHook = nil
-	f.clean(pendingFor + time.Hour)
+	f.clean(pendingFor + time.Hour + cleanRetry)
 	if d := f.fake.Deletes(); len(d) != 1 || d[0] != id {
 		t.Errorf("deleted %v", d)
 	}
@@ -525,5 +525,207 @@ func TestCompressWrongChecksumAtTheEnd(t *testing.T) {
 	f.reads("compressed", file.ID, b)
 	if s := f.state(unknown.ID); s != "waiting" { // it may really be damaged
 		t.Errorf("without a checksum of our own: %q", s)
+	}
+}
+
+// again has everything that waits be due.
+func (f *compressFixture) again() {
+	f.t.Helper()
+	_, err := f.st.DB().Exec(`UPDATE representations SET compress_after = 0`)
+	must(f.t, err)
+}
+
+// A file that doesn't fit on the disk is found out early, given up after some
+// tries, and doesn't keep the others waiting.
+func TestCompressTooLargeForDisk(t *testing.T) {
+	f := newCompressFixture(t)
+	ctx := context.Background()
+	var b []byte // that gets half as large
+	for range 40 {
+		b = append(append(b, noise(1<<19)...), text(1<<19)...)
+	}
+	large, small := f.upload("dump.sql", b), f.upload("a.log", text(2<<20))
+	must(t, f.Compress(ctx, large.ID))
+	must(t, f.Compress(ctx, small.ID))
+
+	// No space at all: nothing is even read, and nobody loses a try.
+	free, reads := int64(keepFree), 0
+	f.compressFree = func(string) (int64, bool) { return free, true }
+	f.fake.ReadHook = func(_ string, r io.Reader) io.Reader { reads++; return r }
+	for range compressTries + 1 {
+		if err := f.compressQueued(ctx); !errors.Is(err, errNoSpace) {
+			t.Fatalf("ended with %v", err)
+		}
+	}
+	if reads != 0 || f.state(large.ID) != "queued" || !f.CompressionBlocked() {
+		t.Errorf("%d reads, %q, blocked: %v", reads, f.state(large.ID), f.CompressionBlocked())
+	}
+
+	free = keepFree + spaceEvery + 1<<20 // for the small one
+	var read int64
+	f.fake.ReadHook = func(id string, r io.Reader) io.Reader {
+		if id == *large.RemoteID {
+			return &countInto{r, &read}
+		}
+		return r
+	}
+	for try := 1; try <= compressTries; try++ {
+		f.run()
+		want := "waiting"
+		if try == compressTries {
+			want = store.SkippedSpace
+		}
+		if s := f.state(large.ID); s != want {
+			t.Errorf("after try %d: %q, want %q", try, s, want)
+		}
+		if s := f.state(small.ID); s != "compressed" {
+			t.Errorf("the other after try %d: %q", try, s)
+		}
+		f.again()
+	}
+	if read > compressTries*(estimateFrom+1<<20) {
+		t.Errorf("read %d bytes to find out", read)
+	}
+	free = 1 << 40
+	must(t, f.Compress(ctx, large.ID)) // asking again
+	f.run()
+	if s := f.state(large.ID); s != "compressed" {
+		t.Errorf("with space: %q", s)
+	}
+}
+
+type countInto struct {
+	io.Reader
+	n *int64
+}
+
+func (r *countInto) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	*r.n += int64(n)
+	return n, err
+}
+
+// On a full account, files wait as long as originals are about to go, and only
+// then does it cost them a try.
+func TestCompressAccountFull(t *testing.T) {
+	f := newCompressFixture(t)
+	ctx := context.Background()
+	first, second := f.upload("1.log", text(2<<20)), f.upload("2.log", text(2<<20))
+	full := func(yes bool) {
+		used := int64(0)
+		if yes {
+			used = 1 << 30
+		}
+		must(t, f.st.UpdateAccountUsage(ctx, *first.AccountID, 1<<30, used))
+	}
+	must(t, f.Compress(ctx, first.ID))
+	full(false)
+	f.run()
+	must(t, f.Compress(ctx, second.ID))
+	uploads := len(f.fake.Uploads())
+	for range compressTries + 2 { // the original of the first is still there
+		full(true)
+		f.run()
+		f.again()
+	}
+	if s := f.state(second.ID); s != "queued" || len(f.fake.Uploads()) != uploads {
+		t.Errorf("%q, %d uploads", s, len(f.fake.Uploads())-uploads)
+	}
+	f.clean(originalFor + time.Hour)
+	for range compressTries {
+		full(true)
+		f.run()
+		f.again()
+	}
+	if s := f.state(second.ID); s != store.SkippedSpace {
+		t.Errorf("nothing to wait for: %q", s)
+	}
+	full(false)
+	must(t, f.Compress(ctx, second.ID))
+	f.run()
+	if s := f.state(second.ID); s != "compressed" {
+		t.Errorf("with room: %q", s)
+	}
+}
+
+// Content that's known to be wrong isn't taken for the file's.
+func TestCompressProblem(t *testing.T) {
+	f := newCompressFixture(t)
+	ctx := context.Background()
+	before, after, during := f.upload("a.log", text(2<<20)), f.upload("b.log", text(2<<20)), f.upload("c.log", text(2<<20))
+	flag := func(file *store.File) {
+		_, err := f.st.DB().Exec(`UPDATE objects SET status = 'changed' WHERE remote_id = ?`, *file.RemoteID)
+		must(t, err)
+	}
+	_, err := f.st.DB().Exec(`UPDATE representations SET original_sha256 = ''`) // as before 1.7.0
+	must(t, err)
+	flag(before)
+	for _, file := range []*store.File{before, after, during} {
+		must(t, f.Compress(ctx, file.ID))
+	}
+	if s := f.state(before.ID); s != store.SkippedProblem {
+		t.Errorf("flagged before: %q", s)
+	}
+	flag(after)
+	f.fake.UploadHook = func() { flag(during) }
+	f.run()
+	f.fake.UploadHook = nil
+	if s := f.state(after.ID); s != store.SkippedProblem {
+		t.Errorf("flagged while it was queued: %q", s)
+	}
+	if s := f.state(during.ID); s != "waiting" {
+		t.Errorf("flagged while it was compressed: %q", s)
+	}
+	f.again()
+	f.run()
+	if s := f.state(during.ID); s != store.SkippedProblem {
+		t.Errorf("tried again: %q", s)
+	}
+	for _, id := range f.fake.Deletes() {
+		if id == *during.RemoteID {
+			t.Error("the original was deleted")
+		}
+	}
+}
+
+// Objects that can't be deleted don't keep the rest from being cleaned up.
+func TestCleanObjectsStuck(t *testing.T) {
+	f := newCompressFixture(t)
+	ctx := context.Background()
+	account := *f.upload("a.log", text(10)).AccountID
+	stuck := map[string]bool{}
+	for i := range deleteMaxFailures + 3 {
+		id := f.fake.AddFile("", fmt.Sprint(i, ".zst"), []byte("x"))
+		stuck[id] = i < deleteMaxFailures
+		_, err := f.st.AddPending(ctx, account, id, 1, "", time.Now())
+		must(t, err)
+	}
+	f.fake.DeleteHook = func(id string) error {
+		if stuck[id] {
+			return &provider.StatusError{Code: 403}
+		}
+		return nil
+	}
+	f.clean(time.Minute)
+	f.clean(time.Hour)
+	if left := len(f.fake.Tree()); left != 1+deleteMaxFailures {
+		t.Errorf("%d objects left, want the %d stuck ones and the file", left, deleteMaxFailures)
+	}
+}
+
+// Stop also counts for content that has become an older version since.
+func TestCompressStopOldVersion(t *testing.T) {
+	f := newCompressFixture(t)
+	ctx := context.Background()
+	b := text(2 << 20)
+	file := f.upload("a.log", b)
+	must(t, f.Compress(ctx, file.ID))
+	_, err := f.st.ReplaceContent(ctx, f.me, file.ID, store.FileContent{AccountID: *file.AccountID, RemoteID: f.fake.AddFile("", "x", []byte("new")), SizeBytes: 3}, time.Now(), f.isDeleting)
+	must(t, err)
+	must(t, f.st.StopCompression(ctx, file.ID))
+	var queued int
+	must(t, f.st.DB().QueryRow(`SELECT COUNT(*) FROM representations WHERE compress = 'queued'`).Scan(&queued))
+	if queued != 0 {
+		t.Errorf("%d still queued", queued)
 	}
 }

@@ -21,7 +21,8 @@ first.
   space at their provider, and everything else works as before: downloads, also of a
   part, previews, shares and older versions. Photos, videos, archives and files under 1 MB
   are left alone. The original is only deleted after the compressed file was read back and
-  compared. Off unless you use it.
+  compared. Off unless you use it. Make a new backup of `/data` after compressing: older ones
+  can't open files that were compressed since.
 
 ## [1.9.0] — 2026-12-31
 

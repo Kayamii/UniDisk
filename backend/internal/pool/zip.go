@@ -248,6 +248,10 @@ func (z *zipper) copyFile(w io.Writer, f *store.File) (read, err error) {
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
+			// The same content may be in another object by now, compressed.
+			if now, err := z.pool.FileContent(ctx, f); err == nil && now.ETag == c.ETag {
+				c = now
+			}
 		}
 		var body io.ReadCloser
 		switch {

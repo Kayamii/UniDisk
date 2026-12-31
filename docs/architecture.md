@@ -267,12 +267,17 @@ than 1 MiB of memory.
 3. It downloads it again, decompresses it and compares both checksums.
 4. In one transaction, the representation gets the new object, unless the file was changed, deleted or
    the request withdrawn meanwhile, and the original becomes `deleting`.
-5. `clean_objects` deletes the original an hour later, so that downloads under way can finish.
+5. `clean_objects` deletes the original one to two hours later, so that downloads under way can finish.
 
 Wherever this is cut off, the file has one complete object. Objects without a file have a
-`delete_after`, after which `clean_objects` removes them. The queue is the column `compress` in
+`delete_after`, after which `clean_objects` removes them; one that can't be deleted waits a day, so that
+others get their turn. As with uploads, a crash right between the end of an upload and step 2's record
+leaves an object that UniDisk doesn't know, and the next scan lists it. The queue is the column `compress` in
 `representations`, which also says why a file wasn't compressed. A file is given up after three
-failures; if three in a row fail on one account, all its files wait an hour instead. The ETag of
+failures; if three in a row fail on one account, all its files wait an hour instead. After the first 16 MiB the job
+estimates how much space the result needs. A file that doesn't fit is left as it is after three tries, but while
+the account has originals that are about to be deleted, its files just wait. Files with a known problem at the
+provider aren't compressed. The ETag of
 a file stays the same, as its content does.
 
 ## Indexing existing content (discovery)

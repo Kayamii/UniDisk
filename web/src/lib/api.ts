@@ -491,7 +491,7 @@ export interface Compression {
   skipped?: Partial<Record<CompressionSkip, number>>;
 }
 
-export type CompressionSkip = "type" | "small" | "no_gain" | "failed";
+export type CompressionSkip = "type" | "small" | "no_gain" | "no_space" | "problem" | "failed";
 
 export interface IntegrityProblem {
   status: "missing" | "changed";
