@@ -1,5 +1,49 @@
 # Upgrading UniDisk
 
+## From 1.8.0 to 1.9.0
+
+1.9.0 changes the database schema. Back up `/data` first (the automatic copy
+doesn't include `unidisk.key`). Then replace the image and restart: the first start copies the
+database to `/data/unidisk.db.pre-v16-<timestamp>.bak` and migrates it. Upgrading
+straight from an older version works the same way, but read its sections below too.
+
+**Large libraries need some time and space.** UniDisk doesn't answer until the migration is done.
+With a million files and 100,000 older versions it took 20 seconds on a small server, and the
+database grew from 350 to 610 MB. Make sure there's room for four times the size of
+`unidisk.db`, and don't let a health check restart the container meanwhile: an
+interrupted migration changes nothing, but starts over.
+
+**UniDisk starts to ask the providers about uploaded files**, up to about 500 per account every
+hour, beginning a minute after the start. That uses a few of the requests that providers allow, and on S3
+costs what so many `HEAD` requests cost. If files were deleted or changed at a
+provider in the past, admins now see a notice on the **Storage Pool** page. See
+[the README](../README.md#files-that-disappear-at-a-provider).
+
+**Two files with the same content since 1.0.0.** If two uploads of the same name to
+OneDrive or pCloud ended up as one there with 1.0.0, both still show the later content.
+Deleting one no longer affects the other. What the first one contained can't be brought back.
+
+**API clients:** nothing changes for them. New: `GET /api/integrity` and
+`POST /api/integrity/check`.
+
+### Rolling back to 1.8.0
+
+1.8.0 refuses to start on the migrated database. Stop UniDisk, restore the copy,
+then start the 1.8.0 image. If you upgraded straight from an older version, this
+is still the copy to restore: start that version's image with it. If there are
+several `.pre-v16-` copies, because the upgrade needed more than one attempt, use
+the oldest one from this upgrade. It replaces the current database, so copy
+`/data` elsewhere first if you may need to look something up in it.
+
+```bash
+cp /data/unidisk.db.pre-v16-<timestamp>.bak /data/unidisk.db
+rm -f /data/unidisk.db-wal /data/unidisk.db-shm
+```
+
+Changes made after the upgrade are not in the copy; what that means for deleted,
+replaced, moved and shared files is the same as [below](#rolling-back-to-150), and for public
+links and upload requests as [here](#rolling-back-to-170).
+
 ## From 1.7.0 to 1.8.0
 
 1.8.0 changes the database schema. Back up `/data` first (the automatic copy
