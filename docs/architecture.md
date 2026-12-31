@@ -217,6 +217,32 @@ file_versions ──┘    original, primary    account, remote id, size, status
 - `account_id` and `remote_id` in `files` and `file_versions` repeat what the primary
   representation says, written in the same transaction. They are deprecated and go with 2.0.0.
 
+## Work in the background
+
+What the server does on its own is a row in `jobs`, one for each kind of work
+(`backend/internal/jobs`, `store/jobs.go`):
+
+| Kind | Every hour it |
+| --- | --- |
+| `purge_trash` | deletes for good what has expired in the recycle bin |
+| `prune_versions` | deletes older versions that the settings say not to keep |
+| `clean_uploads` | gives up uploads that nobody continued |
+| `forget_links` | forgets old public links and upload requests |
+| `verify_objects` | asks the providers about up to 500 objects per account |
+
+A run claims its job for 5 minutes and extends that while it's working. If the server is
+killed, the next one takes the job over when that time is up, so a handler must be able to do the
+same thing twice. A shutdown gives the job back right away. After a failure it's tried again in 5 minutes, then
+10, 20 and so on. Other jobs run once, such as `verify_flagged` for **Check again**: those are
+given up after 8 attempts and stay in the table with the error. Scans have their own
+table and scheduler.
+
+`verify_objects` (`backend/internal/pool/integrity.go`) compares the size and the
+provider's checksum of an object with what was stored, or with what the provider said the
+first time. The result is the object's `status`: `available`, `missing` or `changed`. Only a clear
+answer that an object doesn't exist makes it missing. An account that can't be reached, or
+a bucket that can't be found, changes nothing.
+
 ## Indexing existing content (discovery)
 
 Connected accounts usually already contain files. A **scan** indexes them so

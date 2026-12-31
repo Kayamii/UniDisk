@@ -458,6 +458,33 @@ export interface PoolStats {
   content?: PoolContent;
 }
 
+/** What UniDisk found when it checked that what it stored is still at the providers. */
+export interface Integrity {
+  /** Uploaded contents, and how many of them were checked at least once. */
+  objects: number;
+  checked: number;
+  /** Files, and older versions of files, with a problem. */
+  affected: number;
+  /** The first of them; none without files.all. */
+  problems: IntegrityProblem[];
+  /** Whether those with a problem are being checked again. */
+  checking: boolean;
+}
+
+export interface IntegrityProblem {
+  status: "missing" | "changed";
+  account_id: number;
+  name: string;
+  size_bytes: number;
+  /** null for a file that waits for review. */
+  file_id: number | null;
+  old_version: boolean;
+  in_trash: boolean;
+  folder: string;
+  owner: string;
+  checked_at: string;
+}
+
 export interface Totals {
   files: number;
   bytes: number;
@@ -751,6 +778,8 @@ export const api = {
   // Stats
   stats: () => request<PoolStats>("GET", "/api/stats"),
   userStats: () => request<UserTotal[]>("GET", "/api/stats/users"),
+  integrity: () => request<Integrity>("GET", "/api/integrity"),
+  checkIntegrity: () => request<void>("POST", "/api/integrity/check"),
   myUsage: () => request<MyUsage>("GET", "/api/me/usage"),
 
   // Settings. An update changes only the fields it carries.

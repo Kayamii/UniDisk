@@ -37,7 +37,7 @@ func migrateObjects(ctx context.Context, tx *sql.Tx) error {
 			provider_hash TEXT    NOT NULL DEFAULT '', -- as the provider says, with its type in front
 			storage_class TEXT    NOT NULL DEFAULT '',
 			status        TEXT    NOT NULL DEFAULT 'available'
-			              CHECK (status IN ('pending', 'available', 'deleting', 'missing')),
+			              CHECK (status IN ('pending', 'available', 'deleting', 'missing', 'changed')),
 			owned         INTEGER NOT NULL, -- 0: found by a scan; never changed or deleted
 			created_at    INTEGER NOT NULL,
 			verified_at   INTEGER
@@ -255,9 +255,10 @@ func (s *Store) ClaimDeletion(ctx context.Context, items []StoredObject) (remove
 }
 
 // KeepObjects takes back what ClaimDeletion marked, as the bytes are still there.
+// Whether they were missing or changed is checked again.
 func (s *Store) KeepObjects(ctx context.Context, items []StoredObject) error {
 	for _, o := range items {
-		if _, err := s.db.ExecContext(ctx, `UPDATE objects SET status = 'available'
+		if _, err := s.db.ExecContext(ctx, `UPDATE objects SET status = 'available', verified_at = NULL
 			WHERE account_id = ? AND remote_id = ? AND status = 'deleting'`, o.AccountID, o.RemoteID); err != nil {
 			return err
 		}
@@ -268,6 +269,6 @@ func (s *Store) KeepObjects(ctx context.Context, items []StoredObject) error {
 // KeepAllObjects takes back the marks of deletions that a restart cut off. Only
 // for the start, when nothing is being deleted.
 func (s *Store) KeepAllObjects(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE objects SET status = 'available' WHERE status = 'deleting'`)
+	_, err := s.db.ExecContext(ctx, `UPDATE objects SET status = 'available', verified_at = NULL WHERE status = 'deleting'`)
 	return err
 }

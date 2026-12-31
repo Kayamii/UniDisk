@@ -77,6 +77,8 @@ var otherRoutes = map[string]string{
 	"POST /api/accounts/{id}/scan":                        "providers.manage",
 	"DELETE /api/accounts/{id}/scan":                      "providers.manage",
 	"PUT /api/accounts/{id}":                              "providers.manage",
+	"GET /api/integrity":                                  "providers.manage; names of files need files.all too, see integrity_test.go",
+	"POST /api/integrity/check":                           "providers.manage",
 	"GET /api/scans":                                      "providers.manage",
 	"GET /api/oauth/{provider}/start":                     "providers.manage",
 	"GET /api/oauth/{provider}/callback":                  "OAuth state token",

@@ -94,6 +94,10 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	handle("DELETE /api/accounts/{id}/scan", s.requirePrivilege(store.PrivProvidersManage, s.handleStopScan))
 	handle("GET /api/scans", s.requirePrivilege(store.PrivProvidersManage, s.handleListScans))
 
+	// Files whose content is missing or changed at their provider (v1.9.0).
+	handle("GET /api/integrity", s.requirePrivilege(store.PrivProvidersManage, s.handleIntegrity))
+	handle("POST /api/integrity/check", s.requirePrivilege(store.PrivProvidersManage, s.handleCheckAgain))
+
 	// OAuth "Connect" flow. /start needs providers.manage; /callback is the
 	// provider redirect target and authenticates via the signed state param.
 	handle("GET /api/oauth/{provider}/start", s.requirePrivilege(store.PrivProvidersManage, s.handleOAuthStart))

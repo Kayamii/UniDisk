@@ -676,3 +676,27 @@ func parseTime(s string) time.Time {
 	}
 	return t
 }
+
+// Stat implements provider.Statter. Items in the trash aren't found.
+func (p *Provider) Stat(ctx context.Context, creds map[string]string, remoteID string) (provider.ObjectInfo, error) {
+	c, err := p.client(ctx, creds)
+	if err != nil {
+		return provider.ObjectInfo{}, err
+	}
+	var file struct {
+		Size int64  `json:"size"`
+		SHA1 string `json:"sha1"`
+	}
+	err = getJSON(ctx, c, fmt.Sprintf("%s/files/%s?fields=size,sha1", apiBase, remoteID), &file)
+	if provider.IsNotFound(err) {
+		return provider.ObjectInfo{}, provider.ErrObjectNotFound
+	}
+	if err != nil {
+		return provider.ObjectInfo{}, fmt.Errorf("stat in box: %w", err)
+	}
+	info := provider.ObjectInfo{Size: file.Size}
+	if file.SHA1 != "" {
+		info.Hash = "sha1:" + file.SHA1
+	}
+	return info, nil
+}

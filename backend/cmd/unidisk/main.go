@@ -21,6 +21,7 @@ import (
 	"github.com/unidisk/unidisk/internal/config"
 	"github.com/unidisk/unidisk/internal/crypto"
 	"github.com/unidisk/unidisk/internal/discovery"
+	"github.com/unidisk/unidisk/internal/jobs"
 	"github.com/unidisk/unidisk/internal/pool"
 	"github.com/unidisk/unidisk/internal/provider"
 	"github.com/unidisk/unidisk/internal/provider/box"
@@ -94,7 +95,13 @@ func main() {
 		log.Printf("discovery: could not resume interrupted scans: %v", err)
 	}
 	scanner.RunSchedule()
-	purger := poolSvc.StartPurger()
+	background := jobs.New(st)
+	if err := poolSvc.UseJobs(context.Background(), background); err != nil {
+		log.Fatalf("background jobs: %v", err)
+	}
+	if err := background.Start(); err != nil {
+		log.Fatalf("background jobs: %v", err)
+	}
 
 	srv := api.NewServer(st, authSvc, tokens, registry, poolSvc, scanner, cryptoBox, cfg.PublicURL)
 	srv.Version = version
@@ -129,7 +136,7 @@ func main() {
 	_ = httpServer.Shutdown(ctx)
 	// Running scans stop here and resume on the next start.
 	scanner.Shutdown(ctx)
-	purger.Shutdown(ctx)
+	background.Shutdown(ctx)
 	poolSvc.WaitForUploads(ctx)
 }
 
