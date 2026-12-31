@@ -70,6 +70,11 @@ func (s *Store) createFile(ctx context.Context, tx *sql.Tx, f *File) (*File, err
 		if err := forgetIndexed(ctx, tx, *f.AccountID, *f.RemoteID); err != nil {
 			return nil, err
 		}
+		if !f.IsDir {
+			if err := setContent(ctx, tx, id, *f.AccountID, *f.RemoteID, f.SizeBytes, f.SHA256, true); err != nil {
+				return nil, err
+			}
+		}
 	}
 	// Read before the commit: right after it, someone may delete the folder, and
 	// a file that seems not to be recorded loses its bytes (see pool.Upload).
@@ -118,6 +123,7 @@ type StoredObject struct {
 	AccountID int64
 	RemoteID  string
 	VersionID int64 // 0: the file's current content
+	Received  bool  // FileID is that of a file that waits for review
 }
 
 // storedUnderSQL selects what is in a provider of the files at or below a node. UNION, not UNION ALL, so that a parent cycle can't loop forever.

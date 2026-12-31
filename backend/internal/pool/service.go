@@ -255,17 +255,17 @@ type Content struct {
 }
 
 // FileContent returns the current content of a file.
-func (s *Service) FileContent(f *store.File) (*Content, error) {
+func (s *Service) FileContent(ctx context.Context, f *store.File) (*Content, error) {
 	if f.IsDir {
 		return nil, errors.New("cannot download a folder")
-	}
-	if f.AccountID == nil || f.RemoteID == nil {
-		return nil, errors.New("file has no backing storage")
 	}
 	if !f.Downloadable {
 		return nil, ErrNotDownloadable
 	}
-	c := s.content(*f.AccountID, *f.RemoteID, f.SizeBytes, f.MimeType)
+	c, err := s.stored(ctx, f.ID, 0, f.MimeType)
+	if err != nil {
+		return nil, err
+	}
 	if f.Discovered() {
 		c.ETag = "W/" + c.ETag
 		if f.ProviderModifiedAt != nil {
@@ -273,6 +273,19 @@ func (s *Service) FileContent(f *store.File) (*Content, error) {
 		}
 	}
 	return c, nil
+}
+
+// stored finds what holds the content of a file, or of an older version of it.
+// Whatever reads content gets it here.
+func (s *Service) stored(ctx context.Context, fileID, version int64, mimeType string) (*Content, error) {
+	at, err := s.store.StoredContent(ctx, fileID, version)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, errors.New("file has no backing storage")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.content(at.AccountID, at.RemoteID, at.SizeBytes, mimeType), nil
 }
 
 func (s *Service) content(accountID int64, remoteID string, size int64, mimeType string) *Content {

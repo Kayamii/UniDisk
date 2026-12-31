@@ -74,7 +74,7 @@ func (s *Service) VersionContent(ctx context.Context, fileID, version int64) (*C
 	if err != nil {
 		return nil, err
 	}
-	return s.content(v.AccountID, v.RemoteID, v.SizeBytes, v.MimeType), nil
+	return s.stored(ctx, fileID, version, v.MimeType)
 }
 
 // DeleteVersion deletes an older version of a file for good.

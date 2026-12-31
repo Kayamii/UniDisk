@@ -193,6 +193,30 @@ pool, and new uploads start landing there without any migration.
 Because `/data` holds both the database and the encryption key, it is the one
 thing to back up — and the one thing to protect.
 
+## Files and the objects that hold them
+
+What users see and what providers store are separate tables, so that how a file is
+stored can change without the file changing:
+
+```
+files ──────────┐
+                ├──► representations ──► objects ──► a provider account
+file_versions ──┘    original, primary    account, remote id, size, status
+```
+
+- An **object** is bytes at a provider, one row for each. `owned` says that UniDisk put
+  them there; an object that a scan found is never changed or deleted.
+- A **representation** says that an object holds the content of a file, or of an older
+  version. Today each has one, the original. Compressed ones and copies on other
+  accounts are planned.
+- Everything that reads content asks `pool.stored` which object to read.
+- Bytes are only deleted after `store.ClaimDeletion` agreed. It refuses objects that
+  UniDisk doesn't own, and of files that share an object, which UniDisk 1.0.0 could
+  record for OneDrive and pCloud, only the last one takes the bytes along. (An upload that
+  couldn't be recorded is deleted directly: no row knows of it.)
+- `account_id` and `remote_id` in `files` and `file_versions` repeat what the primary
+  representation says, written in the same transaction. They are deprecated and go with 2.0.0.
+
 ## Indexing existing content (discovery)
 
 Connected accounts usually already contain files. A **scan** indexes them so

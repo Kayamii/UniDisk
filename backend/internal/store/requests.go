@@ -334,9 +334,6 @@ func (s *Store) ReceiveFile(ctx context.Context, r *ReceivedFile, uploadID strin
 	if err := addReceived(ctx, tx, r); err != nil {
 		return err
 	}
-	if err := forgetIndexed(ctx, tx, r.AccountID, r.RemoteID); err != nil {
-		return err
-	}
 	if err := completeUpload(ctx, tx, uploadID, nil, false); err != nil {
 		return err
 	}
@@ -345,17 +342,29 @@ func (s *Store) ReceiveFile(ctx context.Context, r *ReceivedFile, uploadID strin
 
 // NoteReceived adds a file that needed no review to a request's history.
 func (s *Store) NoteReceived(ctx context.Context, r *ReceivedFile) error {
-	return addReceived(ctx, s.db, r)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := addReceived(ctx, tx, r); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-func addReceived(ctx context.Context, db interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}, r *ReceivedFile) error {
+func addReceived(ctx context.Context, tx *sql.Tx, r *ReceivedFile) error {
 	status := "added"
 	if r.Waiting {
 		status = "waiting"
+		if err := forgetIndexed(ctx, tx, r.AccountID, r.RemoteID); err != nil {
+			return err
+		}
+		if _, err := putObject(ctx, tx, r.AccountID, r.RemoteID, r.SizeBytes, r.SHA256, true); err != nil {
+			return err
+		}
 	}
-	_, err := db.ExecContext(ctx, `INSERT INTO received_files
+	_, err := tx.ExecContext(ctx, `INSERT INTO received_files
 			(request_id, status, account_id, remote_id, name, size_bytes, mime_type, sha256, sender_name, sender_email, received_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.RequestID, status, r.AccountID, r.RemoteID, r.Name, r.SizeBytes, r.MimeType, r.SHA256, r.Sender.Name, r.Email, time.Now().Unix())
@@ -423,8 +432,21 @@ func (s *Store) AcceptReceived(ctx context.Context, r *ReceivedFile, by int64, f
 
 // ForgetReceived removes a waiting file whose bytes are gone.
 func (s *Store) ForgetReceived(ctx context.Context, id int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM received_files WHERE id = ? AND status = 'waiting'`, id)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, q := range []string{
+		`DELETE FROM objects WHERE status = 'deleting' AND (account_id, remote_id) =
+			(SELECT account_id, remote_id FROM received_files WHERE id = ? AND status = 'waiting')`,
+		`DELETE FROM received_files WHERE id = ? AND status = 'waiting'`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ForgetUploadRequests removes requests that were closed LinkHistory ago, unless

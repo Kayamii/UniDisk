@@ -76,6 +76,8 @@ type FileContent struct {
 	MimeType  string
 	SHA256    string // in hex; empty if unknown
 	UploadID  string // the session it was sent in, if any, which this completes
+
+	version int64 // the version that this was until now, if any
 }
 
 // Version is content a file had, or its current one (without ID and
@@ -116,12 +118,13 @@ func (s *Store) RestoreVersion(ctx context.Context, by Caller, id, version int64
 		var uploader *int64
 		var at int64
 		err := tx.QueryRowContext(ctx,
-			`DELETE FROM file_versions WHERE id = ? AND file_id = ?
-			 RETURNING account_id, remote_id, size_bytes, mime_type, COALESCE(sha256, ''), uploaded_by, uploaded_at`, version, id).
+			`SELECT account_id, remote_id, size_bytes, mime_type, COALESCE(sha256, ''), uploaded_by, uploaded_at
+			   FROM file_versions WHERE id = ? AND file_id = ?`, version, id).
 			Scan(&c.AccountID, &c.RemoteID, &c.SizeBytes, &c.MimeType, &c.SHA256, &uploader, &at)
 		if errors.Is(err, sql.ErrNoRows) {
 			err = ErrNotFound
 		}
+		c.version = version
 		return &c, uploader, at, err
 	})
 }
@@ -163,16 +166,36 @@ func (s *Store) changeContent(ctx context.Context, c Caller, id int64, now time.
 	}
 	// Not if its account was disconnected: that content can't be reached.
 	if f.AccountID != nil && f.RemoteID != nil {
-		if _, err := tx.ExecContext(ctx,
+		res, err := tx.ExecContext(ctx,
 			`INSERT INTO file_versions (file_id, account_id, remote_id, size_bytes, mime_type, sha256, uploaded_by, uploaded_at, replaced_at)
 			 SELECT id, account_id, remote_id, size_bytes, mime_type, sha256,
 			        CASE WHEN content_at IS NULL THEN user_id ELSE content_by END, COALESCE(content_at, ?), ?
-			   FROM files WHERE id = ?`, f.CreatedAt.Unix(), now.Unix(), id); err != nil {
+			   FROM files WHERE id = ?`, f.CreatedAt.Unix(), now.Unix(), id)
+		if err != nil {
+			return nil, err
+		}
+		kept, err := res.LastInsertId()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE representations SET version_id = ? WHERE file_id = ? AND version_id IS NULL`, kept, id); err != nil {
 			return nil, err
 		}
 	}
-	if err := forgetIndexed(ctx, tx, content.AccountID, content.RemoteID); err != nil {
-		return nil, err
+	if content.version != 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE representations SET version_id = NULL WHERE version_id = ?`, content.version); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM file_versions WHERE id = ?`, content.version); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := forgetIndexed(ctx, tx, content.AccountID, content.RemoteID); err != nil {
+			return nil, err
+		}
+		if err := setContent(ctx, tx, id, content.AccountID, content.RemoteID, content.SizeBytes, content.SHA256, true); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE files SET account_id = ?, remote_id = ?, size_bytes = ?, mime_type = ?, sha256 = NULLIF(?, ''), content_by = ?, content_at = ?, updated_at = ?

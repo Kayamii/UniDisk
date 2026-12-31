@@ -398,7 +398,7 @@ func (s *Server) linkedFile(w http.ResponseWriter, r *http.Request, link *store.
 	fail := func(status int, msg string) {
 		linkProblem(w, r, status, "This file can't be downloaded now", msg+".")
 	}
-	content, err := s.pool.FileContent(f)
+	content, err := s.pool.FileContent(r.Context(), f)
 	if err != nil {
 		fail(downloadProblem(f.Name, err))
 		return
