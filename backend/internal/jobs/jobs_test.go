@@ -146,7 +146,7 @@ func TestCrashDuringAJob(t *testing.T) {
 	runs := 0
 	next.Handle("copy", func(context.Context, string) error {
 		runs++
-		if err := st.FinishJob(ctx, lost); !errors.Is(err, store.ErrJobLost) {
+		if err := st.FinishJob(ctx, lost, next.clock); !errors.Is(err, store.ErrJobLost) {
 			t.Errorf("finished by the run that lost it: %v", err)
 		}
 		if err := st.ExtendJob(ctx, lost, next.clock.Add(time.Hour)); !errors.Is(err, store.ErrJobLost) {
@@ -243,5 +243,67 @@ func TestJobsRunSeveralAtATimeAndPanicsStayInside(t *testing.T) {
 	f.after(0)
 	if s, _ := f.status("unknown"); s != "failed" {
 		t.Errorf("an unknown kind: %s", s)
+	}
+}
+
+func TestClockThatWasWrong(t *testing.T) {
+	f := newFixture(t, open(t))
+	runs := 0
+	f.Every("tidy", time.Hour, 0, func(context.Context, string) error { runs++; return nil })
+	right := f.clock
+	f.clock = right.AddDate(20, 0, 0)
+	if err := f.ensure(); err != nil {
+		t.Fatal(err)
+	}
+	f.after(0)
+	f.clock = right
+	if err := f.ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if f.after(time.Hour); runs != 2 {
+		t.Errorf("ran %d times, want it to go on after the clock was put right", runs)
+	}
+	// Given up by a version that didn't know it.
+	if _, err := f.store.DB().Exec(`UPDATE jobs SET status = 'failed', next_run_at = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if f.after(0); runs != 3 {
+		t.Errorf("ran %d times, want it to run again", runs)
+	}
+}
+
+// The clock jumps, or the computer slept: a job that's still running isn't
+// started again. And one that's asked for meanwhile runs once more.
+func TestJobRunsOnlyOnceAtATime(t *testing.T) {
+	f := newFixture(t, open(t))
+	ctx := context.Background()
+	started, carryOn := make(chan struct{}, 9), make(chan struct{})
+	f.Handle("copy", func(context.Context, string) error { started <- struct{}{}; <-carryOn; return nil })
+	enqueue := func() {
+		if err := f.Enqueue(ctx, "copy", "{}"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueue()
+	f.runDue()
+	<-started
+	f.clock = f.clock.Add(24 * time.Hour)
+	f.runDue()
+	enqueue()
+	f.runDue()
+	if len(started) != 0 {
+		t.Fatal("started twice")
+	}
+	close(carryOn)
+	f.wg.Wait()
+	if s, _ := f.status("copy"); s != "queued" {
+		t.Fatalf("%s, want it queued once more", s)
+	}
+	f.after(0)
+	if s, _ := f.status("copy"); s != "none" || len(started) != 1 {
+		t.Errorf("%s, ran %d more times", s, len(started))
 	}
 }

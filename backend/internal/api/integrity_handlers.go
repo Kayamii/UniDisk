@@ -13,9 +13,9 @@ const integrityList = 200 // problems listed
 // have a problem. Their names are for those who can see all files.
 func (s *Server) handleIntegrity(w http.ResponseWriter, r *http.Request) {
 	state, err := s.store.Integrity(r.Context(), integrityList)
-	checking := false
+	checking, unreachable := false, []int64(nil)
 	if err == nil {
-		checking, err = s.pool.CheckingAgain(r.Context())
+		checking, unreachable, err = s.pool.CheckingAgain(r.Context())
 	}
 	if err != nil {
 		log.Printf("integrity: %v", err)
@@ -28,7 +28,9 @@ func (s *Server) handleIntegrity(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, struct {
 		*store.Integrity
 		Checking bool `json:"checking"`
-	}{state, checking})
+		// Accounts that the last "check again" couldn't reach.
+		Unreachable []int64 `json:"unreachable"`
+	}{state, checking, append([]int64{}, unreachable...)})
 }
 
 // handleCheckAgain has the files with a problem checked again soon.

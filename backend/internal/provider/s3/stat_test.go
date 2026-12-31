@@ -21,16 +21,23 @@ func TestStatAgainstRealS3(t *testing.T) {
 		"bucket": os.Getenv("UNIDISK_TEST_S3_BUCKET"), "region": "us-east-1", "endpoint": endpoint,
 	}
 	ctx, p := context.Background(), New()
+	stat := func(creds map[string]string, id string) (provider.ObjectInfo, error) {
+		ask, err := p.Statter(ctx, creds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ask(ctx, id)
+	}
 	id, err := p.Upload(ctx, creds, "stat é.txt", 5, strings.NewReader("12345"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = p.Delete(ctx, creds, id) })
-	info, err := p.Stat(ctx, creds, id)
+	info, err := stat(creds, id)
 	if err != nil || info.Size != 5 || !strings.HasPrefix(info.Hash, "etag:") {
 		t.Fatalf("%+v, %v", info, err)
 	}
-	if again, err := p.Stat(ctx, creds, id); err != nil || again != info {
+	if again, err := stat(creds, id); err != nil || again != info {
 		t.Errorf("asked again: %+v, %v", again, err)
 	}
 	with := func(key, value string) map[string]string {
@@ -45,14 +52,14 @@ func TestStatAgainstRealS3(t *testing.T) {
 	for what, c := range map[string]map[string]string{
 		"another bucket": with("bucket", "no-such-bucket"), "a wrong secret": with("secret_access_key", "wrong"),
 	} {
-		if _, err := p.Stat(ctx, c, id); err == nil || errors.Is(err, provider.ErrObjectNotFound) {
+		if _, err := stat(c, id); err == nil || errors.Is(err, provider.ErrObjectNotFound) {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
 	if err := p.Delete(ctx, creds, id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Stat(ctx, creds, id); !errors.Is(err, provider.ErrObjectNotFound) {
+	if _, err := stat(creds, id); !errors.Is(err, provider.ErrObjectNotFound) {
 		t.Errorf("deleted: %v, want ErrObjectNotFound", err)
 	}
 }

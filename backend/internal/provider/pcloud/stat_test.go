@@ -31,13 +31,17 @@ func TestStat(t *testing.T) {
 			status, body := c.status, c.body
 			if strings.Contains(r.URL.Path, "token") {
 				status, body = 200, `{"access_token":"at","token_type":"bearer","expires_in":3600}`
-			} else if r.Method != http.MethodGet && !strings.Contains(r.URL.Path, "get_metadata") {
+			} else if r.Method != http.MethodGet {
 				t.Errorf("%s: %s %s", c.name, r.Method, r.URL.Path)
 			}
 			return &http.Response{StatusCode: status, Status: http.StatusText(status), Request: r,
 				Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 		})})
-		got, err := New("id", "secret").Stat(ctx, creds, "123")
+		stat, err := New("id", "secret").Statter(ctx, creds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := stat(ctx, "123")
 		if got != c.want || errors.Is(err, provider.ErrObjectNotFound) != c.missing || (err == nil) != (c.want.Size > 0) {
 			t.Errorf("%s: %+v, %v", c.name, got, err)
 		}

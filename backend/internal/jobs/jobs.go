@@ -46,13 +46,18 @@ type Runner struct {
 	wg     sync.WaitGroup
 	slots  chan struct{}
 	wake   chan struct{}
-	now    func() time.Time // replaced in tests
+
+	mu      sync.Mutex
+	running map[int64]*store.Job
+
+	now func() time.Time // replaced in tests
 }
 
 // New returns a runner that doesn't run yet. All kinds have to be registered
 // before Start.
 func New(s *store.Store) *Runner {
-	r := &Runner{store: s, kinds: map[string]kind{}, slots: make(chan struct{}, atATime), wake: make(chan struct{}, 1), now: time.Now}
+	r := &Runner{store: s, kinds: map[string]kind{}, slots: make(chan struct{}, atATime), wake: make(chan struct{}, 1),
+		running: map[int64]*store.Job{}, now: time.Now}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	return r
 }
@@ -72,11 +77,15 @@ func (r *Runner) Enqueue(ctx context.Context, name, payload string) error {
 	if err := r.store.Enqueue(ctx, name, payload, r.now()); err != nil {
 		return err
 	}
+	r.wakeUp()
+	return nil
+}
+
+func (r *Runner) wakeUp() {
 	select {
 	case r.wake <- struct{}{}:
 	default:
 	}
-	return nil
 }
 
 // Start runs jobs until Shutdown.
@@ -90,6 +99,10 @@ func (r *Runner) Start() error {
 		tick := time.NewTicker(poll)
 		defer tick.Stop()
 		for {
+			// Again each time, as the clock may have been put right.
+			if err := r.ensure(); err != nil && r.ctx.Err() == nil {
+				log.Printf("jobs: %v", err)
+			}
 			r.runDue()
 			select {
 			case <-r.ctx.Done():
@@ -103,11 +116,12 @@ func (r *Runner) Start() error {
 }
 
 func (r *Runner) ensure() error {
+	now := r.now()
 	for name, k := range r.kinds {
 		if k.every == 0 {
 			continue
 		}
-		if err := r.store.EnsureJob(r.ctx, name, r.now().Add(k.first)); err != nil {
+		if err := r.store.EnsureJob(r.ctx, name, now, now.Add(k.first), now.Add(k.every), now.Add(lease)); err != nil {
 			return fmt.Errorf("add job %s: %w", name, err)
 		}
 	}
@@ -134,6 +148,7 @@ func (r *Runner) runDue() {
 			return
 		case r.slots <- struct{}{}:
 		}
+		r.extendAll()
 		now := r.now()
 		j, err := r.store.ClaimJob(r.ctx, rand.Text(), now, now.Add(lease))
 		if err != nil || j == nil {
@@ -143,11 +158,27 @@ func (r *Runner) runDue() {
 			}
 			return
 		}
+		r.mu.Lock()
+		r.running[j.ID] = j
+		r.mu.Unlock()
 		r.wg.Add(1)
 		go func() {
 			defer func() { <-r.slots; r.wg.Done() }()
 			r.run(j)
+			r.mu.Lock()
+			delete(r.running, j.ID)
+			r.mu.Unlock()
 		}()
+	}
+}
+
+// extendAll extends the jobs running here before others are claimed: after the
+// computer slept, or the clock jumped, they'd look as if nobody held them.
+func (r *Runner) extendAll() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, j := range r.running {
+		_ = r.store.ExtendJob(r.ctx, j, r.now().Add(lease)) // if it's lost, extend notices
 	}
 }
 
@@ -180,7 +211,8 @@ func (r *Runner) run(j *store.Job) {
 	case err != nil && r.ctx.Err() != nil:
 		record(r.store.ReleaseJob(bg, j, now))
 	case err == nil && k.every == 0:
-		record(r.store.FinishJob(bg, j))
+		record(r.store.FinishJob(bg, j, now))
+		r.wakeUp() // it may have been asked for once more
 	case err == nil:
 		record(r.store.RepeatJob(bg, j, now.Add(k.every), now))
 	case k.every == 0 && j.Attempts >= maxAttempts:

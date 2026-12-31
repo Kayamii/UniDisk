@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { FileWarning, RefreshCw } from "lucide-react";
+import { FileCheck, FileWarning, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, type Integrity, type IntegrityProblem } from "@/lib/api";
 import { cn, formatBytes } from "@/lib/utils";
@@ -10,7 +10,9 @@ import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 
-const POLL_MS = 2000;
+/** How long to wait before asking whether a check is done: it can take a while. */
+const POLL_FIRST_MS = 1500;
+const POLL_LAST_MS = 30_000;
 
 /**
  * IntegrityNotice says when files that UniDisk stored are missing at their
@@ -18,29 +20,61 @@ const POLL_MS = 2000;
  */
 export function IntegrityNotice({ accounts }: { accounts: Map<number, string> }) {
   const [state, setState] = useState<Integrity | null>(null);
+  const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
-  const [asking, setAsking] = useState(false);
-  const load = useCallback(() => api.integrity().then(setState).catch(() => {}), []);
-  useEffect(() => { void load(); }, [load]);
-  const checking = asking || !!state?.checking;
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState("");
+  const load = useCallback(async () => {
+    try {
+      const s = await api.integrity();
+      setState(s);
+      setFailed(false);
+      return s;
+    } catch {
+      setFailed(true);
+      return null;
+    }
+  }, []);
+  // One may be going on already.
+  useEffect(() => { void load().then((s) => s?.checking && setChecking(true)); }, [load]);
   useEffect(() => {
-    if (!state?.checking) return;
-    const timer = setInterval(load, POLL_MS);
-    return () => clearInterval(timer);
-  }, [state?.checking, load]);
+    if (!checking) return;
+    let timer: ReturnType<typeof setTimeout>;
+    let wait = POLL_FIRST_MS;
+    const ask = async () => {
+      const s = await load();
+      if (stopped) return;
+      if (s && !s.checking) {
+        setChecking(false);
+        const names = s.unreachable.map((id) => accounts.get(id)).filter(Boolean).join(", ");
+        setResult(names ? `Not all files could be checked. Couldn’t reach: ${names}.`
+          : s.affected === 0 ? "Everything is back in place."
+            : `Checked. ${count(s.affected, "file still has", "files still have")} a problem.`);
+        return;
+      }
+      wait = Math.min(wait * 1.5, POLL_LAST_MS);
+      timer = setTimeout(ask, wait);
+    };
+    let stopped = false;
+    timer = setTimeout(ask, wait);
+    return () => { stopped = true; clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the names don't change meanwhile
+  }, [checking, load]);
 
   async function check() {
-    setAsking(true);
+    setResult("");
+    setChecking(true);
     try {
       await api.checkIntegrity();
-      await load();
     } catch (e) {
+      setChecking(false);
       toast.error(e instanceof ApiError ? e.message : "Couldn’t start the check");
     }
-    setAsking(false);
   }
 
-  if (!state || (state.affected === 0 && !open)) return null;
+  if (!state) return failed ? <p className="text-sm text-destructive">Couldn’t load whether files are missing at a provider.</p> : null;
+  if (state.affected === 0 && !open && !result) return null;
+  const outcome = <p role="status" className="text-xs empty:sr-only">{result}</p>;
   const again = (
     <Button variant="outline" size="sm" onClick={check} disabled={checking}>
       <RefreshCw className={cn("h-4 w-4", checking && "animate-spin motion-reduce:animate-none")} aria-hidden />
@@ -49,19 +83,25 @@ export function IntegrityNotice({ accounts }: { accounts: Map<number, string> })
   );
   return (
     <>
-      <Card className="border-warning/60">
+      <Card className={cn(state.affected > 0 && "border-warning/60")}>
         <CardContent className="flex flex-wrap items-center gap-x-4 gap-y-3 p-4">
-          <FileWarning className="h-5 w-5 shrink-0 text-warning" aria-hidden />
+          {state.affected > 0 ? <FileWarning className="h-5 w-5 shrink-0 text-warning" aria-hidden />
+            : <FileCheck className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden />}
           <div className="min-w-0 flex-1 basis-64">
-            <p className="text-sm font-medium">
-              {count(state.affected, "file is", "files are")} not as UniDisk stored {state.affected === 1 ? "it" : "them"}
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {state.affected === 1 ? "It was" : "They were"} deleted or changed directly at the storage provider.
-              {state.problems.length === 0 && state.affected > 0 && " Someone who can see all files can look up which."}
-            </p>
+            {state.affected > 0 && (
+              <>
+                <p className="text-sm font-medium">
+                  {count(state.affected, "file is", "files are")} not as UniDisk stored {state.affected === 1 ? "it" : "them"}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {state.affected === 1 ? "It was" : "They were"} deleted or changed directly at the storage provider.
+                  {state.problems.length === 0 && " Someone who can see all files can look up which."}
+                </p>
+              </>
+            )}
+            {!open && outcome}
           </div>
-          {state.problems.length > 0 ? <Button variant="outline" size="sm" onClick={() => setOpen(true)}>Show</Button> : again}
+          {state.affected === 0 ? null : state.problems.length > 0 ? <Button variant="outline" size="sm" onClick={() => setOpen(true)}>Show</Button> : again}
         </CardContent>
       </Card>
       <Dialog open={open} onOpenChange={setOpen}>
@@ -73,9 +113,7 @@ export function IntegrityNotice({ accounts }: { accounts: Map<number, string> })
               What can’t be brought back can be deleted in UniDisk.
             </DialogDescription>
           </DialogHeader>
-          {state.problems.length === 0 ? (
-            <p role="status" className="rounded-lg border px-4 py-6 text-center text-sm">Everything is back in place.</p>
-          ) : (
+          {state.problems.length > 0 && (
             <ul aria-label="Files with a problem" className="max-h-[50vh] divide-y overflow-y-auto rounded-lg border">
               {state.problems.map((p, i) => <Problem key={i} problem={p} account={accounts.get(p.account_id)} />)}
             </ul>
@@ -85,12 +123,13 @@ export function IntegrityNotice({ accounts }: { accounts: Map<number, string> })
               And {(state.affected - state.problems.length).toLocaleString()} more.
             </p>
           )}
+          {outcome}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="min-w-0 flex-1 basis-56 text-xs text-muted-foreground">
-              Uploaded files are checked about once a month, a part of them every hour. {state.checked.toLocaleString()} of{" "}
+              Uploaded files are checked about once a month, less often if there are very many. {state.checked.toLocaleString()} of{" "}
               {state.objects.toLocaleString()} were checked so far.
             </p>
-            {again}
+            {state.affected > 0 && again}
           </div>
         </DialogContent>
       </Dialog>

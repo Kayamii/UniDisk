@@ -677,26 +677,40 @@ func parseTime(s string) time.Time {
 	return t
 }
 
-// Stat implements provider.Statter. Items in the trash aren't found.
-func (p *Provider) Stat(ctx context.Context, creds map[string]string, remoteID string) (provider.ObjectInfo, error) {
+// Statter implements provider.Statter. Items in the trash aren't found.
+func (p *Provider) Statter(ctx context.Context, creds map[string]string) (provider.Stat, error) {
 	c, err := p.client(ctx, creds)
 	if err != nil {
-		return provider.ObjectInfo{}, err
+		return nil, err
 	}
-	var file struct {
-		Size int64  `json:"size"`
-		SHA1 string `json:"sha1"`
+	return func(ctx context.Context, remoteID string) (provider.ObjectInfo, error) {
+		var file struct {
+			Size int64  `json:"size"`
+			SHA1 string `json:"sha1"`
+		}
+		err = getJSON(ctx, c, fmt.Sprintf("%s/files/%s?fields=size,sha1", apiBase, remoteID), &file)
+		if code := errorCode(err); provider.IsNotFound(err) && (code == "not_found" || code == "trashed") {
+			return provider.ObjectInfo{}, provider.ErrObjectNotFound
+		}
+		if err != nil {
+			return provider.ObjectInfo{}, fmt.Errorf("stat in box: %w", err)
+		}
+		info := provider.ObjectInfo{Size: file.Size}
+		if file.SHA1 != "" {
+			info.Hash = "sha1:" + file.SHA1
+		}
+		return info, nil
+	}, nil
+}
+
+// errorCode returns the code in Box's answer, or "".
+func errorCode(err error) string {
+	var body struct {
+		Code string `json:"code"`
 	}
-	err = getJSON(ctx, c, fmt.Sprintf("%s/files/%s?fields=size,sha1", apiBase, remoteID), &file)
-	if provider.IsNotFound(err) {
-		return provider.ObjectInfo{}, provider.ErrObjectNotFound
+	var se *provider.StatusError
+	if errors.As(err, &se) {
+		_ = json.Unmarshal([]byte(se.Body), &body)
 	}
-	if err != nil {
-		return provider.ObjectInfo{}, fmt.Errorf("stat in box: %w", err)
-	}
-	info := provider.ObjectInfo{Size: file.Size}
-	if file.SHA1 != "" {
-		info.Hash = "sha1:" + file.SHA1
-	}
-	return info, nil
+	return body.Code
 }

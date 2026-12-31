@@ -91,7 +91,7 @@ connection while an old one still seems to send it, the new one takes over.
 The last part completes the object, and then the file is recorded like any other
 upload, in one transaction with the end of the session. Storing a part goes on if the client leaves. If it takes over 25 seconds, as
 large files can at the end, the client is told to ask again later, because many
-proxies end longer requests. The hourly job gives up sessions that weren't
+proxies end longer requests. The job `clean_uploads` gives up sessions that weren't
 continued in time, also at the provider. pCloud takes no parts, so for it they are
 collected in a file on UniDisk's disk, within a limit
 (`backend/internal/pool/uploads.go`, `spool.go`).
@@ -145,7 +145,7 @@ Replacing a file's content always uploads a new object, and only then points the
 `files` row to it. What the row had becomes a row in `file_versions`, in the same
 transaction. So the file keeps its id, and with it its shares, links and
 favorites, and a failed upload changes nothing. Restoring a version swaps the
-two without touching the provider. The hourly job also deletes the versions the
+two without touching the provider. The job `prune_versions` deletes the versions the
 settings say not to keep, except those of files in the recycle bin
 (`backend/internal/pool/versions.go`). Providers' own versioning isn't used, and
 scans recognise version objects as UniDisk's.
@@ -235,15 +235,17 @@ What the server does on its own is a row in `jobs`, one for each kind of work
 A run claims its job for 5 minutes and extends that while it's working. If the server is
 killed, the next one takes the job over when that time is up, so a handler must be able to do the
 same thing twice. A shutdown gives the job back right away. After a failure it's tried again in 5 minutes, then
-10, 20 and so on. Other jobs run once, such as `verify_flagged` for **Check again**: those are
+10, 20 and so on. Other jobs run once, such as `verify_flagged` for **Check again**. Those that fail are
 given up after 8 attempts and stay in the table with the error. Scans have their own
 table and scheduler.
 
 `verify_objects` (`backend/internal/pool/integrity.go`) compares the size and the
 provider's checksum of an object with what was stored, or with what the provider said the
-first time. The result is the object's `status`: `available`, `missing` or `changed`. Only a clear
-answer that an object doesn't exist makes it missing. An account that can't be reached, or
-a bucket that can't be found, changes nothing.
+first time: a change of the same size before the first check isn't noticed. The result is the
+object's `status`: `available`, `missing` or `changed`. Only the provider's own answer
+that this object doesn't exist makes it missing, and only if the account as a whole still works.
+An object that can't be checked gets its next turn a day later, so that it doesn't hold up the others,
+and after 10 failures in a row the rest of the account waits for the next hour.
 
 ## Indexing existing content (discovery)
 

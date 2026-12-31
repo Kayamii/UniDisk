@@ -469,6 +469,8 @@ export interface Integrity {
   problems: IntegrityProblem[];
   /** Whether those with a problem are being checked again. */
   checking: boolean;
+  /** Accounts that couldn't be reached when they were checked again. */
+  unreachable: number[];
 }
 
 export interface IntegrityProblem {

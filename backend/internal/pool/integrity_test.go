@@ -3,6 +3,7 @@ package pool
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -31,6 +32,14 @@ func problems(t *testing.T, st *store.Store) string {
 		t.Errorf("%d affected, but %v", i.Affected, out)
 	}
 	return strings.Join(out, ", ")
+}
+
+// verify runs a check and returns the accounts that couldn't be asked.
+func verify(t *testing.T, svc *Service, now time.Time, onlyProblems bool) map[int64]error {
+	t.Helper()
+	failed, err := svc.verifyObjects(context.Background(), now, onlyProblems)
+	must(t, err)
+	return failed
 }
 
 func TestVerifyFlagsWhatIsMissingOrChanged(t *testing.T) {
@@ -65,7 +74,9 @@ func TestVerifyFlagsWhatIsMissingOrChanged(t *testing.T) {
 	now := time.Now()
 	check := func(what, want string) {
 		t.Helper()
-		must(t, svc.verifyObjects(ctx, now, false))
+		if failed := verify(t, svc, now, false); len(failed) > 0 {
+			t.Errorf("%s: %v", what, failed)
+		}
 		if got := problems(t, st); got != want {
 			t.Errorf("%s: %q, want %q", what, got, want)
 		}
@@ -92,9 +103,7 @@ func TestVerifyFlagsWhatIsMissingOrChanged(t *testing.T) {
 	// A provider that doesn't answer says nothing about the files.
 	fake.StatHook = func(string) error { return &provider.StatusError{Code: 500} }
 	now = now.Add(31 * 24 * time.Hour)
-	if err := svc.verifyObjects(ctx, now, false); err == nil {
-		t.Error("no error, though nothing could be checked")
-	}
+	verify(t, svc, now, false)
 	if got := problems(t, st); got != all {
 		t.Errorf("provider down: %q", got)
 	}
@@ -102,7 +111,7 @@ func TestVerifyFlagsWhatIsMissingOrChanged(t *testing.T) {
 	fake.StatHook = nil
 	fake.Edit(remote["changed"], []byte("12345"))
 	fake.Edit(remote["same size"], []byte("12345"))
-	must(t, svc.verifyObjects(ctx, now, true))
+	verify(t, svc, now, true)
 	if got := problems(t, st); got != "gone missing, versions missing (old)" {
 		t.Errorf("put back: %q", got)
 	}
@@ -128,8 +137,8 @@ func TestVerifyGivesUpOnAFailingAccount(t *testing.T) {
 	svc, _, fake, _, _ := trashFixture(t, 3*verifyMaxFailures)
 	var calls atomic.Int64
 	fake.StatHook = func(string) error { calls.Add(1); return errors.New("down") }
-	if err := svc.verifyObjects(context.Background(), time.Now(), false); err == nil {
-		t.Error("no error")
+	if failed := verify(t, svc, time.Now(), false); len(failed) != 1 {
+		t.Errorf("failed: %v", failed)
 	}
 	if n := calls.Load(); n < verifyMaxFailures || n >= verifyMaxFailures+verifyConcurrency {
 		t.Errorf("%d calls, want about %d", n, verifyMaxFailures)
@@ -151,13 +160,13 @@ func TestVerifyWhileDeleting(t *testing.T) {
 		}
 		return provider.ErrObjectNotFound
 	}
-	must(t, svc.verifyObjects(ctx, time.Now(), false))
+	verify(t, svc, time.Now(), false)
 	if got := problems(t, st); got != "" {
 		t.Errorf("being deleted: %q", got)
 	}
 	must(t, st.KeepObjects(ctx, item))
 	fake.StatHook = nil
-	must(t, svc.verifyObjects(ctx, time.Now(), false)) // it's checked soon after
+	verify(t, svc, time.Now(), false) // it's checked soon after
 	if i, err := st.Integrity(ctx, 1); err != nil || i.Checked != 1 {
 		t.Errorf("%+v, %v", i, err)
 	}
@@ -173,7 +182,7 @@ func TestPoolJobs(t *testing.T) {
 	r := jobs.New(st)
 	must(t, svc.UseJobs(ctx, r))
 	must(t, svc.CheckAgain(ctx))
-	if pending, err := svc.CheckingAgain(ctx); err != nil || !pending {
+	if pending, _, err := svc.CheckingAgain(ctx); err != nil || !pending {
 		t.Errorf("asked for a check: pending %v, %v", pending, err)
 	}
 	must(t, r.Start())
@@ -186,7 +195,7 @@ func TestPoolJobs(t *testing.T) {
 			}
 		}
 	}
-	until("check", func() bool { pending, _ := svc.CheckingAgain(ctx); return !pending })
+	until("check", func() bool { pending, _, _ := svc.CheckingAgain(ctx); return !pending })
 	if inBin(t, st) != 2 {
 		t.Error("purged within the first minute")
 	}
@@ -197,5 +206,94 @@ func TestPoolJobs(t *testing.T) {
 	until("purge", func() bool { return inBin(t, st) == 0 })
 	if len(fake.Deletes()) != 2 {
 		t.Errorf("deleted %v", fake.Deletes())
+	}
+}
+
+// A few objects that can never be checked don't keep the others from it.
+func TestVerifyGetsPastObjectsThatFail(t *testing.T) {
+	const bad = verifyMaxFailures + verifyConcurrency
+	svc, st, fake, _, _ := trashFixture(t, bad+5)
+	first := map[string]bool{}
+	rows, err := st.DB().Query(`SELECT remote_id FROM objects ORDER BY id LIMIT ?`, bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id string
+		must(t, rows.Scan(&id))
+		first[id] = true
+	}
+	_ = rows.Close()
+	fake.StatHook = func(id string) error {
+		if first[id] {
+			panic("oh no") // as bad as it gets
+		}
+		return nil
+	}
+	now := time.Now()
+	for range 3 {
+		verify(t, svc, now, false)
+		now = now.Add(time.Hour)
+	}
+	if i, err := st.Integrity(context.Background(), 1); err != nil || i.Checked != 5 || i.Affected != 0 {
+		t.Errorf("%+v, %v: want the 5 others checked", i, err)
+	}
+}
+
+// When an account as a whole is gone, its provider doesn't find any file.
+func TestVerifyDoesntFlagAWholeAccount(t *testing.T) {
+	svc, st, fake, _, _ := trashFixture(t, 3)
+	fake.StatHook = func(string) error { return provider.ErrObjectNotFound }
+	fake.UsageHook = func() error { return &provider.StatusError{Code: 404} }
+	verify(t, svc, time.Now(), false)
+	if got := problems(t, st); got != "" {
+		t.Errorf("the account can't be used: %q", got)
+	}
+}
+
+func TestVerifyHashes(t *testing.T) {
+	svc, st, fake, _, c := trashFixture(t, 0)
+	ctx := context.Background()
+	f, err := svc.Upload(ctx, c.UserID, nil, "a", 5, "text/plain", strings.NewReader("12345"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	fake.ReadHook = func(_ string, r io.Reader) io.Reader { reads++; return r }
+	now := time.Now()
+	check := func(what, want string, wantReads int) {
+		t.Helper()
+		verify(t, svc, now, false)
+		if got := problems(t, st); got != want || reads != wantReads {
+			t.Errorf("%s: %q after %d reads, want %q after %d", what, got, reads, want, wantReads)
+		}
+		now = now.Add(31 * 24 * time.Hour)
+	}
+	check("first", "", 0)
+	fake.NoHash = true
+	check("no hash this time", "", 0)
+	fake.NoHash = false
+	fake.Edit(*f.RemoteID, []byte("54321"))
+	check("changed", "a changed", 1)
+	check("still changed", "a changed", 1)
+	fake.Edit(*f.RemoteID, []byte("12345"))
+	check("put back", "", 2)
+	check("and fine since", "", 2)
+}
+
+// The answer of a check that took longer than a later one doesn't count.
+func TestVerifyTwiceAtOnce(t *testing.T) {
+	svc, st, fake, _, c := trashFixture(t, 0)
+	if _, err := svc.Upload(context.Background(), c.UserID, nil, "a", 1, "text/plain", strings.NewReader("1")); err != nil {
+		t.Fatal(err)
+	}
+	fake.StatHook = func(string) error {
+		fake.StatHook = nil
+		verify(t, svc, time.Now(), false)
+		return provider.ErrObjectNotFound
+	}
+	verify(t, svc, time.Now(), false)
+	if got := problems(t, st); got != "" {
+		t.Errorf("%q, want the later result", got)
 	}
 }

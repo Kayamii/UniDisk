@@ -15,6 +15,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/unidisk/unidisk/internal/crypto"
@@ -55,7 +56,8 @@ type Service struct {
 	uploads   sync.WaitGroup
 	spool     *spool
 
-	jobs *jobs.Runner // see UseJobs
+	jobs        *jobs.Runner // see UseJobs
+	unreachable atomic.Value // []int64; see CheckingAgain
 }
 
 // refreshTimeout bounds a token refresh, which holds the account's lock.

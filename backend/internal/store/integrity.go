@@ -10,8 +10,9 @@ import (
 // that.
 
 const (
-	verifyEvery        = 30 * 24 * time.Hour
-	verifyProblemEvery = 20 * time.Hour // it may be back
+	checkEvery        = 30 * 24 * time.Hour
+	checkProblemEvery = 20 * time.Hour // it may be back
+	checkFailedAfter  = 24 * time.Hour // the next ones get their turn first
 )
 
 // Verifiable is an object to be checked.
@@ -21,26 +22,29 @@ type Verifiable struct {
 	RemoteID     string
 	Size         int64
 	SHA256       string // "": not known
-	ProviderHash string // when it was last checked; "": not yet
+	ProviderHash string // of the content it should have; "": not known yet
+	ChangedHash  string // of another content that it was found to have
 	Status       string
+	checkAfter   int64
 }
 
-// VerifiableObjects lists objects of an account that are to be checked: those
-// with a problem, then those never checked, then those not checked for longest.
-// With onlyProblems it's just the first, however recently they were checked.
+// VerifiableObjects lists objects of an account whose turn it is to be checked:
+// first those with a problem, then those waiting for longest. With onlyProblems
+// it's just the first, whether it's their turn or not.
 func (s *Store) VerifiableObjects(ctx context.Context, accountID int64, now time.Time, limit int, onlyProblems bool) ([]Verifiable, error) {
-	const columns = `SELECT id, account_id, remote_id, stored_size, sha256, provider_hash, status FROM objects `
-	problemsBefore := now.Add(-verifyProblemEvery)
-	if onlyProblems {
-		problemsBefore = now.Add(time.Hour) // all
+	const columns = `SELECT id, account_id, remote_id, stored_size, sha256, provider_hash, changed_hash, status, check_after FROM objects `
+	// Later than ever set: the clock was wrong.
+	if _, err := s.db.ExecContext(ctx, `UPDATE objects SET check_after = 0 WHERE account_id = ? AND owned = 1 AND check_after > ?`,
+		accountID, now.Add(checkEvery+24*time.Hour).Unix()); err != nil {
+		return nil, err
 	}
-	out, err := s.verifiable(ctx, columns+`WHERE account_id = ? AND status IN ('missing', 'changed') AND owned = 1
-		AND (verified_at IS NULL OR verified_at < ?) ORDER BY verified_at LIMIT ?`, accountID, problemsBefore.Unix(), limit)
+	out, err := s.verifiable(ctx, columns+`INDEXED BY idx_objects_problem WHERE account_id = ? AND status IN ('missing', 'changed') AND owned = 1
+		AND (? OR check_after <= ?) ORDER BY check_after LIMIT ?`, accountID, onlyProblems, now.Unix(), limit)
 	if err != nil || onlyProblems || len(out) >= limit {
 		return out, err
 	}
-	more, err := s.verifiable(ctx, columns+`WHERE account_id = ? AND owned = 1 AND status = 'available'
-		AND (verified_at IS NULL OR verified_at < ?) ORDER BY verified_at LIMIT ?`, accountID, now.Add(-verifyEvery).Unix(), limit-len(out))
+	more, err := s.verifiable(ctx, columns+`INDEXED BY idx_objects_check WHERE account_id = ? AND owned = 1 AND status = 'available'
+		AND check_after <= ? ORDER BY check_after LIMIT ?`, accountID, now.Unix(), limit-len(out))
 	return append(out, more...), err
 }
 
@@ -53,7 +57,7 @@ func (s *Store) verifiable(ctx context.Context, query string, args ...any) ([]Ve
 	var out []Verifiable
 	for rows.Next() {
 		var v Verifiable
-		if err := rows.Scan(&v.ID, &v.AccountID, &v.RemoteID, &v.Size, &v.SHA256, &v.ProviderHash, &v.Status); err != nil {
+		if err := rows.Scan(&v.ID, &v.AccountID, &v.RemoteID, &v.Size, &v.SHA256, &v.ProviderHash, &v.ChangedHash, &v.Status, &v.checkAfter); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -68,12 +72,25 @@ const (
 	ObjectChanged   = "changed" // it has another content than UniDisk stored
 )
 
-// SetVerified records the result of a check, unless the object is being deleted
-// or was replaced meanwhile.
-func (s *Store) SetVerified(ctx context.Context, v Verifiable, status, providerHash string, now time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE objects SET status = ?, provider_hash = ?, verified_at = ?
-		WHERE id = ? AND account_id = ? AND remote_id = ? AND stored_size = ? AND sha256 = ? AND status <> 'deleting'`,
-		status, providerHash, now.Unix(), v.ID, v.AccountID, v.RemoteID, v.Size, v.SHA256)
+// The result of a check only counts if nothing happened to the object since it
+// was listed: it isn't being deleted, wasn't replaced, nor checked by another run.
+const unchangedSince = ` WHERE id = ? AND account_id = ? AND remote_id = ? AND check_after = ? AND status <> 'deleting'`
+
+// SetVerified records the result of a check. v has the hashes to keep.
+func (s *Store) SetVerified(ctx context.Context, v Verifiable, status string, now time.Time) error {
+	next := now.Add(checkEvery)
+	if status != ObjectAvailable {
+		next = now.Add(checkProblemEvery)
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE objects SET status = ?, provider_hash = ?, changed_hash = ?, verified_at = ?, check_after = ?`+unchangedSince,
+		status, v.ProviderHash, v.ChangedHash, now.Unix(), next.Unix(), v.ID, v.AccountID, v.RemoteID, v.checkAfter)
+	return err
+}
+
+// CheckLater is for an object that couldn't be checked.
+func (s *Store) CheckLater(ctx context.Context, v Verifiable, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE objects SET check_after = ?`+unchangedSince,
+		now.Add(checkFailedAfter).Unix(), v.ID, v.AccountID, v.RemoteID, v.checkAfter)
 	return err
 }
 
@@ -107,15 +124,16 @@ func (s *Store) Integrity(ctx context.Context, limit int) (*Integrity, error) {
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(verified_at) FROM objects WHERE owned = 1`).Scan(&out.Objects, &out.Checked); err != nil {
 		return nil, err
 	}
+	// The problems first: there are few of them.
 	const affected = `
 		SELECT o.status, o.account_id, f.name, r.original_size AS size, f.id AS file, r.version_id IS NOT NULL AS old, f.trash_id IS NOT NULL AS trashed,
-		       COALESCE(p.name, '') AS folder, COALESCE(u.email, '') AS owner, o.verified_at AS at
-		  FROM objects o JOIN representations r ON r.object_id = o.id JOIN files f ON f.id = r.file_id
+		       COALESCE(p.name, '') AS folder, COALESCE(u.email, '') AS owner, COALESCE(o.verified_at, 0) AS at
+		  FROM objects o INDEXED BY idx_objects_problem CROSS JOIN representations r ON r.object_id = o.id JOIN files f ON f.id = r.file_id
 		  LEFT JOIN files p ON p.id = f.parent_id LEFT JOIN users u ON u.id = f.user_id
 		 WHERE o.status IN ('missing', 'changed')
 		UNION ALL
-		SELECT o.status, o.account_id, w.name, w.size_bytes, NULL, 0, 0, COALESCE(p.name, ''), '', o.verified_at
-		  FROM objects o JOIN received_files w ON w.account_id = o.account_id AND w.remote_id = o.remote_id AND w.status = 'waiting'
+		SELECT o.status, o.account_id, w.name, w.size_bytes, NULL, 0, 0, COALESCE(p.name, ''), '', COALESCE(o.verified_at, 0)
+		  FROM objects o INDEXED BY idx_objects_problem CROSS JOIN received_files w ON w.account_id = o.account_id AND w.remote_id = o.remote_id AND w.status = 'waiting'
 		  JOIN upload_requests q ON q.id = w.request_id LEFT JOIN files p ON p.id = q.folder_id
 		 WHERE o.status IN ('missing', 'changed')`
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+affected+`)`).Scan(&out.Affected); err != nil {

@@ -8,7 +8,7 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ### Added
 - **UniDisk checks that your files are still at the providers.** Uploaded files are
-  looked at about once a month, a part of them every hour, without downloading them. If
+  looked at about once a month, less often if there are very many, usually without downloading them. If
   some are missing or were changed there, the **Storage Pool** page says which, and
   they can be checked again after you've put them back. Nothing is ever deleted because of a
   check. Also as `GET /api/integrity`.

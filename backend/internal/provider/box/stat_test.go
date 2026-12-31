@@ -24,20 +24,26 @@ func TestStat(t *testing.T) {
 		missing bool
 	}{
 		{"there", 200, `{"type":"file","size":5,"sha1":"abc"}`, provider.ObjectInfo{Size: 5, Hash: "sha1:abc"}, false},
-		{"gone, or in the trash", 404, `{"code":"trashed"}`, provider.ObjectInfo{}, true},
+		{"in the trash", 404, `{"code":"trashed"}`, provider.ObjectInfo{}, true},
+		{"gone", 404, `{"code":"not_found"}`, provider.ObjectInfo{}, true},
+		{"another 404", 404, `<html>Not Found</html>`, provider.ObjectInfo{}, false},
 		{"refused", 403, `{"code":"forbidden"}`, provider.ObjectInfo{}, false},
 	} {
 		ctx := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Transport: deleteTransport(func(r *http.Request) (*http.Response, error) {
 			status, body := c.status, c.body
 			if strings.Contains(r.URL.Path, "token") {
 				status, body = 200, `{"access_token":"at","token_type":"bearer","expires_in":3600}`
-			} else if r.Method != http.MethodGet && !strings.Contains(r.URL.Path, "get_metadata") {
+			} else if r.Method != http.MethodGet {
 				t.Errorf("%s: %s %s", c.name, r.Method, r.URL.Path)
 			}
 			return &http.Response{StatusCode: status, Status: http.StatusText(status), Request: r,
 				Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 		})})
-		got, err := New("id", "secret").Stat(ctx, creds, "123")
+		stat, err := New("id", "secret").Statter(ctx, creds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := stat(ctx, "123")
 		if got != c.want || errors.Is(err, provider.ErrObjectNotFound) != c.missing || (err == nil) != (c.want.Size > 0) {
 			t.Errorf("%s: %+v, %v", c.name, got, err)
 		}

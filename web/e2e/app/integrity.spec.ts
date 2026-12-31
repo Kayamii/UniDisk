@@ -15,7 +15,13 @@ async function openPool(page: Page, integrity: () => object) {
       privileges: ["files.view", "files.all", "providers.manage"] }),
     "GET /api/stats": (_, res) => json(res, 200, { total_bytes: 10, used_bytes: 1, available_bytes: 9, account_count: 1,
       accounts: [{ id: 1, provider: "s3", display_name: "Backup bucket", status: "active", quota_bytes: 10, used_bytes: 1 }] }),
-    "GET /api/integrity": (_, res) => json(res, 200, { objects: 1200, checked: 800, checking: false, ...integrity() }),
+    "GET /api/integrity": (_, res) => {
+      try {
+        json(res, 200, { objects: 1200, checked: 800, checking: false, unreachable: [], ...integrity() });
+      } catch {
+        json(res, 500, { error: "down" });
+      }
+    },
     "POST /api/integrity/check": (_, res) => { res.writeHead(202); res.end(); },
   });
   await page.getByRole("link", { name: "Storage Pool" }).click();
@@ -52,7 +58,9 @@ test("an admin sees which files are missing, and checks again", async ({ page })
   await expect(page.getByText("Everything is back in place.")).toBeVisible();
   expect(seen.filter((r) => r.route === "POST /api/integrity/check")).toHaveLength(1);
   await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByText("as UniDisk stored")).toHaveCount(0);
+  await expect(page.getByText("Everything is back in place.")).toBeVisible();
 });
 
 test("nothing is said while all files are fine", async ({ page }) => {
@@ -66,4 +74,20 @@ test("without access to all files there are no names", async ({ page }) => {
   await expect(page.getByText("1 file is not as UniDisk stored it")).toBeVisible();
   await expect(page.getByText("Someone who can see all files can look up which.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Check again" })).toBeVisible();
+});
+
+test("a check says what's still wrong and which account it couldn't reach", async ({ page }) => {
+  let unreachable = [1];
+  await openPool(page, () => ({ affected: 1, problems: [problem("contract.pdf", {})], unreachable }));
+  await page.getByRole("button", { name: "Show" }).click();
+  await page.getByRole("button", { name: "Check again" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Couldn’t reach: Backup bucket." })).toBeVisible();
+  unreachable = [];
+  await page.getByRole("button", { name: "Check again" }).click();
+  await expect(page.getByText("Checked. 1 file still has a problem.")).toBeVisible();
+});
+
+test("it says when the results can't be loaded", async ({ page }) => {
+  await openPool(page, () => { throw new Error("down"); });
+  await expect(page.getByText("Couldn’t load whether files are missing at a provider.")).toBeVisible();
 });

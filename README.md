@@ -461,14 +461,17 @@ different. The content of files isn't searched.
 
 ### Files that disappear at a provider
 Someone may delete or change a file directly in Google Drive or in the bucket. UniDisk
-asks the providers about every file it uploaded, older versions included, about once a month:
-up to 500 files per account every hour, only for their size and checksum. If
+asks the providers about every file it uploaded, older versions included, about once a month,
+but at most about 500 files per account every hour: a million files on one account take
+three months. It only asks for their size and checksum, and compares the checksum with the one from
+its first check. If
 something is wrong, the **Storage Pool** page says which files are missing or
 changed. Put them back at the provider, from its own recycle bin for instance, and choose **Check
 again**, or delete them in UniDisk. The check itself never deletes or changes anything.
 
-S3 has no real checksum for every file, only a mark (the ETag) that also changes when a file is
-copied. If it's a new one, UniDisk downloads that file once to compare its content. For files
+Some checksums also change when a file is only copied, such as S3's ETag. If there's a new
+one, UniDisk downloads that file once to compare its content, up to 50 GB per account and run. Files over
+10 GB aren't downloaded and count as unchanged if their size is right. For files
 uploaded before 1.7.0 there's nothing to compare with, so they're reported as changed.
 
 Indexed files aren't checked: scans follow what happens to them.
@@ -729,7 +732,7 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `DELETE` | `/api/presigned/{id}` | Revoke a link you made, any to an item you own, or with `shares.manage` any at all |
 | `GET` | `/api/me/usage` | What you store: total, by type, 10 largest files, items shared, what `trash` and `versions` take on top, and the free space for everyone |
 | `GET` | `/api/stats` | Pool capacity, accounts, and under `content` what's stored: files and bytes in total, `by_origin`, `by_account` and `by_type` (up to a minute old in a large pool), what `trash` and `versions` take on top, and with `files.all` the 10 `largest` files. Needs `files.all` or `providers.manage` as well as `files.view` |
-| `GET` | `/api/integrity` | How many uploaded contents there are (`objects`) and were `checked` so far, how many files are `affected` because their content is missing or was changed at the provider, and with `files.all` the first 200 of these as `problems`. Needs `providers.manage` |
+| `GET` | `/api/integrity` | How many uploaded contents there are (`objects`) and were `checked` so far, how many files are `affected` because their content is missing or was changed at the provider, and with `files.all` the first 200 of these as `problems`. `unreachable` lists accounts that the last `check` couldn't reach. Needs `providers.manage` |
 | `POST` | `/api/integrity/check` | Check those with a problem again soon; `checking` says when it's done. Needs `providers.manage` |
 | `GET` | `/api/stats/users` | Files and bytes per user; same access as `/api/stats` |
 | `GET` / `PUT` | `/api/settings` | Settings; send only those to change: `fill_threshold_pct`, `default_upload_visibility`, `trash_retention_days` (0 turns the bin off, up to 3650), `versions_keep` (1 to 100), `versions_max_age_days` (0 for no limit, up to 3650), `upload_chunk_mb` (5 to 60), `upload_session_ttl_hours` (1 to 144), `max_concurrent_uploads_per_user` (1 to 64), `max_concurrent_uploads` (1 to 512), `zip_max_files` (1 to 100000) and `zip_max_gb` (1 to 1000). Changing needs `settings.manage` |

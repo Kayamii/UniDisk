@@ -563,30 +563,47 @@ func parseTime(s string) time.Time {
 	return t
 }
 
-// Stat implements provider.Statter. Items in the recycle bin aren't found.
-func (p *Provider) Stat(ctx context.Context, creds map[string]string, remoteID string) (provider.ObjectInfo, error) {
+// Statter implements provider.Statter. Items in the recycle bin aren't found.
+func (p *Provider) Statter(ctx context.Context, creds map[string]string) (provider.Stat, error) {
 	c, err := p.client(ctx, creds)
 	if err != nil {
-		return provider.ObjectInfo{}, err
+		return nil, err
 	}
-	var item struct {
-		Size int64 `json:"size"`
-		File struct {
-			Hashes struct {
-				QuickXor string `json:"quickXorHash"`
-			} `json:"hashes"`
-		} `json:"file"`
+	return func(ctx context.Context, remoteID string) (provider.ObjectInfo, error) {
+		var item struct {
+			Size int64 `json:"size"`
+			File struct {
+				Hashes struct {
+					QuickXor string `json:"quickXorHash"`
+				} `json:"hashes"`
+			} `json:"file"`
+		}
+		err = getJSON(ctx, c, fmt.Sprintf("%s/me/drive/items/%s?$select=size,file", graphBase, url.PathEscape(remoteID)), &item)
+		// The drive as a whole may not be found either, with another code.
+		if provider.IsNotFound(err) && errorCode(err) == "itemNotFound" {
+			return provider.ObjectInfo{}, provider.ErrObjectNotFound
+		}
+		if err != nil {
+			return provider.ObjectInfo{}, fmt.Errorf("stat in onedrive: %w", err)
+		}
+		info := provider.ObjectInfo{Size: item.Size}
+		if h := item.File.Hashes.QuickXor; h != "" {
+			info.Hash = "quickxor:" + h
+		}
+		return info, nil
+	}, nil
+}
+
+// errorCode returns the code in Graph's answer, or "".
+func errorCode(err error) string {
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
 	}
-	err = getJSON(ctx, c, fmt.Sprintf("%s/me/drive/items/%s?$select=size,file", graphBase, url.PathEscape(remoteID)), &item)
-	if provider.IsNotFound(err) {
-		return provider.ObjectInfo{}, provider.ErrObjectNotFound
+	var se *provider.StatusError
+	if errors.As(err, &se) {
+		_ = json.Unmarshal([]byte(se.Body), &body)
 	}
-	if err != nil {
-		return provider.ObjectInfo{}, fmt.Errorf("stat in onedrive: %w", err)
-	}
-	info := provider.ObjectInfo{Size: item.Size}
-	if h := item.File.Hashes.QuickXor; h != "" {
-		info.Hash = "quickxor:" + h
-	}
-	return info, nil
+	return body.Error.Code
 }

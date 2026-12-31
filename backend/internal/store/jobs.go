@@ -23,6 +23,7 @@ func migrateJobs(ctx context.Context, tx *sql.Tx) error {
 			next_run_at  INTEGER NOT NULL,
 			locked_until INTEGER,
 			locked_by    TEXT    NOT NULL DEFAULT '', -- which run holds it
+			again        INTEGER NOT NULL DEFAULT 0,  -- asked for once more during a run
 			last_error   TEXT    NOT NULL DEFAULT '',
 			created_at   INTEGER NOT NULL,
 			updated_at   INTEGER NOT NULL
@@ -30,8 +31,11 @@ func migrateJobs(ctx context.Context, tx *sql.Tx) error {
 		// The same work is only queued once.
 		`CREATE UNIQUE INDEX ux_jobs_kind ON jobs(kind, payload)`,
 		`CREATE INDEX idx_jobs_due ON jobs(status, next_run_at)`,
-		// What to check next, and what was found; see VerifiableObjects.
-		`CREATE INDEX idx_objects_verified ON objects(account_id, verified_at) WHERE owned = 1`,
+		// Checks of what's stored; see integrity.go. The content that was found
+		// to be another one has the hash changed_hash.
+		`ALTER TABLE objects ADD COLUMN check_after INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE objects ADD COLUMN changed_hash TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX idx_objects_check ON objects(account_id, check_after) WHERE owned = 1`,
 		`CREATE INDEX idx_objects_problem ON objects(account_id) WHERE status IN ('missing', 'changed')`,
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
@@ -53,20 +57,25 @@ type Job struct {
 // ErrJobLost says that someone else has a job by now, as it wasn't extended in time.
 var ErrJobLost = errors.New("the job was taken over")
 
-// EnsureJob adds a job that repeats, unless it's there already.
-func (s *Store) EnsureJob(ctx context.Context, kind string, first time.Time) error {
-	now := time.Now().Unix()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO jobs (kind, next_run_at, created_at, updated_at) VALUES (?, ?, ?, ?)
-		ON CONFLICT (kind, payload) DO NOTHING`, kind, first.Unix(), now, now)
+// EnsureJob adds a job that repeats, or puts right one that's there: due or held
+// for longer than it can be, because the clock was wrong, or given up by a
+// version that didn't know it.
+func (s *Store) EnsureJob(ctx context.Context, kind string, now, first, latest, heldUntil time.Time) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO jobs (kind, next_run_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)
+		ON CONFLICT (kind, payload) DO UPDATE SET next_run_at = MIN(next_run_at, ?4), locked_until = MIN(locked_until, ?5),
+			status = CASE status WHEN 'failed' THEN 'queued' ELSE status END
+		WHERE next_run_at > ?4 OR locked_until > ?5 OR status = 'failed'`, kind, first.Unix(), now.Unix(), latest.Unix(), heldUntil.Unix())
 	return err
 }
 
 // Enqueue adds a job to be run once, as soon as possible. The same one that's
-// waiting or has failed starts over; one that's running is left alone.
+// waiting or has failed starts over; one that's running runs once more.
 func (s *Store) Enqueue(ctx context.Context, kind, payload string, now time.Time) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO jobs (kind, payload, next_run_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?3, ?3)
-		ON CONFLICT (kind, payload) DO UPDATE SET status = 'queued', attempts = 0, next_run_at = ?3, updated_at = ?3 WHERE status <> 'running'`,
-		kind, payload, now.Unix())
+		ON CONFLICT (kind, payload) DO UPDATE SET again = status = 'running', updated_at = ?3,
+			attempts = CASE status WHEN 'running' THEN attempts ELSE 0 END,
+			next_run_at = CASE status WHEN 'running' THEN next_run_at ELSE ?3 END,
+			status = CASE status WHEN 'running' THEN status ELSE 'queued' END`, kind, payload, now.Unix())
 	return err
 }
 
@@ -112,14 +121,22 @@ func (s *Store) ExtendJob(ctx context.Context, j *Job, until time.Time) error {
 	return s.held(ctx, j, `UPDATE jobs SET locked_until = ?`, until.Unix())
 }
 
-// FinishJob removes a job that's done.
-func (s *Store) FinishJob(ctx context.Context, j *Job) error {
-	return s.held(ctx, j, `DELETE FROM jobs`)
+// FinishJob removes a job that's done, or queues it if it was asked for once
+// more since it started.
+func (s *Store) FinishJob(ctx context.Context, j *Job, now time.Time) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE id = ? AND locked_by = ? AND status = 'running' AND again = 0`, j.ID, j.lock)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	return s.RepeatJob(ctx, j, now, now)
 }
 
 // RepeatJob queues a job that succeeded again.
 func (s *Store) RepeatJob(ctx context.Context, j *Job, at, now time.Time) error {
-	return s.held(ctx, j, `UPDATE jobs SET status = 'queued', attempts = 0, next_run_at = ?, locked_by = '', locked_until = NULL, last_error = '', updated_at = ?`,
+	return s.held(ctx, j, `UPDATE jobs SET status = 'queued', attempts = 0, again = 0, next_run_at = ?, locked_by = '', locked_until = NULL, last_error = '', updated_at = ?`,
 		at.Unix(), now.Unix())
 }
 

@@ -243,29 +243,31 @@ func (p *Provider) ListFolder(ctx context.Context, creds map[string]string, fold
 	return items, next, nil
 }
 
-// Stat implements provider.Statter. The ETag isn't always a checksum, but it
+// Statter implements provider.Statter. The ETag isn't always a checksum, but it
 // stays the same as long as nobody writes the object again.
-func (p *Provider) Stat(ctx context.Context, creds map[string]string, remoteID string) (provider.ObjectInfo, error) {
+func (p *Provider) Statter(ctx context.Context, creds map[string]string) (provider.Stat, error) {
 	client, bucket, err := p.clientFor(ctx, creds)
 	if err != nil {
-		return provider.ObjectInfo{}, err
+		return nil, err
 	}
-	out, err := client.HeadObject(ctx, &awss3.HeadObjectInput{Bucket: &bucket, Key: &remoteID})
-	if err != nil {
-		var re *awshttp.ResponseError
-		if errors.As(err, &re) && re.HTTPStatusCode() == http.StatusNotFound {
-			// The answer is the same if the whole bucket can't be found, which
-			// may well be a mistake in the account's settings.
-			if _, err := client.HeadBucket(ctx, &awss3.HeadBucketInput{Bucket: &bucket}); err != nil {
-				return provider.ObjectInfo{}, fmt.Errorf("find s3 bucket: %w", err)
+	return func(ctx context.Context, remoteID string) (provider.ObjectInfo, error) {
+		out, err := client.HeadObject(ctx, &awss3.HeadObjectInput{Bucket: &bucket, Key: &remoteID})
+		if err != nil {
+			var re *awshttp.ResponseError
+			if errors.As(err, &re) && re.HTTPStatusCode() == http.StatusNotFound {
+				// The answer is the same if the whole bucket can't be found, which
+				// may well be a mistake in the account's settings.
+				if _, err := client.HeadBucket(ctx, &awss3.HeadBucketInput{Bucket: &bucket}); err != nil {
+					return provider.ObjectInfo{}, fmt.Errorf("find s3 bucket: %w", err)
+				}
+				return provider.ObjectInfo{}, provider.ErrObjectNotFound
 			}
-			return provider.ObjectInfo{}, provider.ErrObjectNotFound
+			return provider.ObjectInfo{}, fmt.Errorf("stat in s3: %w", err)
 		}
-		return provider.ObjectInfo{}, fmt.Errorf("stat in s3: %w", err)
-	}
-	info := provider.ObjectInfo{Size: aws.ToInt64(out.ContentLength)}
-	if tag := strings.Trim(aws.ToString(out.ETag), `"`); tag != "" {
-		info.Hash = "etag:" + tag
-	}
-	return info, nil
+		info := provider.ObjectInfo{Size: aws.ToInt64(out.ContentLength)}
+		if tag := strings.Trim(aws.ToString(out.ETag), `"`); tag != "" {
+			info.Hash = "etag:" + tag
+		}
+		return info, nil
+	}, nil
 }
