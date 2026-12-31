@@ -209,7 +209,9 @@ file_versions ──┘    original, primary    account, remote id, size, status
 - A **representation** says that an object holds the content of a file, or of an older
   version. Today each has one, the original. Compressed ones and copies on other
   accounts are planned.
-- Everything that reads content asks `pool.stored` which object to read.
+- Everything that reads files or versions asks `pool.stored` which object to read. Files
+  sent for an upload request have an object but no representation until they're accepted; their
+  row in `received_files` says where they are.
 - Bytes are only deleted after `store.ClaimDeletion` agreed. It refuses objects that
   UniDisk doesn't own, and of files that share an object, which UniDisk 1.0.0 could
   record for OneDrive and pCloud, only the last one takes the bytes along. (An upload that

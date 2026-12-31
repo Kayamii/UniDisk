@@ -37,7 +37,7 @@ func migrateObjects(ctx context.Context, tx *sql.Tx) error {
 			provider_hash TEXT    NOT NULL DEFAULT '', -- as the provider says, with its type in front
 			storage_class TEXT    NOT NULL DEFAULT '',
 			status        TEXT    NOT NULL DEFAULT 'available'
-			              CHECK (status IN ('pending', 'available', 'deleting', 'missing')),
+			              CHECK (status IN ('pending', 'available', 'deleting', 'missing', 'changed')),
 			owned         INTEGER NOT NULL, -- 0: found by a scan; never changed or deleted
 			created_at    INTEGER NOT NULL,
 			verified_at   INTEGER

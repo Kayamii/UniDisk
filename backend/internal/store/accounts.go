@@ -91,11 +91,26 @@ func (s *Store) SetAccountStatus(ctx context.Context, id int64, status string) e
 // DeleteAccount removes an account. UniDisk-managed files referencing it
 // have account_id set to NULL by the foreign-key constraint (the metadata row
 // remains but is flagged orphaned by the missing account). The account's
-// discovered index is removed with it, in the same transaction: those rows
-// only mirror the provider and mean nothing without the account. So are files
+// discovered index is removed first: those rows only mirror the provider and
+// mean nothing without the account. If it's interrupted, the next scan finds
+// what was removed too early. With the account go files
 // that wait for review there: nobody could accept them. Nothing is
 // deleted in the provider itself.
 func (s *Store) DeleteAccount(ctx context.Context, id int64) error {
+	// There can be a million of them, which takes over a minute: in parts, so
+	// that others get their turn in between.
+	for {
+		res, err := s.db.ExecContext(ctx, `DELETE FROM files WHERE id IN (
+			SELECT id FROM files WHERE account_id = ? AND origin = 'discovered' AND is_dir = 0 LIMIT 5000)`, id)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			break
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
