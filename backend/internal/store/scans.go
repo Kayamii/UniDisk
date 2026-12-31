@@ -261,16 +261,15 @@ func (s *Store) CommitScanPage(ctx context.Context, p ScanPage) (ScanPageResult,
 		} else if err != nil {
 			return result, err
 		}
-		version := false
+		owned := false // also an older version, or waiting for review
 		if origin != OriginManaged {
 			if err := tx.QueryRowContext(ctx,
-				`SELECT EXISTS (SELECT 1 FROM file_versions WHERE account_id = ? AND remote_id = ?)
-				     OR EXISTS (SELECT 1 FROM received_files WHERE account_id = ? AND remote_id = ? AND status = 'waiting')`,
-				p.Account.ID, it.RemoteID, p.Account.ID, it.RemoteID).Scan(&version); err != nil {
+				`SELECT EXISTS (SELECT 1 FROM objects WHERE account_id = ? AND remote_id = ? AND owned = 1)`,
+				p.Account.ID, it.RemoteID).Scan(&owned); err != nil {
 				return result, err
 			}
 		}
-		if origin == OriginManaged || version {
+		if origin == OriginManaged || owned {
 			result.SkippedManaged = true
 			continue
 		}
@@ -280,6 +279,7 @@ func (s *Store) CommitScanPage(ctx context.Context, p ScanPage) (ScanPageResult,
 		if known && seenIn.Valid && seenIn.Int64 == p.ScanID {
 			continue
 		}
+		changed := true
 		switch {
 		case !known:
 			added++
@@ -288,9 +288,12 @@ func (s *Store) CommitScanPage(ctx context.Context, p ScanPage) (ScanPageResult,
 			// already.
 			!it.IsDir && (was.Size != it.Size || was.MimeType != it.MimeType || !sameTime(wasMtime, it.ModifiedAt)):
 			updated++
+		default:
+			changed = false
 		}
 
-		if _, err := tx.ExecContext(ctx,
+		var id int64
+		if err := tx.QueryRowContext(ctx,
 			`INSERT INTO files (user_id, parent_id, name, is_dir, size_bytes, mime_type, account_id,
 				remote_id, origin, remote_parent_id, downloadable, provider_created_at,
 				provider_modified_at, discovered_at, last_synced_at, last_seen_scan_id, created_at, updated_at)
@@ -312,11 +315,22 @@ func (s *Store) CommitScanPage(ctx context.Context, p ScanPage) (ScanPageResult,
 				provider_created_at = excluded.provider_created_at,
 				provider_modified_at = excluded.provider_modified_at,
 				last_synced_at = excluded.last_synced_at,
-				last_seen_scan_id = excluded.last_seen_scan_id`,
+				last_seen_scan_id = excluded.last_seen_scan_id
+			 RETURNING id`,
 			p.Account.UserID, parentID, it.Name, it.IsDir, it.Size, it.MimeType, p.Account.ID,
 			it.RemoteID, p.Folder, it.Downloadable, it.CreatedAt, it.ModifiedAt,
-			now, now, p.ScanID, now, now); err != nil {
+			now, now, p.ScanID, now, now).Scan(&id); err != nil {
 			return result, err
+		}
+		if changed && !it.IsDir {
+			if err := setContent(ctx, tx, id, p.Account.ID, it.RemoteID, it.Size, "", false); err != nil {
+				return result, err
+			}
+		} else if changed && known && !was.IsDir {
+			// It was a file before.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM representations WHERE file_id = ?`, id); err != nil {
+				return result, err
+			}
 		}
 		if it.IsDir {
 			res, err := tx.ExecContext(ctx,
@@ -484,16 +498,10 @@ func (s *Store) stopScan(ctx context.Context, scanID, accountID int64, status st
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE scan_queue SET held_managed = 1
 		 WHERE scan_id = ? AND done = 0 AND substr(remote_id, -1) = '/'
-		   AND (EXISTS (SELECT 1 FROM files m WHERE m.account_id = ? AND m.origin = 'managed'
-			AND m.remote_id > scan_queue.remote_id
-			AND m.remote_id < substr(scan_queue.remote_id, 1, length(scan_queue.remote_id) - 1) || '0')
-		    OR EXISTS (SELECT 1 FROM file_versions v WHERE v.account_id = ?
-			AND v.remote_id > scan_queue.remote_id
-			AND v.remote_id < substr(scan_queue.remote_id, 1, length(scan_queue.remote_id) - 1) || '0')
-		    OR EXISTS (SELECT 1 FROM received_files r WHERE r.account_id = ? AND r.status = 'waiting'
-			AND r.remote_id > scan_queue.remote_id
-			AND r.remote_id < substr(scan_queue.remote_id, 1, length(scan_queue.remote_id) - 1) || '0'))`,
-		scanID, accountID, accountID, accountID); err != nil {
+		   AND EXISTS (SELECT 1 FROM objects o WHERE o.account_id = ? AND o.owned = 1
+			AND o.remote_id > scan_queue.remote_id
+			AND o.remote_id < substr(scan_queue.remote_id, 1, length(scan_queue.remote_id) - 1) || '0')`,
+		scanID, accountID); err != nil {
 		return err
 	}
 	// Pruning only removes empty folders that held UniDisk's own files, so it

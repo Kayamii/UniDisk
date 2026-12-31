@@ -39,7 +39,7 @@ func TestStoredUnderAndDeleteEmptied(t *testing.T) {
 		t.Fatalf("deleted a folder that still holds files: %v %v", done, err)
 	}
 	check("after the refused delete", f.projects, f.plan, f.bobNotes)
-	if err := f.st.DeleteFiles(ctx, []int64{f.plan}); err != nil {
+	if err := f.st.Forget(ctx, []StoredObject{{FileID: f.plan}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.st.db.Exec(`UPDATE files SET account_id = NULL WHERE id = ?`, f.bobNotes); err != nil {

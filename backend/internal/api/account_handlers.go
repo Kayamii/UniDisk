@@ -187,14 +187,14 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	// Stop indexing first; the account's discovered index is removed with it.
 	s.scanner.Cancel(id)
 	s.pool.AbortUploadsTo(r.Context(), id)
-	err := s.store.DeleteAccount(r.Context(), id)
+	// Finished also if the client stops waiting: a large index takes a while.
+	err := s.store.DeleteAccount(context.WithoutCancel(r.Context()), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "account not found")
 		return
 	}
 	if err != nil {
-		// The account stays; pick its interrupted scan back up, also when the
-		// client hanging up is what made the deletion fail.
+		// The account stays; pick its interrupted scan back up.
 		if rerr := s.scanner.Resume(context.WithoutCancel(r.Context())); rerr != nil {
 			log.Printf("resume scans after failed account delete: %v", rerr)
 		}

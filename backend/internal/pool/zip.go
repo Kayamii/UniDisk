@@ -225,7 +225,7 @@ var zipBackoff = provider.ChunkBackoff
 // that ctx ended.
 func (z *zipper) copyFile(w io.Writer, f *store.File) (read, err error) {
 	ctx := z.ctx
-	c, read := z.pool.FileContent(f)
+	c, read := z.pool.FileContent(ctx, f)
 	if read != nil {
 		return read, nil // it can't be downloaded at all
 	}

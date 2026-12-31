@@ -178,7 +178,7 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	content, err := s.pool.FileContent(f)
+	content, err := s.pool.FileContent(r.Context(), f)
 	if err != nil {
 		downloadFailed(w, f.Name, err)
 		return
@@ -214,7 +214,7 @@ func (s *Server) handleCreateStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	content, err := s.pool.FileContent(f)
+	content, err := s.pool.FileContent(r.Context(), f)
 	if err != nil {
 		downloadFailed(w, f.Name, err)
 		return
@@ -253,7 +253,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	content, err := s.pool.FileContent(f)
+	content, err := s.pool.FileContent(r.Context(), f)
 	if err != nil {
 		downloadFailed(w, f.Name, err)
 		return

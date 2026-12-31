@@ -191,8 +191,27 @@ func (d *deletion) refreshUsage() {
 }
 
 // batch deletes objects from their providers and returns those whose bytes are
-// gone.
+// gone, or needn't go as something else has the same; see store.ClaimDeletion.
 func (d *deletion) batch(ctx context.Context, objects []store.StoredObject) []store.StoredObject {
+	objects, done, err := d.store.ClaimDeletion(ctx, objects)
+	if err != nil {
+		log.Printf("delete: %v", err)
+		return nil
+	}
+	deleted := d.remove(ctx, objects)
+	var kept []store.StoredObject
+	for _, o := range objects {
+		if !slices.Contains(deleted, o) {
+			kept = append(kept, o)
+		}
+	}
+	if err := d.store.KeepObjects(ctx, kept); err != nil {
+		log.Printf("delete: %v", err) // the next start does it
+	}
+	return append(done, deleted...)
+}
+
+func (d *deletion) remove(ctx context.Context, objects []store.StoredObject) []store.StoredObject {
 	// Per batch, so that tokens are renewed during a long deletion.
 	accounts := map[int64]access{}
 	for _, o := range objects {

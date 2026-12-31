@@ -108,6 +108,9 @@ type Purger struct {
 func (s *Service) StartPurger() *Purger {
 	p := &Purger{pool: s}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
+	if err := s.store.KeepAllObjects(p.ctx); err != nil {
+		log.Printf("objects: %v", err)
+	}
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()

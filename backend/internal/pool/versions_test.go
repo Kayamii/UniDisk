@@ -58,7 +58,7 @@ func contents(t *testing.T, svc *Service, id int64) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := open(svc.FileContent(f))
+	out := open(svc.FileContent(ctx, f))
 	vs, err := svc.store.Versions(ctx, id)
 	if err != nil {
 		t.Fatal(err)

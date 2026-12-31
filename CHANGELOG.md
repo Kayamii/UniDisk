@@ -6,6 +6,18 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- What's stored at the providers is now kept apart from the files in the database, to
+  prepare for compression, storage tiers and copies on several accounts. Nothing changes
+  in the app or the API. The upgrade migrates the database, after a backup, and takes
+  longer the more files there are.
+
+### Fixed
+- Disconnecting an account with a very large index is finished also if the browser stops
+  waiting, and lets other requests through in between.
+- Deleting a file no longer deletes the content of another one that UniDisk 1.0.0 had
+  stored in the same place, which happened with files of the same name on OneDrive and pCloud.
+
 ## [1.8.0] — 2026-12-26
 
 Sharing works in both directions: public links can lead to whole folders and have a

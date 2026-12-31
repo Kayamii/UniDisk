@@ -145,7 +145,7 @@ func (s *Service) RejectReceived(ctx context.Context, requestID int64, ids []int
 		if err != nil {
 			return 0, 0, err
 		}
-		objects = append(objects, store.StoredObject{FileID: r.ID, AccountID: r.AccountID, RemoteID: r.RemoteID})
+		objects = append(objects, store.StoredObject{FileID: r.ID, AccountID: r.AccountID, RemoteID: r.RemoteID, Received: true})
 	}
 	for len(objects) > 0 {
 		batch := objects[:min(deleteBatch, len(objects))]

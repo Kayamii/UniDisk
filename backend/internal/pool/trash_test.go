@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -238,5 +239,35 @@ func TestPurgerStops(t *testing.T) {
 	p.Shutdown(ctx)
 	if ctx.Err() != nil {
 		t.Error("the purger didn't stop")
+	}
+}
+
+// v1.0.0 could record two files for one object at OneDrive or pCloud. Deleting
+// one of them leaves the other its content.
+func TestDeletingOneOfTwoWithTheSameObject(t *testing.T) {
+	svc, st, fake, _, c := trashFixture(t, 0)
+	ctx := context.Background()
+	first, err := svc.Upload(ctx, c.UserID, nil, "a.txt", 4, "text/plain", strings.NewReader("same"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := st.CreateFile(ctx, &store.File{UserID: c.UserID, Name: "b.txt", SizeBytes: 4, AccountID: first.AccountID, RemoteID: first.RemoteID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Delete(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.FileByID(ctx, first.ID); !errors.Is(err, store.ErrNotFound) || len(fake.Deletes()) != 0 {
+		t.Fatalf("the first one: %v, deleted at the provider: %v", err, fake.Deletes())
+	}
+	if got := contents(t, svc, second.ID); got != "same" {
+		t.Errorf("the second one has %q", got)
+	}
+	if err := svc.Delete(ctx, second.ID); err != nil || len(fake.Deletes()) != 1 {
+		t.Errorf("then the second one: %v, %v", err, fake.Deletes())
+	}
+	if err := st.CheckObjects(ctx); err != nil {
+		t.Error(err)
 	}
 }
