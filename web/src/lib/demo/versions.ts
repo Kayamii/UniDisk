@@ -39,7 +39,7 @@ export function replaceContent(user: User, id: number, content: File, accountId:
   keep(file);
   Object.assign(file, {
     account_id: accountId, size_bytes: content.size, mime_type: content.type || file.mime_type,
-    body: undefined, content_by: user.id, content_at: now(), updated_at: now(),
+    body: undefined, stored_bytes: undefined, not_compressed: undefined, content_by: user.id, content_at: now(), updated_at: now(),
   });
   putBlob(file.id, content);
   pruneVersions();

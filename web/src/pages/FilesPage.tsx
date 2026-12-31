@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import {
   Upload, FolderPlus, FolderDown, MoreVertical, Download, Pencil, Trash2, ChevronRight,
-  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users, Lock, SlidersHorizontal, FolderInput, ArrowDown, ArrowUp, Clock, Star, History, Inbox,
+  Loader2, Search, LayoutGrid, List, FolderOpen, X, Link2, Eye, Cloud, Share2, Users, Lock, SlidersHorizontal, FolderInput, ArrowDown, ArrowUp, Clock, Star, History, Inbox, Shrink,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -27,6 +27,7 @@ import { usePrompt } from "@/components/PromptDialog";
 import { RequestDialog } from "@/components/RequestDialog";
 import { NewItemDialog, type NewItem } from "@/components/NewItemDialog";
 import { ConflictDialog, type ConflictChoice } from "@/components/ConflictDialog";
+import { CompressDialog } from "@/components/CompressDialog";
 import { VersionsDialog } from "@/components/VersionsDialog";
 import { ShareDialog } from "@/components/ShareDialog";
 import { MoveDialog } from "@/components/MoveDialog";
@@ -134,6 +135,7 @@ export function FilesPage({ scope }: { scope: Scope }) {
   const [dragged, setDragged] = useState<Item[]>([]);
   const [dropOn, setDropOn] = useState<number | null | undefined>(undefined);
   const [versionsOf, setVersionsOf] = useState<FileNode | null>(null);
+  const [toCompress, setToCompress] = useState<FileNode | null>(null);
   const [newItem, setNewItem] = useState<NewItem | null>(null);
   const [clash, setClash] = useState<Clash | null>(null);
   // Whether the names of files to upload are being checked.
@@ -709,6 +711,12 @@ export function FilesPage({ scope }: { scope: Scope }) {
               Version history
             </DropdownMenuItem>
           )}
+          {can("providers.manage") && node.origin !== "discovered" && (
+            <DropdownMenuItem onSelect={() => setToCompress(node)}>
+              <Shrink className="h-4 w-4" />
+              Compress
+            </DropdownMenuItem>
+          )}
           {mutable && canUpload && (
             <DropdownMenuItem onSelect={() => rename(node)}>
               <Pencil className="h-4 w-4" />
@@ -1125,6 +1133,7 @@ export function FilesPage({ scope }: { scope: Scope }) {
       {versionsOf && (
         <VersionsDialog file={versionsOf} onClose={() => setVersionsOf(null)} onChanged={refresh} />
       )}
+      {toCompress && <CompressDialog key={toCompress.id} file={toCompress} onClose={() => setToCompress(null)} />}
       {newItem && (
         <NewItemDialog
           item={newItem}

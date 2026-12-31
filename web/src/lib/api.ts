@@ -229,6 +229,8 @@ export interface Settings {
   /** The most a folder can hold to be downloaded as a ZIP: files and folders, and their size. */
   zip_max_files: number;
   zip_max_gb: number;
+  /** Compress all uploaded files that get smaller, not just chosen ones. */
+  compression_auto: boolean;
 }
 
 /** A large file that's being sent in chunks. */
@@ -472,6 +474,24 @@ export interface Integrity {
   /** Accounts that couldn't be reached when they were checked again. */
   unreachable: number[];
 }
+
+/** What compression does for a file, for what's in a folder, or for everything. */
+export interface Compression {
+  /** Files that are compressed, their size, and what they take up. */
+  files: number;
+  original_bytes: number;
+  stored_bytes: number;
+  queued: number;
+  queued_bytes: number;
+  /** How many of the queued ones wait after a failure. */
+  failing: number;
+  /** Files wait because the server's disk is too full to work on them. */
+  no_space: boolean;
+  /** The others that were asked for, by why they aren't compressed; missing for everything. */
+  skipped?: Partial<Record<CompressionSkip, number>>;
+}
+
+export type CompressionSkip = "type" | "small" | "no_gain" | "failed";
 
 export interface IntegrityProblem {
   status: "missing" | "changed";
@@ -781,6 +801,11 @@ export const api = {
   stats: () => request<PoolStats>("GET", "/api/stats"),
   userStats: () => request<UserTotal[]>("GET", "/api/stats/users"),
   integrity: () => request<Integrity>("GET", "/api/integrity"),
+  // Compression
+  compression: () => request<Compression>("GET", "/api/compression"),
+  fileCompression: (id: number) => request<Compression>("GET", `/api/files/${id}/compression`),
+  compress: (id: number) => request<Compression>("POST", `/api/files/${id}/compression`),
+  stopCompressing: (id: number) => request<Compression>("DELETE", `/api/files/${id}/compression`),
   checkIntegrity: () => request<void>("POST", "/api/integrity/check"),
   myUsage: () => request<MyUsage>("GET", "/api/me/usage"),
 

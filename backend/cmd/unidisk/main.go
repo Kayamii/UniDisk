@@ -88,6 +88,7 @@ func main() {
 	)
 	poolSvc := pool.NewService(st, registry, cryptoBox)
 	poolSvc.UseSpool(filepath.Join(cfg.DataDir, "uploads"), cfg.UploadSpoolGB<<30)
+	poolSvc.CompressIn(filepath.Join(cfg.DataDir, "compress"))
 
 	scanner := discovery.New(st, poolSvc, registry)
 	// Continue scans interrupted by the last shutdown, from where they stopped.

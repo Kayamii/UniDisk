@@ -22,6 +22,7 @@ import { DEMO_PASSWORD } from "./credentials";
 import { deleteForGood, emptyTrash, purge, restore, trash, trashFile } from "./trash";
 import { ALL_PRIVILEGES, DEMO_ADMIN, GB, type SeedFile } from "./seed";
 import { db, getBlob, nextId, persist, putBlob } from "./store";
+import { allCompression, compressAll, compression } from "./compression";
 import { conflicts, deleteVersion, freeName, pruneVersions, replaceContent, restoreVersion, versionContent, versions } from "./versions";
 import { makeZip, type ZipEntry } from "./zip";
 
@@ -540,6 +541,16 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     return method === "POST" ? send(undefined) : send({ objects: n, checked: n, affected: 0, problems: [], checking: false, unreachable: [] });
   }
 
+  if (method === "GET" && path === "/api/compression") {
+    requirePrivilege(currentUser(), "providers.manage");
+    return send(allCompression());
+  }
+  const compressPath = path.match(/^\/api\/files\/(\d+)\/compression$/);
+  if (compressPath) {
+    requirePrivilege(currentUser(), "providers.manage");
+    return send(compression(currentUser(), Number(compressPath[1]), method === "POST"));
+  }
+
   // Uploads go on in this browser only, so there are none to list here.
   if (method === "GET" && path === "/api/transfers") {
     requirePrivilege(currentUser(), "files.view");
@@ -567,6 +578,8 @@ export async function handle<T>(method: string, rawPath: string, body?: unknown)
     state.settings = { ...state.settings, ...change };
     state.settings.fill_threshold_pct = Math.min(100, Math.max(1, state.settings.fill_threshold_pct));
     pruneVersions();
+    if (state.settings.compression_auto) compressAll();
+    persist();
     return send(state.settings);
   }
 

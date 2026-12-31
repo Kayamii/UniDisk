@@ -476,6 +476,30 @@ uploaded before 1.7.0 there's nothing to compare with, so they're reported as ch
 
 Indexed files aren't checked: scans follow what happens to them.
 
+### Compress files
+Text, logs, databases and other files that aren't compressed yet often take up a
+fraction of the space when they are. With the *providers.manage* privilege, choose
+**Compress** in the menu of a file or folder. To compress all uploaded files
+that get smaller, now and in the future, change **Compression** on the **Storage Pool** page.
+
+Nothing else changes: downloads and previews get the original content, also when only a
+part is asked for, and so do shares, public links, ZIP archives and older versions. File sizes
+stay the original ones; the dialog and the Storage Pool page say how much is saved.
+
+- **It's done in the background,** one file after the other. Each is downloaded from its
+  provider, compressed, uploaded, and downloaded once more to compare it. Mind what your provider
+  charges for that. The original is deleted an hour later, so until then both take up space.
+- **It's safe to interrupt.** After a restart it goes on with the file it was at.
+- **Left as they are:** files under 1 MB, kinds that are compressed already (photos, videos,
+  music, archives, PDF, Office files), and files that would get less than 10% smaller.
+  Indexed files too: UniDisk doesn't change what it didn't upload. New content that a file gets
+  isn't compressed until someone asks again, or all files are.
+- **It needs free disk space** in the data directory for the compressed file while it's
+  being made, and leaves at least 512 MB free.
+- **It can't be undone in UniDisk,** but without UniDisk the files are still readable: they're
+  called `<name>.zst` at the provider, and any [zstd](https://facebook.github.io/zstd/)
+  program opens them.
+
 ### Index files already in your accounts
 Accounts usually hold files from before UniDisk. When you connect an account,
 UniDisk indexes its existing content in the background; **Providers → Scan /
@@ -734,8 +758,10 @@ Authenticate with a session token (`Authorization: Bearer <jwt>` from
 | `GET` | `/api/stats` | Pool capacity, accounts, and under `content` what's stored: files and bytes in total, `by_origin`, `by_account` and `by_type` (up to a minute old in a large pool), what `trash` and `versions` take on top, and with `files.all` the 10 `largest` files. Needs `files.all` or `providers.manage` as well as `files.view` |
 | `GET` | `/api/integrity` | How many uploaded contents there are (`objects`) and were `checked` so far, how many files are `affected` because their content is missing or was changed at the provider, and with `files.all` the first 200 of these as `problems`. `unreachable` lists accounts that the last `check` couldn't reach. Needs `providers.manage` |
 | `POST` | `/api/integrity/check` | Check those with a problem again soon; `checking` says when it's done. Needs `providers.manage` |
+| `GET` | `/api/compression` | What [compression](#compress-files) saves: how many `files` are compressed, their `original_bytes` and `stored_bytes`, how many are `queued` and how many of those are `failing` for now. `no_space` says they wait for free disk space. This and the next need `providers.manage` |
+| `GET` / `POST` / `DELETE` | `/api/files/{id}/compression` | The same for a file, or the files in a folder, with those left as they are under `skipped` (`type`, `small`, `no_gain`, `failed`) / compress them in the background (`202`; `409` for a file that wasn't uploaded through UniDisk) / leave those still waiting as they are |
 | `GET` | `/api/stats/users` | Files and bytes per user; same access as `/api/stats` |
-| `GET` / `PUT` | `/api/settings` | Settings; send only those to change: `fill_threshold_pct`, `default_upload_visibility`, `trash_retention_days` (0 turns the bin off, up to 3650), `versions_keep` (1 to 100), `versions_max_age_days` (0 for no limit, up to 3650), `upload_chunk_mb` (5 to 60), `upload_session_ttl_hours` (1 to 144), `max_concurrent_uploads_per_user` (1 to 64), `max_concurrent_uploads` (1 to 512), `zip_max_files` (1 to 100000) and `zip_max_gb` (1 to 1000). Changing needs `settings.manage` |
+| `GET` / `PUT` | `/api/settings` | Settings; send only those to change: `fill_threshold_pct`, `default_upload_visibility`, `trash_retention_days` (0 turns the bin off, up to 3650), `versions_keep` (1 to 100), `versions_max_age_days` (0 for no limit, up to 3650), `upload_chunk_mb` (5 to 60), `upload_session_ttl_hours` (1 to 144), `max_concurrent_uploads_per_user` (1 to 64), `max_concurrent_uploads` (1 to 512), `zip_max_files` (1 to 100000), `zip_max_gb` (1 to 1000) and `compression_auto` (compress all files that get smaller). Changing needs `settings.manage` |
 | `GET` | `/api/accounts` | Connected accounts; without `files.all` or `providers.manage`, only each one's `id` and `provider`. `next_sync_at` is when an account is scanned again by itself |
 | `POST` | `/api/accounts/{id}/scan` | Index an account's existing content (`202`; `200` if one is already running) |
 | `DELETE` | `/api/accounts/{id}/scan` | Stop the scan in progress, keeping what it indexed (`404` if there is none) |

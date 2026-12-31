@@ -307,3 +307,35 @@ func TestJobRunsOnlyOnceAtATime(t *testing.T) {
 		t.Errorf("%s, ran %d more times", s, len(started))
 	}
 }
+
+// Asking for a repeating job runs it right away, also if it's running already:
+// it may have looked before there was something to do.
+func TestRepeatingJobAskedFor(t *testing.T) {
+	f := newFixture(t, open(t))
+	runs := 0
+	f.Every("tidy", time.Hour, time.Hour, func(ctx context.Context, _ string) error {
+		if runs++; runs == 1 {
+			return f.Enqueue(ctx, "tidy", "{}")
+		}
+		return nil
+	})
+	if err := f.ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Enqueue(context.Background(), "tidy", "{}"); err != nil {
+		t.Fatal(err)
+	}
+	f.after(0)
+	f.after(0)
+	if runs != 2 {
+		t.Errorf("%d runs, want one more as it was asked for during the first", runs)
+	}
+	f.after(59 * time.Minute)
+	if runs != 2 {
+		t.Errorf("%d runs before the hour was over", runs)
+	}
+	f.after(time.Minute)
+	if runs != 3 {
+		t.Errorf("%d runs after an hour", runs)
+	}
+}

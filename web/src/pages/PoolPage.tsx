@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { AlertTriangle, HardDrive, OctagonAlert } from "lucide-react";
 import { toast } from "sonner";
-import { api, ApiError, type AccountSummary, type PoolContent, type PoolStats, type Settings, type UserTotal } from "@/lib/api";
+import { api, ApiError, type AccountSummary, type Compression, type PoolContent, type PoolStats, type Settings, type UserTotal } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { providerTitle } from "@/lib/providers";
 import { cn, formatBytes } from "@/lib/utils";
 import { LargestFiles, OriginList, TypeList, count } from "@/components/StorageBreakdown";
+import { CompressionResult } from "@/components/CompressDialog";
 import { IntegrityNotice } from "@/components/IntegrityNotice";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { Button } from "@/components/ui/button";
@@ -517,7 +518,59 @@ function SettingsCards({ settings, onSaved }: { settings: Settings; onSaved: (s:
       <UploadsCard chunk={settings.upload_chunk_mb} hours={settings.upload_session_ttl_hours}
         perUser={settings.max_concurrent_uploads_per_user} onSaved={onSaved} />
       <ZipCard files={settings.zip_max_files} gb={settings.zip_max_gb} onSaved={onSaved} />
+      <CompressionCard everything={settings.compression_auto} onSaved={onSaved} />
     </>
+  );
+}
+
+/** CompressionCard sets what's compressed, and says what that saves. */
+function CompressionCard({ everything, onSaved }: { everything: boolean; onSaved: (s: Settings) => void }) {
+  const { can } = useAuth();
+  const confirm = useConfirm();
+  const mayLook = can("providers.manage");
+  const [state, setState] = useState<Compression | null>(null);
+  useEffect(() => {
+    if (mayLook) api.compression().then(setState).catch(() => setState(null));
+  }, [mayLook, everything]);
+
+  async function choose(next: boolean) {
+    if (next === everything) return;
+    if (next && !(await confirm({
+      title: "Compress all files?",
+      description: "Every uploaded file that gets smaller is compressed in the background, now and in the future. "
+        + "Each one is downloaded from its provider and uploaded again, so this can cause a lot of traffic. "
+        + "Turning it off later doesn’t undo what’s compressed by then.",
+      confirmLabel: "Compress all",
+    }))) return;
+    try {
+      onSaved(await api.updateSettings({ compression_auto: next }));
+      toast.success(next ? "Files are compressed in the background" : "Only the files you choose are compressed");
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : "Could not save the setting");
+    }
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Compression</CardTitle>
+        <CardDescription>
+          Compressed files take up less space at their provider. Downloads, previews and shares work as before.
+          Photos, videos and archives are left alone, as they hardly get smaller.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <Select value={everything ? "all" : "chosen"} onValueChange={(v) => choose(v === "all")}>
+          <SelectTrigger className="w-full sm:w-60" aria-label="What to compress"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="chosen">Files and folders you choose</SelectItem>
+            <SelectItem value="all">All files that get smaller</SelectItem>
+          </SelectContent>
+        </Select>
+        {state && (state.files > 0 || state.queued > 0) ? <CompressionResult state={state} /> : !everything && mayLook && (
+          <p className="text-xs text-muted-foreground">To compress something, choose Compress in its menu on the Files page.</p>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

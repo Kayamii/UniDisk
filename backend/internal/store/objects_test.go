@@ -96,7 +96,7 @@ func TestMigrateObjects(t *testing.T) {
 	for _, c := range []struct {
 		file, version int64
 		want          Stored
-	}{{2, 0, Stored{1, "a3", 10}}, {2, 2, Stored{2, "a2", 9}}, {4, 0, Stored{1, "same", 4}}, {8, 0, Stored{1, "found", 7}}, {5, 0, Stored{}}, {1, 0, Stored{}}} {
+	}{{2, 0, Stored{AccountID: 1, RemoteID: "a3", SizeBytes: 10, StoredAs: 10}}, {2, 2, Stored{AccountID: 2, RemoteID: "a2", SizeBytes: 9, StoredAs: 9}}, {4, 0, Stored{AccountID: 1, RemoteID: "same", SizeBytes: 4, StoredAs: 4}}, {8, 0, Stored{AccountID: 1, RemoteID: "found", SizeBytes: 7, StoredAs: 7}}, {5, 0, Stored{}}, {1, 0, Stored{}}} {
 		if got, err := st.StoredContent(ctx, c.file, c.version); got != c.want || (err == nil) != (c.want != Stored{}) {
 			t.Errorf("content of %d.%d: %+v %v", c.file, c.version, got, err)
 		}
@@ -248,7 +248,7 @@ func TestObjectsHoldUnderRandomUse(t *testing.T) {
 	for step := range 400 {
 		now = now.Add(time.Minute)
 		what := ""
-		switch r.IntN(6) {
+		switch r.IntN(7) {
 		case 0, 1:
 			what = "create"
 			id := remote()
@@ -268,6 +268,47 @@ func TestObjectsHoldUnderRandomUse(t *testing.T) {
 				var id int64
 				_ = s.db.QueryRow(`SELECT file_id FROM file_versions WHERE id = ?`, v).Scan(&id)
 				if _, err := s.RestoreVersion(ctx, me, id, v, now, noneDeleting, noneDeleting); err != nil {
+					t.Fatal(err)
+				}
+			}
+		case 4:
+			what = "compress"
+			id := pick(files + ` AND trash_id IS NULL AND id IN (SELECT file_id FROM representations WHERE encoding = 'identity' AND version_id IS NULL)`)
+			if id == 0 {
+				break
+			}
+			if err := s.QueueCompression(ctx, id, func(string, string, int64) string { return "" }); err != nil {
+				t.Fatal(err)
+			}
+			c, err := s.NextToCompress(ctx, now)
+			if err != nil || c == nil || c.FileID != id {
+				t.Fatalf("step %d: queued %d, got %+v, %v", step, id, c, err)
+			}
+			next++
+			small := fmt.Sprint("r", next)
+			there[small] = true
+			u, err := s.AddPending(ctx, acct.ID, small, 1, "", now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.IntN(4) == 0 { // stopped meanwhile
+				if err := s.StopCompression(ctx, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.UseCompressed(ctx, c, u, "", "tag", now, noneDeleting); err != nil {
+				t.Fatal(err)
+			}
+			unused, err := s.UnusedObjects(ctx, now, 0, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, u := range unused {
+				if mine, err := s.ClaimUnused(ctx, u); err != nil || !mine {
+					t.Fatalf("step %d: %+v: %v, %v", step, u, mine, err)
+				}
+				delete(there, u.RemoteID)
+				if err := s.ForgetUnused(ctx, u); err != nil {
 					t.Fatal(err)
 				}
 			}

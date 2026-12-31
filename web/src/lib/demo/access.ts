@@ -51,7 +51,7 @@ export function accessRank(user: User, file: SeedFile | undefined, withAll = tru
 }
 
 /** The item without the demo's internals. */
-function plain({ body: _body, owner_id: _owner, content_by: _by, content_at: _at, ...node }: SeedFile): FileNode {
+function plain({ body: _body, owner_id: _owner, content_by: _by, content_at: _at, stored_bytes: _stored, not_compressed: _why, ...node }: SeedFile): FileNode {
   return node;
 }
 

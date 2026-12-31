@@ -164,5 +164,5 @@ func (s *Service) RejectReceived(ctx context.Context, requestID int64, ids []int
 
 // ReceivedContent returns what a file that waits for review contains.
 func (s *Service) ReceivedContent(r *store.ReceivedFile) *Content {
-	return s.content(r.AccountID, r.RemoteID, r.SizeBytes, r.MimeType)
+	return s.content(store.Stored{AccountID: r.AccountID, RemoteID: r.RemoteID, SizeBytes: r.SizeBytes, StoredAs: r.SizeBytes}, r.MimeType)
 }

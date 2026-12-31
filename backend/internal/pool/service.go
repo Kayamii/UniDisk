@@ -22,6 +22,7 @@ import (
 	"github.com/unidisk/unidisk/internal/jobs"
 	"github.com/unidisk/unidisk/internal/provider"
 	"github.com/unidisk/unidisk/internal/store"
+	"github.com/unidisk/unidisk/internal/zst"
 )
 
 // Service ties the metadata store and provider registry together. It routes
@@ -56,8 +57,10 @@ type Service struct {
 	uploads   sync.WaitGroup
 	spool     *spool
 
-	jobs        *jobs.Runner // see UseJobs
-	unreachable atomic.Value // []int64; see CheckingAgain
+	compressDir     string       // see CompressIn
+	compressNoSpace atomic.Bool  // the last run ended for lack of it
+	jobs            *jobs.Runner // see UseJobs
+	unreachable     atomic.Value // []int64; see CheckingAgain
 }
 
 // refreshTimeout bounds a token refresh, which holds the account's lock.
@@ -254,9 +257,8 @@ type Content struct {
 	// scan is expected to change there, so it has a weak tag.
 	ETag string
 
-	accountID int64
-	remoteID  string
-	pool      *Service
+	at   store.Stored
+	pool *Service
 }
 
 // FileContent returns the current content of a file.
@@ -291,13 +293,16 @@ func (s *Service) stored(ctx context.Context, fileID, version int64, mimeType st
 	if err != nil {
 		return nil, err
 	}
-	return s.content(at.AccountID, at.RemoteID, at.SizeBytes, mimeType), nil
+	return s.content(at, mimeType), nil
 }
 
-func (s *Service) content(accountID int64, remoteID string, size int64, mimeType string) *Content {
-	id := sha256.Sum256(fmt.Appendf(nil, "%d %d %s", accountID, size, remoteID))
-	return &Content{Size: size, MimeType: mimeType, ETag: fmt.Sprintf(`"%x"`, id[:12]),
-		accountID: accountID, remoteID: remoteID, pool: s}
+func (s *Service) content(at store.Stored, mimeType string) *Content {
+	c := &Content{Size: at.SizeBytes, MimeType: mimeType, ETag: at.ETag, at: at, pool: s}
+	if c.ETag == "" {
+		id := sha256.Sum256(fmt.Appendf(nil, "%d %d %s", at.AccountID, at.SizeBytes, at.RemoteID))
+		c.ETag = fmt.Sprintf(`"%x"`, id[:12])
+	}
+	return c
 }
 
 // Open streams the whole content. The caller closes it.
@@ -306,7 +311,28 @@ func (c *Content) Open(ctx context.Context) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	return p.Download(ctx, creds, c.remoteID)
+	body, err := p.Download(ctx, creds, c.at.RemoteID)
+	if err != nil || !c.at.Zstd {
+		return body, err
+	}
+	return zst.NewReader(&complete{body, c.at.StoredAs}, c.Size) // each frame has a checksum
+}
+
+// complete reads an object of a known size. An error once all of it was read is
+// just the end: some S3 servers send a checksum for objects uploaded in parts
+// that isn't the one of the whole, and the S3 library then says that it's wrong.
+// Only for those who can tell by themselves whether the content is right.
+type complete struct {
+	io.ReadCloser
+	left int64
+}
+
+func (c *complete) Read(p []byte) (int, error) {
+	n, err := c.ReadCloser.Read(p)
+	if c.left -= int64(n); c.left == 0 && err != nil {
+		err = io.EOF
+	}
+	return n, err
 }
 
 // OpenRange streams length bytes from offset on, which must be within Size.
@@ -320,11 +346,33 @@ func (c *Content) OpenRange(ctx context.Context, offset, length int64) (io.ReadC
 	if !ok {
 		return nil, fmt.Errorf("%s can't send parts of files", p.Name())
 	}
-	return rr.DownloadRange(ctx, creds, c.remoteID, offset, length, c.Size)
+	if !c.at.Zstd {
+		return rr.DownloadRange(ctx, creds, c.at.RemoteID, offset, length, c.Size)
+	}
+	// First the table that says where the parts are, then those needed.
+	n := zst.TableSize(c.Size)
+	if n > c.at.StoredAs {
+		return nil, zst.ErrCorrupt
+	}
+	end, err := rr.DownloadRange(ctx, creds, c.at.RemoteID, c.at.StoredAs-n, n, c.at.StoredAs)
+	if err != nil {
+		return nil, err
+	}
+	table, err := zst.ReadTable(end, c.Size, c.at.StoredAs)
+	_ = end.Close()
+	if err != nil {
+		return nil, err
+	}
+	from, n := table.Frames(offset, length)
+	body, err := rr.DownloadRange(ctx, creds, c.at.RemoteID, from, n, c.at.StoredAs)
+	if err != nil {
+		return nil, err
+	}
+	return zst.NewRangeReader(body, offset, length)
 }
 
 func (c *Content) provider(ctx context.Context) (provider.Provider, map[string]string, error) {
-	acct, err := c.pool.store.AccountByID(ctx, c.accountID)
+	acct, err := c.pool.store.AccountByID(ctx, c.at.AccountID)
 	if err != nil {
 		return nil, nil, err
 	}

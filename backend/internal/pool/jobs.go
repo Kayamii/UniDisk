@@ -16,11 +16,12 @@ const (
 	cleanFirst = time.Minute // after the first start
 	// jobVerifyFlagged checks files with a problem again, on request.
 	jobVerifyFlagged = "verify_flagged"
+	jobCompress      = "compress"
 )
 
 // UseJobs registers the pool's work in the background: it empties the recycle
-// bin, deletes older versions, gives up uploads that nobody continues, and
-// checks what's stored. Call it before the server starts.
+// bin, deletes older versions, gives up uploads that nobody continues, checks
+// what's stored, and compresses files. Call it before the server starts.
 func (s *Service) UseJobs(ctx context.Context, r *jobs.Runner) error {
 	at := func(run func(context.Context, time.Time) error) jobs.Handler {
 		return func(ctx context.Context, _ string) error { return run(ctx, time.Now()) }
@@ -36,6 +37,10 @@ func (s *Service) UseJobs(ctx context.Context, r *jobs.Runner) error {
 		logUnreachable(failed)
 		return err // the accounts that failed get their turn in an hour
 	}))
+	r.Every("clean_objects", cleanEvery, cleanFirst, at(s.cleanObjects))
+	// Also right away when somebody asks for it; see Compress.
+	s.removeCompressTemp()
+	r.Every(jobCompress, cleanEvery, cleanFirst, at(func(ctx context.Context, _ time.Time) error { return s.compressQueued(ctx) }))
 	// Tried only once: somebody is waiting, and can ask again.
 	r.Handle(jobVerifyFlagged, at(func(ctx context.Context, now time.Time) error {
 		failed, err := s.verifyObjects(ctx, now, true)

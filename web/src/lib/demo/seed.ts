@@ -2,6 +2,7 @@
 // to make the public demo look like a real, lived-in UniDisk instance.
 
 import type {
+  CompressionSkip,
   Account, APIKey, FileNode, LinkEvent, PresignedURL, Privilege, ReceivedFile, RecentItem, Role, Scan, Settings, UploadRequest, User,
 } from "../api";
 import type { DemoShare } from "./access";
@@ -93,7 +94,7 @@ export function seedAccounts(): Account[] {
 export function seedSettings(): Settings {
   return { fill_threshold_pct: 80, default_upload_visibility: "private", trash_retention_days: 30, versions_keep: 10, versions_max_age_days: 0,
     upload_chunk_mb: 8, upload_session_ttl_hours: 24, max_concurrent_uploads_per_user: 4, max_concurrent_uploads: 32,
-    zip_max_files: 10_000, zip_max_gb: 20 };
+    zip_max_files: 10_000, zip_max_gb: 20, compression_auto: false };
 }
 
 export function seedApiKeys(): APIKey[] {
@@ -168,6 +169,9 @@ export interface SeedFile extends FileNode {
   /** Who gave it its current content and when, if that was later. */
   content_by?: number;
   content_at?: string;
+  /** What it takes up since it was compressed, or why it isn't. */
+  stored_bytes?: number;
+  not_compressed?: CompressionSkip;
 }
 
 /** What a file contained before. */
