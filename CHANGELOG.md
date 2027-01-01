@@ -6,7 +6,7 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
-## [1.10.0] — 2026-12-31
+## [1.10.0] — 2027-01-01
 
 Files that aren't compressed yet, such as logs, databases and text, can now take up less
 space at your storage providers. You choose which, or have it done for everything you
