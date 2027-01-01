@@ -1,5 +1,51 @@
 # Upgrading UniDisk
 
+## From 1.9.0 to 1.10.0
+
+1.10.0 changes the database schema. Back up `/data` first (the automatic copy
+doesn't include `unidisk.key`) and make sure there's room for one more copy of
+`unidisk.db`. Then replace the image and restart: the first start copies the database to
+`/data/unidisk.db.pre-v17-<timestamp>.bak` and migrates it, which takes seconds.
+Upgrading straight from an older version works the same way, but read its
+sections below too.
+
+**Wait with compressing until you're sure you'll stay on 1.10.0.** The copy from before
+the upgrade doesn't know about compressed files, and their originals are deleted. Nothing is
+compressed unless you ask for it, or change **Compression** on the **Storage Pool** page.
+
+**Compressing uses your providers and your disk.** Each file is downloaded twice and uploaded
+once, which may cost something, and the compressed file is kept in the data directory until it's
+uploaded. See [the README](../README.md#compress-files).
+
+**If other programs read what UniDisk stores** in your accounts, compressed files get a new
+object there, called `<name>.zst`.
+
+**API clients:** nothing changes for them. New: `GET /api/compression`,
+`/api/files/{id}/compression` and the setting `compression_auto`.
+
+### Rolling back to 1.9.0
+
+1.9.0 refuses to start on the migrated database. Stop UniDisk, restore the copy,
+then start the 1.9.0 image. If you upgraded straight from an older version, this
+is still the copy to restore: start that version's image with it. If there are
+several `.pre-v17-` copies, because the upgrade needed more than one attempt, use
+the oldest one from this upgrade. It replaces the current database, so copy
+`/data` elsewhere first if you may need to look something up in it.
+
+```bash
+cp /data/unidisk.db.pre-v17-<timestamp>.bak /data/unidisk.db
+rm -f /data/unidisk.db-wal /data/unidisk.db-shm
+```
+
+**Files that were compressed after the upgrade can't be opened then.** They're in the list,
+but their originals are gone. Download the ones you need before you roll back. If it's too late for that,
+their content is still in the account as `<name>.zst`: a [zstd](https://facebook.github.io/zstd/)
+program opens it, and you can upload the result again.
+
+Changes made after the upgrade are not in the copy; what that means for deleted,
+replaced, moved and shared files is the same as [below](#rolling-back-to-150), and for public
+links and upload requests as [here](#rolling-back-to-170).
+
 ## From 1.8.0 to 1.9.0
 
 1.9.0 changes the database schema. Back up `/data` first (the automatic copy

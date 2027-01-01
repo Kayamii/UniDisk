@@ -6,6 +6,15 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.10.0] — 2027-01-01
+
+Files that aren't compressed yet, such as logs, databases and text, can now take up less
+space at your storage providers. You choose which, or have it done for everything you
+upload. The upgrade changes the database, after a backup. **Once files are compressed, going back
+to 1.9.0 with that backup leaves them unreadable there.** Read
+[Upgrading](https://github.com/Kayamii/UniDisk/blob/v1.10.0/docs/UPGRADING.md#from-190-to-1100)
+first.
+
 ### Added
 - **Compression.** Whoever manages the storage accounts can compress a file or
   a folder, or on the **Storage Pool** page all uploaded files that get smaller. They then take up less
@@ -534,7 +543,11 @@ First stable release. 🎉
 - Single container (Go API + React SPA + SQLite). Multi-arch images
   (`linux/amd64`, `linux/arm64`) on GHCR and Docker Hub.
 
-[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/Kayamii/UniDisk/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.10.0
+[1.9.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.9.0
+[1.8.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.8.0
+[1.7.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.7.0
 [1.6.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.6.0
 [1.5.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.5.0
 [1.4.0]: https://github.com/Kayamii/UniDisk/releases/tag/v1.4.0
