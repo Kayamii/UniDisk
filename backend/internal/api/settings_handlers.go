@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 
 	"github.com/unidisk/unidisk/internal/store"
@@ -69,6 +70,11 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.ChangeSettings(r.Context(), body); err != nil {
 		writeError(w, http.StatusInternalServerError, "could not save settings")
 		return
+	}
+	if body.CompressionAuto != nil && *body.CompressionAuto {
+		if err := s.pool.CompressNow(r.Context()); err != nil {
+			log.Printf("compression: %v", err) // it begins within the hour
+		}
 	}
 	s.handleGetSettings(w, r)
 }

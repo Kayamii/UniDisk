@@ -98,6 +98,13 @@ func (s *Server) Handler(spa http.Handler) http.Handler {
 	handle("GET /api/integrity", s.requirePrivilege(store.PrivProvidersManage, s.handleIntegrity))
 	handle("POST /api/integrity/check", s.requirePrivilege(store.PrivProvidersManage, s.handleCheckAgain))
 
+	// Compressing what's stored (v1.10.0). It's about storage, not about files:
+	// their content stays the same.
+	handle("GET /api/compression", s.requirePrivilege(store.PrivProvidersManage, s.handleCompression))
+	handle("GET /api/files/{id}/compression", s.requirePrivilege(store.PrivProvidersManage, s.handleFileCompression))
+	handle("POST /api/files/{id}/compression", s.requirePrivilege(store.PrivProvidersManage, s.handleCompress))
+	handle("DELETE /api/files/{id}/compression", s.requirePrivilege(store.PrivProvidersManage, s.handleStopCompressing))
+
 	// OAuth "Connect" flow. /start needs providers.manage; /callback is the
 	// provider redirect target and authenticates via the signed state param.
 	handle("GET /api/oauth/{provider}/start", s.requirePrivilege(store.PrivProvidersManage, s.handleOAuthStart))

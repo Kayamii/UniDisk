@@ -14,8 +14,8 @@ import (
 // An object is bytes at a provider: one row per account and remote id, whether
 // UniDisk put them there (owned) or a scan found them. A representation says
 // that an object holds the content of a file, or of an older version of it.
-// For now each has exactly one, the original. Later there can be others:
-// compressed, or a copy on another account.
+// For now each has exactly one: the original, or that compressed (see
+// compression.go). Later there can be copies on other accounts too.
 //
 // Two files can have the same object: v1.0.0 let uploads of the same name to
 // OneDrive and pCloud overwrite each other. That's why bytes may only be
@@ -91,15 +91,18 @@ func migrateObjects(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 	}
-	return checkObjects(ctx, tx)
+	return checkObjects(ctx, tx, "0") // there are no unused ones yet
 }
 
 // CheckObjects returns an error if files, versions and what's stored don't
 // match: each one that has an account has exactly one primary representation,
 // with the object that its own row names.
-func (s *Store) CheckObjects(ctx context.Context) error { return checkObjects(ctx, s.db) }
+func (s *Store) CheckObjects(ctx context.Context) error {
+	return checkObjects(ctx, s.db, "o.delete_after > 0")
+}
 
-func checkObjects(ctx context.Context, q queryer) error {
+// checkObjects takes the condition for objects that are known to be unused.
+func checkObjects(ctx context.Context, q queryer, unused string) error {
 	for what, query := range map[string]string{
 		"files without their object": `SELECT COUNT(*) FROM files f WHERE f.is_dir = 0 AND f.account_id IS NOT NULL AND f.remote_id IS NOT NULL
 			AND NOT EXISTS (SELECT 1 FROM representations r JOIN objects o ON o.id = r.object_id
@@ -112,8 +115,10 @@ func checkObjects(ctx context.Context, q queryer) error {
 		"files for review without their object": `SELECT COUNT(*) FROM received_files w WHERE w.status = 'waiting'
 			AND NOT EXISTS (SELECT 1 FROM objects o WHERE o.account_id = w.account_id AND o.remote_id = w.remote_id AND o.owned = 1)`,
 		"objects that nothing needs": `SELECT COUNT(*) FROM objects o
-			WHERE NOT EXISTS (SELECT 1 FROM representations r WHERE r.object_id = o.id)
+			WHERE NOT (` + unused + `) AND NOT EXISTS (SELECT 1 FROM representations r WHERE r.object_id = o.id)
 			  AND NOT EXISTS (SELECT 1 FROM received_files w WHERE w.status = 'waiting' AND w.account_id = o.account_id AND w.remote_id = o.remote_id)`,
+		"objects in use that are to be deleted": `SELECT COUNT(*) FROM objects o WHERE (` + unused + `)
+			AND EXISTS (SELECT 1 FROM representations r WHERE r.object_id = o.id)`,
 	} {
 		var n int64
 		if err := q.QueryRowContext(ctx, query).Scan(&n); err != nil {
@@ -133,7 +138,7 @@ func putObject(ctx context.Context, tx *sql.Tx, accountID int64, remoteID string
 		`INSERT INTO objects (account_id, remote_id, stored_size, sha256, owned, created_at) VALUES (?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (account_id, remote_id) DO UPDATE SET stored_size = excluded.stored_size, sha256 = excluded.sha256,
 			provider_hash = '', status = 'available', owned = MAX(owned, excluded.owned), verified_at = NULL,
-			check_after = 0, changed_hash = ''
+			check_after = 0, changed_hash = '', delete_after = 0
 		 RETURNING id`, accountID, remoteID, size, sha256, owned, time.Now().Unix()).Scan(&id)
 	return id, err
 }
@@ -145,7 +150,8 @@ func setContent(ctx context.Context, tx *sql.Tx, fileID, accountID int64, remote
 		return err
 	}
 	// Updated if there is one: deleting it would take the object along.
-	res, err := tx.ExecContext(ctx, `UPDATE representations SET object_id = ?, original_size = ?, original_sha256 = ?
+	res, err := tx.ExecContext(ctx, `UPDATE representations SET object_id = ?, original_size = ?, original_sha256 = ?,
+		kind = 'original', encoding = 'identity', etag = '', compress = '', compress_tries = 0, compress_after = 0
 		WHERE file_id = ? AND version_id IS NULL AND is_primary = 1`, object, size, sha256, fileID)
 	if err != nil {
 		return err
@@ -162,7 +168,10 @@ func setContent(ctx context.Context, tx *sql.Tx, fileID, accountID int64, remote
 type Stored struct {
 	AccountID int64
 	RemoteID  string
-	SizeBytes int64
+	SizeBytes int64  // of the content
+	StoredAs  int64  // how large the object is
+	Zstd      bool   // it's compressed; see package zst
+	ETag      string // "": the one that follows from the rest
 }
 
 // StoredContent returns where to read a file, or an older version of it (0: its
@@ -170,10 +179,10 @@ type Stored struct {
 func (s *Store) StoredContent(ctx context.Context, fileID, version int64) (Stored, error) {
 	var c Stored
 	err := s.db.QueryRowContext(ctx,
-		`SELECT o.account_id, o.remote_id, r.original_size FROM representations r JOIN objects o ON o.id = r.object_id
-		  WHERE r.file_id = ? AND r.version_id IS ? AND r.encoding = 'identity'
+		`SELECT o.account_id, o.remote_id, r.original_size, o.stored_size, r.encoding = 'zstd', r.etag FROM representations r JOIN objects o ON o.id = r.object_id
+		  WHERE r.file_id = ? AND r.version_id IS ?
 		  ORDER BY o.status = 'available' DESC, r.is_primary DESC, r.id LIMIT 1`, fileID, idOrNull(version)).
-		Scan(&c.AccountID, &c.RemoteID, &c.SizeBytes)
+		Scan(&c.AccountID, &c.RemoteID, &c.SizeBytes, &c.StoredAs, &c.Zstd, &c.ETag)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -260,7 +269,7 @@ func (s *Store) ClaimDeletion(ctx context.Context, items []StoredObject) (remove
 func (s *Store) KeepObjects(ctx context.Context, items []StoredObject) error {
 	for _, o := range items {
 		if _, err := s.db.ExecContext(ctx, `UPDATE objects SET status = 'available', check_after = 0
-			WHERE account_id = ? AND remote_id = ? AND status = 'deleting'`, o.AccountID, o.RemoteID); err != nil {
+			WHERE account_id = ? AND remote_id = ? AND status = 'deleting' AND delete_after = 0`, o.AccountID, o.RemoteID); err != nil {
 			return err
 		}
 	}
@@ -270,6 +279,6 @@ func (s *Store) KeepObjects(ctx context.Context, items []StoredObject) error {
 // KeepAllObjects takes back the marks of deletions that a restart cut off. Only
 // for the start, when nothing is being deleted.
 func (s *Store) KeepAllObjects(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE objects SET status = 'available', check_after = 0 WHERE status = 'deleting'`)
+	_, err := s.db.ExecContext(ctx, `UPDATE objects SET status = 'available', check_after = 0 WHERE status = 'deleting' AND delete_after = 0`)
 	return err
 }

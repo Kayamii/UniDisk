@@ -215,6 +215,7 @@ func (r *Runner) run(j *store.Job) {
 		r.wakeUp() // it may have been asked for once more
 	case err == nil:
 		record(r.store.RepeatJob(bg, j, now.Add(k.every), now))
+		r.wakeUp() // as above
 	case k.every == 0 && j.Attempts >= maxAttempts:
 		log.Printf("job %s: given up: %v", j.Kind, err)
 		record(r.store.FailJob(bg, j, reason(err), now))

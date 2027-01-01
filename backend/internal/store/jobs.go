@@ -134,10 +134,11 @@ func (s *Store) FinishJob(ctx context.Context, j *Job, now time.Time) error {
 	return s.RepeatJob(ctx, j, now, now)
 }
 
-// RepeatJob queues a job that succeeded again.
+// RepeatJob queues a job that succeeded again, for now if it was asked for once
+// more since it started.
 func (s *Store) RepeatJob(ctx context.Context, j *Job, at, now time.Time) error {
-	return s.held(ctx, j, `UPDATE jobs SET status = 'queued', attempts = 0, again = 0, next_run_at = ?, locked_by = '', locked_until = NULL, last_error = '', updated_at = ?`,
-		at.Unix(), now.Unix())
+	return s.held(ctx, j, `UPDATE jobs SET status = 'queued', attempts = 0, again = 0, next_run_at = CASE again WHEN 1 THEN ? ELSE ? END, locked_by = '', locked_until = NULL, last_error = '', updated_at = ?`,
+		now.Unix(), at.Unix(), now.Unix())
 }
 
 // RetryJob queues a job again that failed.

@@ -6,6 +6,15 @@ All notable changes to UniDisk are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Compression.** Whoever manages the storage accounts can compress a file or
+  a folder, or on the **Storage Pool** page all uploaded files that get smaller. They then take up less
+  space at their provider, and everything else works as before: downloads, also of a
+  part, previews, shares and older versions. Photos, videos, archives and files under 1 MB
+  are left alone. The original is only deleted after the compressed file was read back and
+  compared. Off unless you use it. Make a new backup of `/data` after compressing: older ones
+  can't open files that were compressed since.
+
 ## [1.9.0] — 2026-12-31
 
 UniDisk now notices when files disappear or change directly at a storage provider, and

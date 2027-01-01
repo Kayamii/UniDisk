@@ -207,7 +207,7 @@ file_versions ──┘    original, primary    account, remote id, size, status
 - An **object** is bytes at a provider, one row for each. `owned` says that UniDisk put
   them there; an object that a scan found is never changed or deleted.
 - A **representation** says that an object holds the content of a file, or of an older
-  version. Today each has one, the original. Compressed ones and copies on other
+  version. Today each has one: the original, or that compressed. Copies on other
   accounts are planned.
 - Everything that reads files or versions asks `pool.stored` which object to read. Files
   sent for an upload request have an object but no representation until they're accepted; their
@@ -231,6 +231,8 @@ What the server does on its own is a row in `jobs`, one for each kind of work
 | `clean_uploads` | gives up uploads that nobody continued |
 | `forget_links` | forgets old public links and upload requests |
 | `verify_objects` | asks the providers about up to 500 objects per account |
+| `compress` | compresses files that are queued, also as soon as somebody asks for it |
+| `clean_objects` | deletes objects that no file needs any more |
 
 A run claims its job for 5 minutes and extends that while it's working. If the server is
 killed, the next one takes the job over when that time is up, so a handler must be able to do the
@@ -246,6 +248,37 @@ object's `status`: `available`, `missing` or `changed`. Only the provider's own 
 that this object doesn't exist makes it missing, and only if the account as a whole still works.
 An object that can't be checked gets its next turn a day later, so that it doesn't hold up the others,
 and after 10 failures in a row the rest of the account waits for the next hour.
+
+## Compression
+
+A compressed object is in the [zstd seekable
+format](https://github.com/facebook/zstd/blob/dev/contrib/seekable_format/zstd_seekable_compression_format.md)
+(`backend/internal/zst`): each MiB of the content is a frame of its own, and a table at
+the end has their sizes. For a part of the file, `pool.Content` reads the table and then only the frames
+it needs, which are two requests to the provider. Every zstd program can decompress the whole.
+What's stored is never trusted: no more than the original size is ever sent, and no frame may need more
+than 1 MiB of memory.
+
+`compress` (`backend/internal/pool/compress.go`) does one file at a time:
+
+1. It compresses the original into a temporary file, checks the original's SHA-256, and stops
+   if that doesn't save 10 %. Providers want to know the size before an upload begins.
+2. It uploads that and records the object as `pending`.
+3. It downloads it again, decompresses it and compares both checksums.
+4. In one transaction, the representation gets the new object, unless the file was changed, deleted or
+   the request withdrawn meanwhile, and the original becomes `deleting`.
+5. `clean_objects` deletes the original one to two hours later, so that downloads under way can finish.
+
+Wherever this is cut off, the file has one complete object. Objects without a file have a
+`delete_after`, after which `clean_objects` removes them; one that can't be deleted waits a day, so that
+others get their turn. As with uploads, a crash right between the end of an upload and step 2's record
+leaves an object that UniDisk doesn't know, and the next scan lists it. The queue is the column `compress` in
+`representations`, which also says why a file wasn't compressed. A file is given up after three
+failures; if three in a row fail on one account, all its files wait an hour instead. After the first 16 MiB the job
+estimates how much space the result needs. A file that doesn't fit is left as it is after three tries, but while
+the account has originals that are about to be deleted, its files just wait. Files with a known problem at the
+provider aren't compressed. The ETag of
+a file stays the same, as its content does.
 
 ## Indexing existing content (discovery)
 

@@ -27,6 +27,7 @@ function keep(file: SeedFile) {
   const v: DemoVersion = {
     id: nextId(), file_id: file.id, account_id: file.account_id, size_bytes: file.size_bytes, mime_type: file.mime_type,
     uploaded_by: file.content_by ?? file.owner_id ?? 1, uploaded_at: file.content_at ?? file.created_at, replaced_at: now(), body: file.body,
+    stored_bytes: file.stored_bytes, not_compressed: file.not_compressed,
   };
   const blob = getBlob(file.id);
   putBlob(v.id, blob);
@@ -39,7 +40,7 @@ export function replaceContent(user: User, id: number, content: File, accountId:
   keep(file);
   Object.assign(file, {
     account_id: accountId, size_bytes: content.size, mime_type: content.type || file.mime_type,
-    body: undefined, content_by: user.id, content_at: now(), updated_at: now(),
+    body: undefined, stored_bytes: undefined, not_compressed: undefined, content_by: user.id, content_at: now(), updated_at: now(),
   });
   putBlob(file.id, content);
   pruneVersions();
@@ -81,7 +82,7 @@ export function restoreVersion(user: User, id: number, versionId: number): SeedF
   db().versions = db().versions.filter((x) => x !== v);
   Object.assign(file, {
     account_id: v.account_id, size_bytes: v.size_bytes, mime_type: v.mime_type, body: v.body,
-    content_by: v.uploaded_by, content_at: v.uploaded_at, updated_at: now(),
+    stored_bytes: v.stored_bytes, not_compressed: v.not_compressed, content_by: v.uploaded_by, content_at: v.uploaded_at, updated_at: now(),
   });
   putBlob(file.id, blob);
   persist();
